@@ -493,6 +493,15 @@ try {
           </div>
           <p class="set-hint hint-block">镜头比格子更宽时，「铺满」会裁掉两侧边缘，「完整」整幅显示、上下或左右留黑边</p>
         </section>
+
+        <section class="set-sec">
+          <label class="set-label">默认画质</label>
+          <div class="seg" id="qualitySeg" role="group" aria-label="默认画质">
+            <button data-quality-default="sd">流畅</button>
+            <button data-quality-default="hd">高清</button>
+          </div>
+          <p class="set-hint hint-block">网格默认走子码流（720p），明显更省内存和带宽；切换这里会把所有摄像头恢复成该档，之后单独双击进大屏点「高清」仍可单机覆盖</p>
+        </section>
       </div>
 
       <div class="set-pane" data-set-pane="ptz" hidden>
@@ -563,7 +572,7 @@ try {
 </button>
 
 <script type="module" src="video-stream.js?v=20261114f"></script>
-<script type="module" src="app.js?v=20261118b"></script>
+<script type="module" src="app.js?v=20261118g"></script>
 <script type="module" src="update.js?v=20261118a"></script>
 </body>
 </html>

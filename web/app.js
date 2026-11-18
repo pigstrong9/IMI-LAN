@@ -18,15 +18,50 @@ const state = {
   devices: [],
   viewer: null,          // {name, player, recorder, microphone}
   paused: new Set(loadJSON('imi.paused', [])),   // 用户手动暂停的摄像头
-  settings: { layout: '1x1', gridLayout: '2x2', scope: 'room', display: 'fill', box: 'auto', fit: 'cover', hideBattery: true, keepAlive: true, bgSleep: true, theme: 'auto', roomLayouts: {}, ptzFlip: 'none', ptzStep: 1, setTab: 'display', ...loadJSON('imi.settings', {}) },
+  settings: { layout: '1x1', gridLayout: '2x2', scope: 'room', display: 'fill', box: 'auto', fit: 'cover', hideBattery: true, keepAlive: false, bgSleep: true, quality: 'sd', theme: 'auto', roomLayouts: {}, ptzFlip: 'none', ptzStep: 1, setTab: 'display', ...loadJSON('imi.settings', {}) },
   streamUrls: {},        // name -> 配置里的流地址（/api/streams 激活后不含 url）
   roomData: cachedRooms(), // 本地助手 /rooms 返回的米家房间与设备映射（启动时先用上次缓存）
 };
+
+// 老配置里的 keepAlive:true 是旧默认值，一次性迁到「隐藏即断流」；之后用户手动改的不再覆盖
+if (!localStorage.getItem('imi.memV1')) {
+  localStorage.setItem('imi.memV1', '1');
+  if (state.settings.keepAlive !== false) {
+    state.settings.keepAlive = false;
+    saveSettings();
+  }
+}
 
 // NAS 版由内置网关把二维码助手代理到同源；桌面版仍直连本机 19841
 const QR_ORIGIN = ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(location.hostname)
   ? `${location.protocol}//127.0.0.1:19841`
   : '';
+
+// 桌面版助手改为按需启动：主进程把控制端口塞在 ctl 参数里，
+// 扫码登录/读房间前先唤醒，关掉登录框后立刻让它退出，平时不占那 70MB。
+const CTL_PORT = new URLSearchParams(location.search).get('ctl') || '';
+let helperWakeAt = 0;
+
+async function wakeHelper() {
+  if (!CTL_PORT) return;
+  if (Date.now() - helperWakeAt < 4000) return;
+  helperWakeAt = Date.now();
+  try {
+    await fetch(`http://127.0.0.1:${CTL_PORT}/helper/wake`, {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(6000),
+    });
+  } catch {}
+}
+
+function sleepHelper() {
+  if (!CTL_PORT) return;
+  helperWakeAt = 0;
+  fetch(`http://127.0.0.1:${CTL_PORT}/helper/sleep`, {
+    cache: 'no-store',
+    signal: AbortSignal.timeout(2000),
+  }).catch(() => {});
+}
 
 // 桌面版加载页面时带 ?app=1，用来区分提示语（托盘重启 vs 运行 bat）
 const IS_APP = new URLSearchParams(location.search).has('app');
@@ -456,6 +491,7 @@ function updateLayoutUI() {
   const fit = state.settings.fit || 'cover';
   $$('#boxSeg [data-box]').forEach(b => b.classList.toggle('on', b.dataset.box === box));
   $$('#fitSeg [data-fit]').forEach(b => b.classList.toggle('on', b.dataset.fit === fit));
+  $$('#qualitySeg [data-quality-default]').forEach(b => b.classList.toggle('on', b.dataset.qualityDefault === defaultQuality()));
 }
 
 /**
@@ -863,6 +899,7 @@ function parseStreamUrls(text) {
 }
 
 let configFetchedAt = 0;
+let qualityDefaultDone = false;
 
 async function loadStreamUrls() {
   configFetchedAt = Date.now();
@@ -944,6 +981,12 @@ async function refreshStreams() {
   state.streams = data || {};
   const allNames = Object.keys(state.streams);
   await ensureStreamUrls(allNames);
+  // 第一次拿到真实配置时把未指定画质的摄像头切到默认档。放在这里而不是 init：
+  // 页面刚从启动中恢复时 /api/streams 可能还是空列表，init 那一次会漏掉。
+  if (!qualityDefaultDone && Object.keys(state.streamUrls).length) {
+    qualityDefaultDone = true;
+    ensureDefaultQuality().catch(e => console.warn('quality default failed', e));
+  }
   const spec = layoutSpec();
 
   const candidates = cameraList();
@@ -1110,6 +1153,7 @@ function tickClock() {
 
 async function syncRooms(force = false) {
   if (state.pageHidden || !state.user) return;
+  await wakeHelper();
   try {
     const params = new URLSearchParams({ region: state.region });
     params.set('id', state.user);
@@ -1126,6 +1170,7 @@ async function syncRooms(force = false) {
     }
     state.roomData = data;
     localStorage.setItem('imi.rooms', JSON.stringify(data));
+    localStorage.setItem('imi.roomsAt', String(Date.now()));
     roomSyncFailed = false;
     // 以米家云端为准更新昵称（改名后这里才会真正变化），再统一刷新界面
     applyRoomNames();
@@ -1394,7 +1439,7 @@ function createCard(name, delay = 0) {
   const { meta, model, ip } = streamInfo(name);
   const title = displayCameraName(name);
   const roomName = roomLabel(name);
-  const qualityLabel = state.meta[name]?.quality === 'sd' ? '流畅' : '高清';
+  const qualityLabel = cardQuality(name) === 'sd' ? '流畅' : '高清';
   const card = document.createElement('article');
   card.className = 'card';
   card.dataset.name = name;
@@ -1469,6 +1514,7 @@ function createCard(name, delay = 0) {
   let slowHinted = false;   // 12 秒没出画时已经换过提示文案
   let phase = 'idle';
   let lastError = '';
+  let audioOn = false;      // 这张卡片是否要音轨（默认静音=不要，开声音时重建一次）
 
   const BADGE = {
     live: ['live', 'LIVE'],
@@ -1536,6 +1582,33 @@ function createCard(name, delay = 0) {
     btn.classList.toggle('on', suspended);
   }
 
+  function syncMuteButton() {
+    const btn = $('[data-act="mute"]', card);
+    if (!btn) return;
+    const muted = player?.video ? player.video.muted : !audioOn;
+    btn.innerHTML = icon(muted ? 'i-muted' : 'i-volume');
+    btn.classList.toggle('on', !muted);
+  }
+
+  // 音轨按需开销：静音时只拉视频轨；第一次开声音时重建播放器换成带音轨的流。
+  // 关声音不重建（下次自然重连就不带音轨），避免来回闪屏。
+  function setAudio(on) {
+    if (!card.isConnected) return;
+    const next = !!on;
+    if (next === audioOn) {
+      if (player?.video) player.video.muted = !next;
+      syncMuteButton();
+      return;
+    }
+    audioOn = next;
+    if (!next || suspended || bgPaused || state.pageHidden || !player) {
+      if (player?.video) player.video.muted = !next;
+      syncMuteButton();
+      return;
+    }
+    reload();
+  }
+
   // 持续重连：5s → 10s → 20s → 30s 封顶；401/令牌失效时退到 5 分钟，避免把小米风控拖长
   function scheduleRetry(title = '连接失败') {
     if (suspended || retryTimer || state.pageHidden) return;
@@ -1577,9 +1650,12 @@ function createCard(name, delay = 0) {
     player = makePlayer(name, {
       // 卡片里的视频按「填充方式」铺：铺满=裁切填满，完整=整幅显示留黑边
       contain: state.settings.fit === 'contain',
-      muted: state.muted,
-      followGlobalMute: true,
+      audio: audioOn,
+      muted: audioOn ? false : state.muted,
+      followGlobalMute: !audioOn,
       holdWhileViewer: true,
+      // video 元素创建后 configure 才会写入静音，图标要等那一刻再同步
+      onConfigure: syncMuteButton,
       onReady: () => {
         if (suspended || !player) return;
         lastLiveAt = Date.now();
@@ -1625,6 +1701,7 @@ function createCard(name, delay = 0) {
       },
     });
     media.insertBefore(player.el, media.querySelector('.card-tools'));
+    syncMuteButton();
 
     clearInterval(timer);
     timer = setInterval(() => {
@@ -1764,12 +1841,9 @@ function createCard(name, delay = 0) {
     }
     card.classList.remove('menu-open');
     if (act === 'mute') {
-      const v = player?.video;
-      if (!v) return;
-      v.muted = !v.muted;
-      btn.classList.toggle('on', !v.muted);
-      btn.innerHTML = icon(v.muted ? 'i-muted' : 'i-volume');
-      if (!v.muted) v.play().catch(() => {});
+      if (!player?.video) return;
+      setAudio(player.video.muted);
+      if (!player.video.muted) player.video.play().catch(() => {});
     } else if (act === 'shot') {
       snapshot(player?.video, (state.meta[name] || {}).name || title);
     } else if (act === 'hold') {
@@ -1828,6 +1902,7 @@ function createCard(name, delay = 0) {
     releaseForViewer,
     onVisible,
     setSignal,
+    setAudio,
     isSuspended: () => suspended,
     isLive: () => phase === 'live',
     get player() { return player; },
@@ -1887,7 +1962,8 @@ async function deleteCamera(name, title = name) {
 function makePlayer(name, opts = {}) {
   const el = document.createElement('video-stream');
   el.mode = 'webrtc,mse,mjpeg';
-  el.media = opts.microphone ? 'video,audio,microphone' : 'video,audio';
+  // 静音的卡片只要视频轨：带音轨会让音频服务常驻，白占几十 MB
+  el.media = opts.microphone ? 'video,audio,microphone' : (opts.audio === false ? 'video' : 'video,audio');
   // 最小化/切到后台时是否保持连接（设置里可关，省流量/CPU）
   el.visibilityCheck = state.settings.keepAlive === false;
   el.visibilityThreshold = 0.02;
@@ -1923,6 +1999,7 @@ function makePlayer(name, opts = {}) {
     if (!v) return false;
     v.controls = false;
     v.muted = opts.followGlobalMute ? state.muted : opts.muted !== false;
+    opts.onConfigure?.(v);
     v.playsInline = true;
     v.autoplay = true;
     v.style.objectFit = opts.contain ? 'contain' : 'cover';
@@ -2336,7 +2413,11 @@ function applyMute(muted) {
     allBtn.classList.toggle('on', !muted);
   }
 
+  let stagger = 0;
   for (const card of state.cards.values()) {
+    // 开声音时才需要重建带音轨的播放器，错峰避免几路同时重连
+    if (muted) card.setAudio(false);
+    else setTimeout(() => { if (!state.muted) card.setAudio(true); }, (stagger++) * 400);
     const v = card.player?.video;
     // 不要在这里 play：viewer 打开时卡片可能正被 hold，play 会唤醒后台解码
     if (v) v.muted = muted;
@@ -2457,6 +2538,7 @@ let qrSeq = 0;
 let qrFails = 0;
 
 async function qrApi(path) {
+  await wakeHelper();
   const res = await fetch(QR_ORIGIN + path, { cache: 'no-store' });
   if (!res.ok) {
     let body = '';
@@ -2627,6 +2709,8 @@ async function onQrDone(st) {
   try {
     if (!user) await afterLogin();
     else await loadDevices(user, region);
+    // 登录后房间映射还是旧的，补一次云端同步（助手此时刚醒着）
+    await syncRooms(true).catch(() => {});
     toast('登录成功');
   } catch (e) {
     $('#devicesStatus').textContent = '读取设备失败：' + e.message;
@@ -2663,6 +2747,7 @@ function openRelogin() {
 
 function closeAdd() {
   stopQrLogin(true);
+  sleepHelper();
   $('#qrImg').hidden = true;
   $('#qrImg').removeAttribute('src');
   $('#qrStatus').className = 'qr-status';
@@ -3004,10 +3089,21 @@ async function addSelected() {
 /* quality                                                             */
 /* ------------------------------------------------------------------ */
 
+// 未单独切过画质的摄像头跟随「默认画质」：网格用子码流省解码内存，
+// 需要看清再双击进大屏按右上角按钮切高清（切换会记为单机覆盖）。
+function defaultQuality() {
+  if (PREFER_SD) return 'sd';
+  return state.settings.quality === 'hd' ? 'hd' : 'sd';
+}
+
+function cardQuality(name) {
+  return state.meta[name]?.quality || defaultQuality();
+}
+
 function updateCardQuality(name) {
   const card = state.cards.get(name);
   if (!card) return;
-  const label = state.meta[name]?.quality === 'sd' ? '流畅' : '高清';
+  const label = cardQuality(name) === 'sd' ? '流畅' : '高清';
   $$('[data-quality-label]', card.el).forEach(el => { el.textContent = label; });
 }
 
@@ -3016,13 +3112,13 @@ function updateCardQuality(name) {
 function renderQualityButton(name = state.viewer?.name) {
   const btn = $('#btnViewerQuality');
   if (!btn) return;
-  const sd = !!name && state.meta[name]?.quality === 'sd';
+  const sd = !!name && cardQuality(name) === 'sd';
   btn.textContent = sd ? '流畅' : '高清';
   btn.classList.toggle('on', sd);
   btn.title = sd ? '当前「流畅」，点击切到高清' : '当前「高清」，点击切到流畅';
 }
 
-async function applyQuality(name, q, silent = false) {
+async function applyQuality(name, q, silent = false, remember = true) {
   const info = streamInfo(name);
   const meta = state.meta[name] || (state.meta[name] = {
     name: info.meta.name || name,
@@ -3049,7 +3145,8 @@ async function applyQuality(name, q, silent = false) {
     });
 
     meta.src = src;
-    meta.quality = q;
+    if (remember) meta.quality = q;
+    else delete meta.quality;
     if (!meta.model) meta.model = info.model;
     saveMeta();
 
@@ -3109,10 +3206,21 @@ function qualityMap(model) {
     : QUALITY_BY_MODEL._default;
 }
 
-// 安卓首次运行（含从桌面版拷来的旧配置）：把没记录画质的摄像头切到子码流
-async function ensureSdDefault() {
-  for (const name of Array.from(state.cards.keys())) {
-    if (!state.meta[name]?.quality) await applyQuality(name, 'sd', true);
+// 启动时把没单独记录画质的摄像头切到默认画质（桌面默认子码流，安卓固定子码流）。
+// 1x1 模式只挂载一路卡片，所以按全部已配置流处理，不能只看 card。
+// 只在 subtype 不一致时发 PUT，避免每次启动都让引擎重连一遍摄像头。
+async function ensureDefaultQuality() {
+  const q = defaultQuality();
+  for (const name of cameraList()) {
+    if (state.meta[name]?.quality) continue;
+    const info = streamInfo(name);
+    const src = state.meta[name]?.src || streamUrl(name);
+    if (!src) continue;
+    const want = String(qualityMap(info.model)[q]);
+    let cur = null;
+    try { cur = new URL(src).searchParams.get('subtype'); } catch {}
+    if (cur === want) continue;
+    await applyQuality(name, q, true, false);
   }
 }
 
@@ -3209,8 +3317,7 @@ function bindEvents() {
   $$('#boxSeg [data-box]').forEach(btn => {
     btn.addEventListener('click', () => {
       state.settings.box = btn.dataset.box;
-      // 自适应不需要黑边，切过去时把填充一起归位，省得用户再点一次
-      if (state.settings.box !== 'auto') state.settings.fit = 'cover';
+      // 填充方式是独立设置，不再跟着窗口比例一起改，选了就记住
       saveSettings();
       updateLayoutUI();
       applyFitLive();
@@ -3224,6 +3331,19 @@ function bindEvents() {
       updateLayoutUI();
       applyFitLive();
       refreshStreams();
+    });
+  });
+  $$('#qualitySeg [data-quality-default]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      state.settings.quality = btn.dataset.qualityDefault === 'hd' ? 'hd' : 'sd';
+      saveSettings();
+      updateLayoutUI();
+      const q = defaultQuality();
+      // 手动切这里＝批量恢复：连之前单独切过的摄像头一起回到该档，之后仍可单机覆盖
+      for (const name of cameraList()) {
+        await applyQuality(name, q, true, false);
+      }
+      toast(q === 'sd' ? '默认画质已切到流畅' : '默认画质已切到高清');
     });
   });
   $$('#setTabs [data-set-tab]').forEach(btn => {
@@ -3703,9 +3823,11 @@ async function init() {
   // 页面重新加载时恢复系统栏（避免壳里残留全屏状态）
   setNativeFullscreen(false);
 
-  // 老版本默认是 2×2 + 16:9；升级到左右分栏后只迁移一次到单路铺满
+  // 老版本默认是 2×2 + 16:9；升级到左右分栏后只迁移一次到单路铺满。
+  // 用数值比较，避免 uiVersion=3 的配置被这段再打回 2（两段迁移用同一个旧快照
+  // 判断会在 2/3 之间来回跳，每隔一次启动就重置一次布局）。
   const savedSettings = loadJSON('imi.settings', {});
-  if (savedSettings.uiVersion !== 2) {
+  if (!savedSettings.uiVersion || savedSettings.uiVersion < 2) {
     state.settings.layout = '1x1';
     state.settings.gridLayout = '2x2';
     state.settings.scope = 'room';
@@ -3716,10 +3838,13 @@ async function init() {
 
   // uiVersion 3：把「画面比例」拆成两个独立概念。老语义里 16:9 一直连着「不裁切」、
   // 铺满连着「自适应」，按原样迁移过来，用户升级后看到的画面不变。
-  if (savedSettings.uiVersion !== 3) {
+  // 已经明确存过「铺满/完整」的不再覆盖，否则迁移会把用户刚选的方式冲掉。
+  if (state.settings.uiVersion !== 3) {
     const wasRatio = state.settings.display === 'ratio';
     state.settings.box = wasRatio ? '16:9' : 'auto';
-    state.settings.fit = wasRatio ? 'contain' : 'cover';
+    if (savedSettings.fit !== 'cover' && savedSettings.fit !== 'contain') {
+      state.settings.fit = wasRatio ? 'contain' : 'cover';
+    }
     state.settings.uiVersion = 3;
     saveSettings();
   }
@@ -3748,22 +3873,13 @@ async function init() {
 
   await checkEngine();
   await restoreUser();
-  // 房间信息：有缓存时先渲染，再后台静默同步一次米家最新昵称/房间；
-  // 没有缓存时先等同步完。助手侧有 10 分钟缓存，不会每次都登录云端，
-  // 所以即使是普通刷新页面，米家里改过的名字也会在后台同步过来。
-  if (!state.roomData) {
-    toast('正在读取房间信息…');
+  // 房间信息直接用本地缓存；助手改为按需唤醒，只在没有缓存或缓存超过一天时同步一次
+  const roomsAge = Date.now() - Number(localStorage.getItem('imi.roomsAt') || 0);
+  if (!state.roomData || roomsAge > 24 * 60 * 60 * 1000) {
+    if (!state.roomData) toast('正在读取房间信息…');
     try { await syncRooms(); } catch {}
-  } else {
-    syncRooms().catch(() => {});
   }
   await refreshStreams();
-
-  // 安卓首次运行（含从桌面版拷来的旧配置）：把没记录画质的摄像头切到子码流
-  if (PREFER_SD && localStorage.getItem('imi.sdDefault') !== '1') {
-    try { await ensureSdDefault(); } catch (e) { console.warn('sd default failed', e); }
-    localStorage.setItem('imi.sdDefault', '1');
-  }
 
   setTimeout(syncDeviceMeta, 6000);
 

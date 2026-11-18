@@ -1028,6 +1028,14 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://127.0.0.1');
   const sid = url.searchParams.get('sid') || '';
 
+  // 有请求进来就续命，等响应结束再开始计空闲；桌面版主进程按需唤醒，
+  // 打开登录框时拉起来，关掉后没人调用就自己退出，不常驻占内存。
+  if (IDLE_MS) {
+    clearTimeout(idleTimer);
+    idleTimer = 0;
+    res.on('close', touchIdle);
+  }
+
   if (req.method === 'OPTIONS') {
     cors(req, res);
     res.writeHead(204, { 'Content-Length': 0 });
@@ -1122,6 +1130,19 @@ server.on('error', err => {
 // 见 cloudLogin 注释），而 serviceLogin 流程拿不到轮换后的新 token，保活登录
 // 只会消耗风控额度却保不住 token。token 失效时提示用户重新扫码即可。
 
+const IDLE_MS = Number(process.env.IMI_HELPER_IDLE_MS) || 0;
+let idleTimer = 0;
+
+function touchIdle() {
+  if (!IDLE_MS) return;
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => {
+    log('no request for a while, exiting');
+    process.exit(0);
+  }, IDLE_MS);
+}
+
 server.listen(HELPER_PORT, HELPER_HOST, () => {
   log(`helper listening on ${HELPER_HOST}:${HELPER_PORT}`);
+  touchIdle();
 });

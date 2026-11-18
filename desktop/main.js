@@ -1,5 +1,5 @@
 const { app, BrowserWindow, Tray, Menu, dialog, shell, screen } = require('electron');
-const { spawn, execFileSync } = require('child_process');
+const { spawn, execFile, execFileSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -22,7 +22,6 @@ const ENGINE = path.join(ROOT, IS_WIN ? 'go2rtc.exe' : 'go2rtc');
 const DATA_DIR = app.isPackaged && IS_MAC ? app.getPath('userData') : ROOT;
 const CONFIG = path.join(DATA_DIR, 'go2rtc.yaml');
 const QR_SCRIPT = path.join(ROOT, 'qr-login.js');
-const FW_BAT = path.join(ROOT, '修复网络权限（桌面版）.bat');
 
 // 首次运行：建日志目录，并把包内的默认配置复制到可写目录
 function ensureDataDir() {
@@ -93,6 +92,7 @@ let engineChecking = false;
 let helper = null;
 let helperOwned = false;
 let helperStarting = false;
+let helperStopping = false;
 let helperRetry = 0;
 let helperSince = 0;
 let quitting = false;
@@ -144,6 +144,112 @@ function httpOk(url) {
     });
     req.on('error', () => resolve(false));
   });
+}
+
+// 页面通过 URL 里的 ctl 端口按需唤醒二维码助手：只有扫码登录、读设备、
+// 手动刷新房间时才拉起，空闲 5 分钟后助手自己退出，平时不占那 70MB。
+let ctlPort = 0;
+function startControl() {
+  return new Promise(resolve => {
+    const origin = new URL(API_URL).origin;
+    const srv = http.createServer(async (req, res) => {
+      const from = req.headers.origin;
+      if (from && from !== origin) {
+        res.writeHead(403);
+        res.end();
+        return;
+      }
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Cache-Control', 'no-store');
+      let pathname = '';
+      try { pathname = new URL(req.url, origin).pathname; } catch {}
+      try {
+        if (pathname === '/helper/wake') {
+          await startHelper();
+          res.end(await portOpen(QR_PORT) ? 'ok' : 'fail');
+        } else if (pathname === '/helper/sleep') {
+          stopHelper();
+          res.end('ok');
+        } else {
+          res.writeHead(404);
+          res.end();
+        }
+      } catch (e) {
+        res.writeHead(500);
+        res.end(String(e.message || e));
+      }
+    });
+    srv.on('error', () => resolve(false));
+    srv.listen(0, '127.0.0.1', () => {
+      ctlPort = srv.address().port;
+      resolve(true);
+    });
+  });
+}
+
+// Windows 防火墙规则按 go2rtc.exe 的绝对路径记录，换安装目录后旧规则就失效。
+// 启动时自检：路径对不上才弹一次管理员授权自动重写，平时不打扰。
+function firewallRuleOk() {
+  if (!IS_WIN) return true;
+  try {
+    const out = execFileSync('netsh', [
+      'advfirewall', 'firewall', 'show', 'rule', 'name=IMI LAN go2rtc app', 'verbose',
+    ], { encoding: 'utf8', windowsHide: true });
+    return out.toLowerCase().includes(ENGINE.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function repairFirewall() {
+  const bat = path.join(app.getPath('userData'), 'fix-firewall.bat');
+  const exe = ENGINE.replace(/%/g, '%%').replace(/"/g, '');
+  const text = [
+    '@echo off',
+    'netsh advfirewall firewall delete rule name="IMI LAN go2rtc app" >nul 2>&1',
+    `netsh advfirewall firewall add rule name="IMI LAN go2rtc app" dir=in action=allow program="${exe}" enable=yes profile=any remoteip=localsubnet`,
+  ].join('\r\n');
+  return new Promise(resolve => {
+    if (!IS_WIN) return resolve(true);
+    try {
+      fs.writeFileSync(bat, text, 'utf8');
+      const ps = `Start-Process -FilePath '${bat.replace(/'/g, "''")}' -Verb RunAs -Wait -WindowStyle Hidden`;
+      execFile('powershell', ['-NoProfile', '-Command', ps], { windowsHide: true }, () => {
+        resolve(firewallRuleOk());
+      });
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+async function ensureFirewall() {
+  if (!app.isPackaged || !IS_WIN) return;
+  if (firewallRuleOk() || prefs.firewallFor === ENGINE) return;
+  prefs.firewallFor = ENGINE;
+  savePrefs();
+  const { response } = await dialog.showMessageBox({
+    type: 'info',
+    title: 'IMI-LAN',
+    message: '需要放行引擎的局域网访问',
+    detail: '没有找到当前安装目录的防火墙规则，摄像头可能显示连接超时。修复需要一次管理员授权。',
+    buttons: ['立即修复', '稍后'],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true,
+  });
+  if (response !== 0) return;
+  const ok = await repairFirewall();
+  if (!ok) {
+    dialog.showMessageBox({
+      type: 'warning',
+      title: 'IMI-LAN',
+      message: '防火墙规则没有写入成功',
+      detail: '可以从托盘菜单「修复网络权限（管理员）」重试。',
+      buttons: ['知道了'],
+      noLink: true,
+    });
+  }
 }
 
 async function waitEngine(ms) {
@@ -247,11 +353,29 @@ function stopEngine() {
   }
 }
 
+async function waitHelper(ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await portOpen(QR_PORT)) return true;
+    await sleep(250);
+  }
+  return false;
+}
+
 async function startHelper() {
   // 守卫必须在 await 之前置位：portOpen 最长要等 800ms，
   // 期间其他调用如果只看 helperStarting 会重复 spawn。
-  if (quitting || helperStarting || helper) return;
+  if (quitting) return;
+  if (helper) {
+    await waitHelper(3000);
+    return;
+  }
+  if (helperStarting) {
+    await waitHelper(5000);
+    return;
+  }
   helperStarting = true;
+  helperStopping = false;
   try {
     if (await portOpen(QR_PORT)) {
       helperRetry = 0;
@@ -271,14 +395,21 @@ async function startHelper() {
         IMI_LOG_DIR: LOG_DIR,
         // mac 的配置在用户目录，不传的话助手会写回只读的 .app 包内
         IMI_CONFIG: CONFIG,
+        // 桌面版按需唤醒：空闲 5 分钟自行退出，不再常驻
+        IMI_HELPER_IDLE_MS: '300000',
       },
     });
     helper = child;
     helperOwned = true;
     helperSince = Date.now();
-    child.on('exit', () => {
+    child.on('exit', code => {
       if (helper === child) helper = null;
-      if (quitting) return;
+      if (quitting || helperStopping) return;
+      // 空闲自退是正常结束，不要重拉
+      if (code === 0) {
+        helperRetry = 0;
+        return;
+      }
       // 端口被旧助手占用、脚本报错等情况会让助手启动后立刻退出。
       // 稳定运行超过 30 秒后重置退避；否则按 3s→10s→30s 重试并留日志。
       if (Date.now() - helperSince > 30000) helperRetry = 0;
@@ -287,6 +418,7 @@ async function startHelper() {
       logHelper(`helper exited, retry in ${delay}ms`);
       setTimeout(() => { startHelper().catch(() => {}); }, delay);
     });
+    await waitHelper(5000);
   } catch (e) {
     logHelper(`helper spawn failed: ${e.message}`);
   } finally {
@@ -295,6 +427,7 @@ async function startHelper() {
 }
 
 function stopHelper() {
+  helperStopping = true;
   if (helperOwned && helper) {
     try { helper.kill(); } catch {}
     helper = null;
@@ -306,6 +439,7 @@ function showWindow() {
     createWindow();
     return;
   }
+  cancelRelease();
   if (win.isMinimized()) win.restore();
   win.show();
   win.focus();
@@ -313,6 +447,41 @@ function showWindow() {
 
 function statePath() {
   return path.join(app.getPath('userData'), 'window-state.json');
+}
+
+function prefsPath() {
+  return path.join(app.getPath('userData'), 'prefs.json');
+}
+
+let prefs = {};
+function loadPrefs() {
+  try { prefs = JSON.parse(fs.readFileSync(prefsPath(), 'utf8')); } catch { prefs = {}; }
+}
+function savePrefs() {
+  try { fs.writeFileSync(prefsPath(), JSON.stringify(prefs)); } catch {}
+}
+
+// 关窗后闲置一段时间直接销毁窗口：Chromium 的解码帧池和渲染内存只有重建窗口
+// 才彻底归还。再开窗口会重建（重新加载页面、重连摄像头，约 1~2 秒）。
+const IDLE_RELEASE_MS = 10 * 60 * 1000;
+let releaseTimer = 0;
+
+function cancelRelease() {
+  clearTimeout(releaseTimer);
+  releaseTimer = 0;
+}
+
+function scheduleRelease() {
+  cancelRelease();
+  if (prefs.releaseWindow === false) return;
+  releaseTimer = setTimeout(() => {
+    releaseTimer = 0;
+    if (!win || win.isDestroyed() || win.isVisible()) return;
+    saveWindowState();
+    win.removeAllListeners('close');
+    win.destroy();
+    win = null;
+  }, IDLE_RELEASE_MS);
 }
 
 function loadWindowState() {
@@ -377,7 +546,7 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      backgroundThrottling: false,
+      spellcheck: false,
     },
   };
   if (Number.isFinite(saved.x) && Number.isFinite(saved.y) && onScreen(saved)) {
@@ -386,12 +555,13 @@ function createWindow() {
   }
 
   win = new BrowserWindow(opts);
+  cancelRelease();
   if (saved.maximized) win.maximize();
   if (saved.fullscreen) win.setFullScreen(true);
   win.once('ready-to-show', () => win.show());
   // 注入应用版本（package.json 的 version），网页据此静默检查 GitHub 新版本。
   // URL 编码防 version 里出现特殊字符；app=1 保留给原有提示语判断。
-  win.loadURL(`${API_URL}/?app=1&appVer=${encodeURIComponent(app.getVersion())}&t=${Date.now()}`);
+  win.loadURL(`${API_URL}/?app=1&appVer=${encodeURIComponent(app.getVersion())}${ctlPort ? `&ctl=${ctlPort}` : ''}&t=${Date.now()}`);
   // 网页里的外链（检查更新 / 关于页）只交给系统浏览器，主窗口不能被导航走。
   // window.open 被拒后网页会退回 location.href，will-navigate 再接一层。
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -409,6 +579,7 @@ function createWindow() {
     if (quitting) return;
     ev.preventDefault();
     win.hide();
+    scheduleRelease();
   });
   win.on('closed', () => { win = null; });
   win.on('resize', scheduleSave);
@@ -454,7 +625,29 @@ function createTray() {
         }
       },
     }] : []),
-    ...(IS_WIN ? [{ label: '修复网络权限（管理员）', click: () => shell.openPath(FW_BAT) }] : []),
+    ...(IS_WIN ? [{
+      label: '修复网络权限（管理员）',
+      click: async () => {
+        const ok = await repairFirewall();
+        if (!ok) {
+          dialog.showErrorBox('修复失败', '请以管理员身份运行程序目录下的「修复网络权限（桌面版）.bat」。');
+        }
+      },
+    }] : []),
+    {
+      label: '关窗 10 分钟后释放内存',
+      type: 'checkbox',
+      checked: prefs.releaseWindow !== false,
+      click: item => {
+        prefs.releaseWindow = item.checked;
+        savePrefs();
+        if (item.checked) {
+          if (win && !win.isVisible()) scheduleRelease();
+        } else {
+          cancelRelease();
+        }
+      },
+    },
     { label: '打开程序目录', click: () => shell.openPath(ROOT) },
     { type: 'separator' },
     { label: '退出', click: () => { quitting = true; app.quit(); } },
@@ -493,29 +686,21 @@ app.on('second-instance', () => {
 
 app.whenReady().then(async () => {
   if (!gotLock) return;
+  loadPrefs();
+  await startControl();
   const ok = await startEngine();
   if (!ok) {
     app.quit();
     return;
   }
-  await startHelper();
+  // 控制端口没起来时退回旧行为（助手常驻），否则扫码登录会不可用
+  if (!ctlPort) await startHelper();
   // 每 10 秒兜底检查一次引擎是否还活着（见 watchEngine 注释）
   setInterval(() => { watchEngine().catch(() => {}); }, 10000);
   createWindow();
   createTray();
-  if (app.isPackaged && !PROBE) {
-    const flag = path.join(app.getPath('userData'), 'firewall-notice-v1');
-    if (!fs.existsSync(flag)) {
-      dialog.showMessageBox({
-        type: 'info',
-        title: 'IMI-LAN',
-        message: '如果摄像头一直显示连接超时：右键托盘图标 →「修复网络权限（管理员）」，完成后点「重启引擎」。',
-        buttons: ['知道了'],
-        noLink: true,
-      });
-      try { fs.writeFileSync(flag, '1'); } catch {}
-    }
-  }
+  // 首次运行/换安装目录后自检防火墙，规则对不上才弹一次管理员授权
+  ensureFirewall().catch(() => {});
   app.on('activate', showWindow);
 });
 
