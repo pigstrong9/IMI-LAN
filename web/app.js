@@ -1206,7 +1206,9 @@ function regionName(region) {
 const ZOOM_MIN = 1;
 const ZOOM_MAX = 4;
 
-// 画面缩放/平移：滚轮、双指捏合或 HUD 缩放，拖动平移，双击复位
+// 画面缩放/平移：滚轮、双指捏合或 HUD 缩放，拖动平移，双击复位并退出。
+// 缩放模式开启后会一直保持武装，滚轮滑过就放大——误触（按钮紧挨着全屏，
+// 悬停卡片时滚轮也会滚到画面上）必须有一个「一下回到彻底关闭」的出路。
 function createZoom(surface, { onChange } = {}) {
   if (surface._zoom) return surface._zoom;
 
@@ -1334,6 +1336,7 @@ function createZoom(surface, { onChange } = {}) {
     surface.classList.toggle('zoom-on', on);
     hud.classList.toggle('on', on);
     reset();
+    if (on) toast('缩放模式：滚轮/双指缩放，拖动平移，双击画面复位并退出');
     onChange?.(on);
   }
 
@@ -1396,7 +1399,9 @@ function createZoom(surface, { onChange } = {}) {
     if (!st.enabled || ev.target.closest('button, .card-tools, .zoom-hud')) return;
     ev.preventDefault();
     ev.stopPropagation();
-    reset();
+    // 双击 = 复位并退出缩放模式（不是只把倍率拉回 100% 再挂着一个武装状态，
+    // 否则滚轮一滑又放大，就是「画面总是突然放大」的来源）
+    setEnabled(false);
   };
   const onHud = ev => {
     const btn = ev.target.closest('[data-zoom]');
@@ -3210,7 +3215,10 @@ async function changeQuality(q) {
 
 const QUALITY_BY_MODEL = {
   'chuangmi.camera.039c01': { hd: 3, sd: 1 },
-  'chuangmi.camera.029a02': { hd: 2, sd: 0 },
+  // 029a02（小米摄像头2K）实测：st0/st1 都是 640×360 且是传感器中央裁切的
+  // 放大视角（裁切区域还会随摄像头内部状态移动，表现为「画面突然放大」），
+  // 只有 st2 是 2304×1296 完整视角。流畅/高清都走 st2，代价是低清档不再省带宽。
+  'chuangmi.camera.029a02': { hd: 2, sd: 2 },
   'chuangmi.camera.061a01': { hd: 3, sd: 1 },
   _default: { hd: 2, sd: 1 },
 };
