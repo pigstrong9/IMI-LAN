@@ -74,7 +74,10 @@ export class VideoRTC extends HTMLElement {
          */
         this.pcConfig = {
             bundlePolicy: 'max-bundle',
-            iceServers: [{urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302']}],
+            // go2rtc 只监听 127.0.0.1，是本机回环连接，host candidate 就够用。
+            // 公网 STUN 在平板等受限网络下会拖慢甚至卡住 ICE 收集，
+            // 表现为偶发「连不上」；去掉后协商更快，也不依赖外网 DNS。
+            iceServers: [],
             sdpSemantics: 'unified-plan',  // important for Chromecast 1
         };
 

@@ -97,6 +97,43 @@ svg.ic { flex: none; }
   position: relative;
   z-index: 30;
 }
+
+/* Electron 无边框窗口：整条 appbar 当拖拽区，交互元素单独 no-drag。
+   只有在主进程注入 IMIWin 桥（body.is-electron）时才生效，其它端保留原样。 */
+.win-drag, .win-controls { display: none; }
+body.is-electron .appbar { -webkit-app-region: drag; }
+body.is-electron .appbar button,
+body.is-electron .appbar select,
+body.is-electron .appbar input,
+body.is-electron .appbar .layout-menu,
+body.is-electron .appbar .win-controls { -webkit-app-region: no-drag; }
+body.is-electron .win-drag {
+  display: block;
+  flex: 1 1 auto;
+  align-self: stretch;
+  min-width: 12px;
+}
+body.is-electron .appbar .spacer { display: none; }
+body.is-electron .win-controls {
+  display: flex;
+  align-self: stretch;
+  align-items: stretch;
+  flex: none;
+  margin-right: -14px;
+}
+.win-btn {
+  width: 42px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: default;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+.win-btn .ic { width: 15px; height: 15px; }
+.win-btn:hover { background: var(--line-soft); color: var(--text); }
+.win-btn.close:hover { background: #c42b1c; color: #fff; }
 .brand { display: flex; align-items: center; gap: 9px; flex: none; }
 .brand-mark {
   width: 30px; height: 30px;

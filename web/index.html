@@ -52,7 +52,7 @@ try {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
 } catch {}
 </script>
-<link rel="stylesheet" href="style.css?v=20261118b">
+<link rel="stylesheet" href="style.css?v=20261128a">
 </head>
 <body>
 
@@ -149,6 +149,10 @@ try {
     <path d="M5 7h14M9 7V5h6v2M7 7l1 12h8l1-12M10 10v6M14 10v6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
   </symbol>
   <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <!-- 无边框窗口的最小化 / 最大化 / 还原 -->
+  <symbol id="i-winmin" viewBox="0 0 24 24"><path d="M5 12h14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+  <symbol id="i-winmax" viewBox="0 0 24 24"><rect x="5.5" y="5.5" width="13" height="13" rx="1" fill="none" stroke="currentColor" stroke-width="1.7"/></symbol>
+  <symbol id="i-winrestore" viewBox="0 0 24 24"><rect x="8" y="5.5" width="10.5" height="10.5" rx="1" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M5.5 8v10.5h10.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M16 16l4.6 4.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
   <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M7 10l5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></symbol>
@@ -184,6 +188,8 @@ try {
       <span class="brand-mark"><svg class="ic"><use href="#i-iris"/></svg></span>
       <span class="brand-text"><b>IMI-LAN</b><em>智能摄像机 · 局域网直连</em></span>
     </div>
+    <!-- Electron 无边框窗口：这一块当拖拽区；按钮自身 no-drag -->
+    <div class="win-drag" aria-hidden="true"></div>
     <div class="engine" id="engine">
       <span class="dot"></span><span id="engineText">正在连接引擎…</span>
     </div>
@@ -213,6 +219,11 @@ try {
       <span class="avatar">米</span>
       <span class="account-text"><b id="accountName">未登录</b><em id="accountRegion">本机</em></span>
     </button>
+    <div class="win-controls" id="winControls">
+      <button class="win-btn" data-win="min" title="最小化" aria-label="最小化"><svg class="ic"><use href="#i-winmin"/></svg></button>
+      <button class="win-btn" data-win="max" title="最大化" aria-label="最大化"><svg class="ic"><use href="#i-winmax"/></svg></button>
+      <button class="win-btn close" data-win="close" title="关闭" aria-label="关闭"><svg class="ic"><use href="#i-close"/></svg></button>
+    </div>
   </header>
 
   <div class="app">
@@ -476,25 +487,6 @@ try {
         </section>
 
         <section class="set-sec">
-          <label class="set-label">窗口比例</label>
-          <div class="seg" id="boxSeg" role="group" aria-label="窗口比例">
-            <button data-box="auto">自适应</button>
-            <button data-box="16:9">16:9</button>
-            <button data-box="4:3">4:3</button>
-          </div>
-          <p class="set-hint hint-block">自适应＝每格随窗口拉伸；选 16:9 / 4:3 则整格按该比例排布，画面更大但格子之间会留边</p>
-        </section>
-
-        <section class="set-sec">
-          <label class="set-label">填充方式</label>
-          <div class="seg" id="fitSeg" role="group" aria-label="填充方式">
-            <button data-fit="cover">铺满</button>
-            <button data-fit="contain">完整</button>
-          </div>
-          <p class="set-hint hint-block">镜头比格子更宽时，「铺满」会裁掉两侧边缘，「完整」整幅显示、上下或左右留黑边</p>
-        </section>
-
-        <section class="set-sec">
           <label class="set-label">默认画质</label>
           <div class="seg" id="qualitySeg" role="group" aria-label="默认画质">
             <button data-quality-default="sd">流畅</button>
@@ -571,8 +563,8 @@ try {
   <svg class="ic"><use href="#i-close"/></svg>
 </button>
 
-<script type="module" src="video-stream.js?v=20261114f"></script>
-<script type="module" src="app.js?v=20261118g"></script>
+<script type="module" src="video-stream.js?v=20261128a"></script>
+<script type="module" src="app.js?v=20261128a"></script>
 <script type="module" src="update.js?v=20261118a"></script>
 </body>
 </html>

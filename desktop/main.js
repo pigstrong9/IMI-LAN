@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, dialog, shell, screen } = require('electron');
+const { app, BrowserWindow, Tray, Menu, dialog, shell, screen, ipcMain } = require('electron');
 const { spawn, execFile, execFileSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
@@ -532,13 +532,24 @@ function sameAppOrigin(url) {
   }
 }
 
+// 网页自绘窗口按钮的 IPC：只在这里注册一次，createWindow 可能被托盘反复调用。
+// 最大化状态变化推给网页，让按钮图标跟着切。
+ipcMain.on('win:minimize', () => win?.minimize());
+ipcMain.on('win:maximize', () => {
+  if (!win) return;
+  if (win.isMaximized()) win.unmaximize(); else win.maximize();
+});
+ipcMain.on('win:close', () => win?.close());
+ipcMain.handle('win:isMaximized', () => !!win?.isMaximized());
+
 function createWindow() {
   const saved = loadWindowState();
   const opts = {
     width: saved.width || 1440,
     height: saved.height || 900,
     show: false,
-    autoHideMenuBar: true,
+    // 去掉原生标题栏和菜单：顶栏由网页自绘，颜色跟 UI 走，按 Alt 也不会再弹出 File/Edit/...
+    frame: false,
     backgroundColor: '#0b0f14',
     title: 'IMI-LAN',
     icon: path.join(__dirname, 'assets', 'icon.png'),
@@ -547,6 +558,7 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: true,
       spellcheck: false,
+      preload: path.join(__dirname, 'preload.js'),
     },
   };
   if (Number.isFinite(saved.x) && Number.isFinite(saved.y) && onScreen(saved)) {
@@ -584,8 +596,14 @@ function createWindow() {
   win.on('closed', () => { win = null; });
   win.on('resize', scheduleSave);
   win.on('move', scheduleSave);
-  win.on('maximize', scheduleSave);
-  win.on('unmaximize', scheduleSave);
+  win.on('maximize', () => {
+    scheduleSave();
+    win.webContents.send('win:maximized', true);
+  });
+  win.on('unmaximize', () => {
+    scheduleSave();
+    win.webContents.send('win:maximized', false);
+  });
   win.on('enter-full-screen', scheduleSave);
   win.on('leave-full-screen', scheduleSave);
   if (PROBE) runProbe();
@@ -686,6 +704,8 @@ app.on('second-instance', () => {
 
 app.whenReady().then(async () => {
   if (!gotLock) return;
+  // 彻底移除默认菜单：autoHideMenuBar 只是平时收起，按 Alt 仍会弹出来
+  Menu.setApplicationMenu(null);
   loadPrefs();
   await startControl();
   const ok = await startEngine();

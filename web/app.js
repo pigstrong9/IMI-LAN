@@ -18,7 +18,8 @@ const state = {
   devices: [],
   viewer: null,          // {name, player, recorder, microphone}
   paused: new Set(loadJSON('imi.paused', [])),   // 用户手动暂停的摄像头
-  settings: { layout: '1x1', gridLayout: '2x2', scope: 'room', display: 'fill', box: 'auto', fit: 'cover', hideBattery: true, keepAlive: false, bgSleep: true, quality: 'sd', theme: 'auto', roomLayouts: {}, ptzFlip: 'none', ptzStep: 1, setTab: 'display', ...loadJSON('imi.settings', {}) },
+  // 画面比例与填充方式固定为「完整 + 16:9」，不再随旧配置或迁移逻辑变化
+  settings: { layout: '1x1', gridLayout: '2x2', scope: 'room', display: 'fill', box: '16:9', fit: 'contain', hideBattery: true, keepAlive: false, bgSleep: true, quality: 'sd', theme: 'auto', roomLayouts: {}, ptzFlip: 'none', ptzStep: 1, setTab: 'display', ...loadJSON('imi.settings', {}) },
   streamUrls: {},        // name -> 配置里的流地址（/api/streams 激活后不含 url）
   roomData: cachedRooms(), // 本地助手 /rooms 返回的米家房间与设备映射（启动时先用上次缓存）
 };
@@ -32,14 +33,20 @@ if (!localStorage.getItem('imi.memV1')) {
   }
 }
 
+// Tauri 壳：助手已移植进 Rust 后端、与前端同源，不再有独立的 19841 / ctl 端口。
+// Electron / 浏览器版维持原行为（助手在 19841，按需唤醒）。
+const IS_TAURI = new URLSearchParams(location.search).get('shell') === 'tauri';
+
 // NAS 版由内置网关把二维码助手代理到同源；桌面版仍直连本机 19841
-const QR_ORIGIN = ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(location.hostname)
-  ? `${location.protocol}//127.0.0.1:19841`
-  : '';
+const QR_ORIGIN = IS_TAURI
+  ? ''
+  : (['127.0.0.1', 'localhost', '[::1]', '::1'].includes(location.hostname)
+    ? `${location.protocol}//127.0.0.1:19841`
+    : '');
 
 // 桌面版助手改为按需启动：主进程把控制端口塞在 ctl 参数里，
 // 扫码登录/读房间前先唤醒，关掉登录框后立刻让它退出，平时不占那 70MB。
-const CTL_PORT = new URLSearchParams(location.search).get('ctl') || '';
+const CTL_PORT = IS_TAURI ? '' : (new URLSearchParams(location.search).get('ctl') || '');
 let helperWakeAt = 0;
 
 async function wakeHelper() {
@@ -73,6 +80,10 @@ const PREFER_SD = !!(window.IMIAndroid && window.IMIAndroid.preferSD && window.I
 // 壳内不再走元素全屏（WebView 的 onShowCustomView 会另起一层视图，
 // 只渲染全屏元素，右上角的退出按钮会跟着消失）；桌面浏览器仍用标准全屏。
 const HAS_SHELL = !!(window.IMIShell && window.IMIShell.setFullscreen);
+// Electron 无边框窗口：preload 注入 IMIWin 桥，网页自绘拖拽区/窗口按钮。
+// 用桥的存在与否判断，浏览器 / 安卓 / Tauri 里都不生效。
+const IMI_WIN = window.IMIWin && window.IMIWin.minimize ? window.IMIWin : null;
+if (IMI_WIN) document.body.classList.add('is-electron');
 function setNativeFullscreen(on) {
   try { window.IMIShell?.setFullscreen?.(!!on); } catch {}
 }
@@ -487,10 +498,6 @@ function updateLayoutUI() {
   if (sel) sel.value = layout;
   const tools = $('#gridTools');
   if (tools) tools.hidden = layout === '1x1';
-  const box = state.settings.box || 'auto';
-  const fit = state.settings.fit || 'cover';
-  $$('#boxSeg [data-box]').forEach(b => b.classList.toggle('on', b.dataset.box === box));
-  $$('#fitSeg [data-fit]').forEach(b => b.classList.toggle('on', b.dataset.fit === fit));
   $$('#qualitySeg [data-quality-default]').forEach(b => b.classList.toggle('on', b.dataset.qualityDefault === defaultQuality()));
 }
 
@@ -1884,7 +1891,6 @@ function createCard(name, delay = 0) {
     if (!pointerCoarse()) return;
     if (document.body.classList.contains('wall')) return;
     if (ev.target.closest('[data-act], .card-tools, .card-menu-btn, .zoom-hud, .card-mask')) return;
-    viewerOpenedAt = performance.now();
     openViewer(name);
   });
 
@@ -1961,7 +1967,13 @@ async function deleteCamera(name, title = name) {
 
 function makePlayer(name, opts = {}) {
   const el = document.createElement('video-stream');
-  el.mode = 'webrtc,mse,mjpeg';
+  // Tauri / 安卓壳统一走 MSE，不先试 WebRTC：
+  //  1) WebView2 的 WebRTC 不提供 H.265，先试只会得到 codecs not matched；
+  //  2) 安卓平板上 WebRTC 一旦出画就会 onpcvideo 里 ws.close() 关掉 MSE 通道，
+  //     之后 RTC 卡顿没有备用通道，只能等重连——这正是平板「卡/偶发连不上」的放大器。
+  // MSE 走 TCP + 缓冲，对 WiFi 抖动更稳；延迟约 1~3s，监控场景可接受。
+  // MSE 不可用时 VideoRTC 会自己退到 MJPEG，不会黑屏。
+  el.mode = (IS_TAURI || HAS_SHELL) ? 'mse,mjpeg' : 'webrtc,mse,mjpeg';
   // 静音的卡片只要视频轨：带音轨会让音频服务常驻，白占几十 MB
   el.media = opts.microphone ? 'video,audio,microphone' : (opts.audio === false ? 'video' : 'video,audio');
   // 最小化/切到后台时是否保持连接（设置里可关，省流量/CPU）
@@ -2114,6 +2126,9 @@ function openViewer(name) {
     return;
   }
   if (state.viewer) closeViewer();
+  // 进入查看器默认隐藏工具栏；双击/单击进入时紧随其后的第二下点击会落到
+  // stage 上，这里统一记录时刻由 pointerup 忽略，避免刚进来就被切成显示。
+  viewerOpenedAt = performance.now();
 
   const meta = state.meta[name] || {};
   const title = displayCameraName(name);
@@ -2180,7 +2195,8 @@ function openViewer(name) {
   // 云台：只有 /ptz/spec 报告该型号支持时才会显示方向盘
   ptzProbe(name);
 
-  $('#modalViewer').classList.remove('chrome-off');
+  // 单画面查看默认就是沉浸态：进来不显示顶部/底部工具栏，点一下画面再唤出
+  $('#modalViewer').classList.add('chrome-off');
   $('#modalViewer').classList.add('open');
   $('#modalViewer').setAttribute('aria-hidden', 'false');
   document.body.style.overflow = 'hidden';
@@ -3278,6 +3294,29 @@ async function clearCameras() {
 /* ------------------------------------------------------------------ */
 
 function bindEvents() {
+  // Electron 自绘窗口按钮：拖拽由 CSS 的 -webkit-app-region 处理，这里只管点击
+  if (IMI_WIN) {
+    $$('#winControls [data-win]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const act = btn.dataset.win;
+        if (act === 'min') IMI_WIN.minimize();
+        else if (act === 'max') IMI_WIN.maximize();
+        else if (act === 'close') IMI_WIN.close();
+      });
+    });
+    const setMaxIcon = (maximized) => {
+      const use = $('#winControls [data-win="max"] use');
+      if (use) use.setAttribute('href', maximized ? '#i-winrestore' : '#i-winmax');
+    };
+    // 主进程推送最大化状态变化；初次加载时查一次当前状态
+    IMI_WIN.onMaximized(setMaxIcon);
+    IMI_WIN.isMaximized().then(setMaxIcon).catch(() => {});
+    // 双击顶栏空白处切换最大化，对齐原生标题栏的操作习惯
+    $('.appbar')?.addEventListener('dblclick', (ev) => {
+      if (ev.target.closest('button, select, input, .layout-menu')) return;
+      IMI_WIN.maximize();
+    });
+  }
   $('#btnAdd').addEventListener('click', openAdd);
   $('#btnAddEmpty').addEventListener('click', openAdd);
   $('#btnWall').addEventListener('click', enterWall);
@@ -3313,25 +3352,6 @@ function bindEvents() {
   });
   $$('#themeSeg [data-theme]').forEach(btn => {
     btn.addEventListener('click', () => applyTheme(btn.dataset.theme));
-  });
-  $$('#boxSeg [data-box]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      state.settings.box = btn.dataset.box;
-      // 填充方式是独立设置，不再跟着窗口比例一起改，选了就记住
-      saveSettings();
-      updateLayoutUI();
-      applyFitLive();
-      refreshStreams();
-    });
-  });
-  $$('#fitSeg [data-fit]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      state.settings.fit = btn.dataset.fit;
-      saveSettings();
-      updateLayoutUI();
-      applyFitLive();
-      refreshStreams();
-    });
   });
   $$('#qualitySeg [data-quality-default]').forEach(btn => {
     btn.addEventListener('click', async () => {
@@ -3836,15 +3856,12 @@ async function init() {
     saveSettings();
   }
 
-  // uiVersion 3：把「画面比例」拆成两个独立概念。老语义里 16:9 一直连着「不裁切」、
-  // 铺满连着「自适应」，按原样迁移过来，用户升级后看到的画面不变。
-  // 已经明确存过「铺满/完整」的不再覆盖，否则迁移会把用户刚选的方式冲掉。
-  if (state.settings.uiVersion !== 3) {
-    const wasRatio = state.settings.display === 'ratio';
-    state.settings.box = wasRatio ? '16:9' : 'auto';
-    if (savedSettings.fit !== 'cover' && savedSettings.fit !== 'contain') {
-      state.settings.fit = wasRatio ? 'contain' : 'cover';
-    }
+  // 画面比例与填充方式固定为「完整 + 16:9」。旧迁移逻辑会按 display 语义把
+  // 没手动调过的配置推导成「铺满 + 自适应」，这是安卓端自己变铺满的根因。
+  // 无条件纠正一次并写回，每次启动都校验，老配置不会再带偏画面。
+  if (state.settings.uiVersion !== 3 || state.settings.box !== '16:9' || state.settings.fit !== 'contain') {
+    state.settings.box = '16:9';
+    state.settings.fit = 'contain';
     state.settings.uiVersion = 3;
     saveSettings();
   }
