@@ -140,6 +140,7 @@ impl Helper {
         self.log(&format!("wait_scan started, lp_empty={}, expires_in={}s",
             { holder.lock().await.lp.is_empty() }, deadline.saturating_sub(now_ms()) / 1000));
         let mut polls = 0u32;
+        let mut logged_empty_lp = false;
         while now_ms() < deadline {
             let (canceled, lp) = {
                 let s = holder.lock().await;
@@ -189,7 +190,11 @@ impl Helper {
                 }
                 { holder.lock().await.cookies = jar; }
             } else {
-                self.log("wait_scan: lp is empty, nothing to poll");
+                // lp 为空说明 loginUrl 没给出长轮询地址:只记一次,别每秒刷日志
+                if !logged_empty_lp {
+                    logged_empty_lp = true;
+                    self.log("wait_scan: lp is empty, nothing to poll");
+                }
             }
             tokio::time::sleep(Duration::from_secs(1)).await;
         }

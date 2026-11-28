@@ -4,6 +4,7 @@ mod engine;
 mod firewall;
 mod helper;
 mod paths;
+mod prefs;
 mod proxy;
 mod window;
 mod xiaomi;
@@ -13,6 +14,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use tauri::Manager;
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_window_state::StateFlags;
 
 use crate::engine::Engine;
 
@@ -30,7 +33,19 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_window_state::Builder::default().build())
+        // 只保留位置/大小/最大化/全屏:VISIBLE 由代码控制,DECORATIONS 固定无边框
+        .plugin(tauri_plugin_window_state::Builder::default()
+            .with_state_flags(
+                StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED | StateFlags::FULLSCREEN,
+            )
+            .build())
+        .invoke_handler(tauri::generate_handler![
+            window::win_minimize,
+            window::win_toggle_maximize,
+            window::win_close,
+            window::win_is_maximized,
+            window::win_drag,
+        ])
         .setup(|app| {
             let handle = app.handle().clone();
             paths::ensure_data_dir(&handle);
@@ -40,6 +55,7 @@ pub fn run() {
 
             let engine = Arc::new(Engine::new(handle.clone(), engine_port, quitting));
             app.manage(engine.clone());
+            app.manage(window::ReleaseState::default());
             let xiaomi = Arc::new(xiaomi::Xiaomi::new(
                 paths::config_path(&handle),
                 paths::helper_log_path(&handle),
@@ -59,10 +75,15 @@ pub fn run() {
 
             let started = tauri::async_runtime::block_on(engine.start());
             if !started {
-                paths::log_line(
-                    &paths::helper_log_path(&handle),
-                    "engine failed to start; check go2rtc.exe and config",
-                );
+                // 与 Electron 一致:引擎起不来弹窗退出,不留一个白屏窗口
+                let msg = if paths::engine_path(&handle).exists() {
+                    "引擎启动失败,请检查 go2rtc 配置后重试。"
+                } else {
+                    "找不到 go2rtc 引擎,应用安装不完整,请重新下载安装包。"
+                };
+                handle.dialog().message(msg).title("IMI-LAN").blocking_show();
+                handle.exit(1);
+                return Ok(());
             }
 
             window::create_window(&handle, &url);
@@ -74,9 +95,19 @@ pub fn run() {
             Ok(())
         });
 
-    builder
-        .run(tauri::generate_context!())
-        .expect("error while running IMI-LAN");
+    let app = builder
+        .build(tauri::generate_context!())
+        .expect("error while building IMI-LAN");
+    app.run(|app, event| {
+        // 任何退出路径(托盘退出 / 系统关机 / 单实例退出)都把引擎带走,
+        // 对齐 Electron 的 before-quit。此前只有托盘退出会杀引擎,
+        // go2rtc 经常残留占用 19840,下次启动只能以「外部引擎」模式苟活。
+        if let tauri::RunEvent::Exit = event {
+            if let Some(engine) = app.try_state::<Arc<Engine>>() {
+                engine.stop();
+            }
+        }
+    });
 }
 
 fn main() {

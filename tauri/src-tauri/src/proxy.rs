@@ -2,8 +2,9 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
-use axum::body::{to_bytes, Body};
+use axum::body::Body;
 use axum::extract::ws::{Message as WsMessage, WebSocketUpgrade};
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
@@ -21,21 +22,46 @@ use crate::helper::Helper;
 #[folder = "../../web"]
 struct Assets;
 
+/// 固定代理端口:页面的 origin(http://127.0.0.1:<port>)是 WebView2 localStorage
+/// 的分区键,之前绑随机端口,每次启动 origin 都变,布局/画质/账号等设置
+/// 每次启动全部归零(Electron 版从固定 19840 加载所以没这个问题)。
+/// 19840=引擎 API,19841=Electron 助手,这里从 19842 起;被占用就依次后退,
+/// 全占用再退回随机端口(设置退化为不持久,功能不受影响)。
+const PREFERRED_PORTS: [u16; 8] = [19842, 19843, 19844, 19845, 19846, 19847, 19848, 19849];
+
 #[derive(Clone)]
 struct AppState {
     engine: Arc<Engine>,
     helper: Arc<Helper>,
+    /// 复用同一个连接池:每请求新建 Client 会浪费连接和 TLS 会话
+    http: reqwest::Client,
 }
 
 /// 启动代理服务,返回实际监听端口。
 pub async fn serve(app: AppHandle, engine: Arc<Engine>, helper: Arc<Helper>) -> std::io::Result<u16> {
-    let state = AppState { engine, helper };
+    let http = reqwest::Client::builder()
+        // 只限建立连接的超时;不设总超时、响应体流式透传,与 Electron 直连
+        // go2rtc 的行为一致(登录/云台等接口可能等云端几十秒)
+        .connect_timeout(Duration::from_secs(5))
+        .build()
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let state = AppState { engine, helper, http };
     let router = Router::new()
         .route("/api/ws", get(ws_proxy))
         .fallback(any(dispatch))
         .with_state(state);
 
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let mut listener = None;
+    for port in PREFERRED_PORTS {
+        if let Ok(l) = tokio::net::TcpListener::bind(("127.0.0.1", port)).await {
+            listener = Some(l);
+            break;
+        }
+    }
+    let listener = match listener {
+        Some(l) => l,
+        None => tokio::net::TcpListener::bind("127.0.0.1:0").await?,
+    };
     let port = listener.local_addr()?.port();
     let _ = app;
     tokio::spawn(async move {
@@ -81,7 +107,8 @@ fn serve_asset(path: &str) -> Response {
             let mime = mime_for(rel);
             (
                 StatusCode::OK,
-                [(header::CONTENT_TYPE, HeaderValue::from_static(mime))],
+                [(header::CONTENT_TYPE, HeaderValue::from_static(mime)),
+                 (header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
                 data,
             ).into_response()
         }
@@ -91,7 +118,8 @@ fn serve_asset(path: &str) -> Response {
                 if let Some(data) = load_asset("index.html") {
                     return (
                         StatusCode::OK,
-                        [(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"))],
+                        [(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8")),
+                         (header::CACHE_CONTROL, HeaderValue::from_static("no-store"))],
                         data,
                     ).into_response();
                 }
@@ -129,41 +157,41 @@ fn mime_for(path: &str) -> &'static str {
 async fn reverse_proxy(state: &AppState, req: Request) -> Response {
     let method = req.method().clone();
     let uri = req.uri().clone();
-    let headers = filter_headers(req.headers());
-    let body = match to_bytes(req.into_body(), usize::MAX).await {
+    let headers = filter_request_headers(req.headers());
+    let body = match axum::body::to_bytes(req.into_body(), usize::MAX).await {
         Ok(b) => b,
         Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     };
     let target = format!("http://127.0.0.1:{}{}", state.engine.port(), uri);
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
-    match client.request(method, &target).headers(headers).body(body.to_vec()).send().await {
+    match state.http.request(method, &target).headers(headers).body(body.to_vec()).send().await {
         Ok(resp) => {
             let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
             let mut builder = Response::builder().status(status);
             for (k, v) in resp.headers() {
-                if is_hop_by_hop(k) { continue; }
+                // 响应侧保留 content-length(流式透传时 axum 按它计数),只去掉逐跳头
+                if is_hop_by_hop(k) || k == header::TRANSFER_ENCODING {
+                    continue;
+                }
                 if let Ok(name) = HeaderName::from_bytes(k.as_str().as_bytes()) {
                     if let Ok(value) = HeaderValue::from_bytes(v.as_bytes()) {
                         builder = builder.header(name, value);
                     }
                 }
             }
-            match resp.bytes().await {
-                Ok(bytes) => builder.body(Body::from(bytes)).unwrap_or_else(|_| (StatusCode::BAD_GATEWAY, "proxy error").into_response()),
-                Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
-            }
+            // 流式透传:不等整个响应体到齐再回,首字节延迟与直连一致
+            builder.body(Body::from_stream(resp.bytes_stream()))
+                .unwrap_or_else(|_| (StatusCode::BAD_GATEWAY, "proxy error").into_response())
         }
         Err(e) => (StatusCode::BAD_GATEWAY, format!("engine unavailable: {}", e)).into_response(),
     }
 }
 
-fn filter_headers(headers: &HeaderMap) -> HeaderMap {
+fn filter_request_headers(headers: &HeaderMap) -> HeaderMap {
     let mut out = HeaderMap::new();
     for (k, v) in headers {
-        if is_hop_by_hop(k) || k == header::HOST { continue; }
+        if is_hop_by_hop(k) || k == header::HOST || k == header::CONTENT_LENGTH {
+            continue;
+        }
         out.append(k, v.clone());
     }
     out
@@ -172,7 +200,7 @@ fn filter_headers(headers: &HeaderMap) -> HeaderMap {
 fn is_hop_by_hop(name: &HeaderName) -> bool {
     matches!(name.as_str(),
         "connection" | "keep-alive" | "proxy-authenticate" | "proxy-authorization"
-        | "te" | "trailer" | "transfer-encoding" | "upgrade" | "host" | "content-length")
+        | "te" | "trailer" | "transfer-encoding" | "upgrade" | "host")
 }
 
 async fn ws_proxy(ws: WebSocketUpgrade, uri: Uri, State(state): State<AppState>) -> Response {

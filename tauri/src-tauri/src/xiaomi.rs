@@ -407,14 +407,22 @@ impl Xiaomi {
         let home = match cloud_request(&auth, region, "/v2/homeroom/gethome", home_body).await {
             Ok(v) => v,
             Err(e) => {
-                if !e.contains("HTTP 401") { return Err(self.fail(&key, &e)); }
-                if direct { return Err(self.fail(&key, "登录已失效,请重新扫码")); }
-                let (a, t) = self.get_auth(user, &token, true).await?;
-                auth = a;
-                if yaml_edit::persist_refreshed_token(&self.config, user, &token, auth.cookie("passToken")) {
-                    self.log(&format!("token refreshed for {}", mask(user)));
+                // 401/426 都是 serviceToken 失效:小米对过期 token 返回 426 SERVICETOKEN_EXPIRED
+                if !e.contains("HTTP 401") && !e.contains("HTTP 426") { return Err(self.fail(&key, &e)); }
+                if direct {
+                    // 有完整凭据:用 passToken 自动续期一次,续不上才要求重扫
+                    match self.refresh_direct(user, &token).await {
+                        Ok(a) => auth = a,
+                        Err(_) => return Err(self.fail(&key, "登录已失效,请重新扫码")),
+                    }
+                } else {
+                    let (a, t) = self.get_auth(user, &token, true).await?;
+                    auth = a;
+                    if yaml_edit::persist_refreshed_token(&self.config, user, &token, auth.cookie("passToken")) {
+                        self.log(&format!("token refreshed for {}", mask(user)));
+                    }
+                    let _ = t;
                 }
-                let _ = t;
                 cloud_request(&auth, region, "/v2/homeroom/gethome", json!({ "limit": 150, "fetch_share": true, "fetch_share_dev": true, "plat_form": 0, "app_ver": 9 }))
                     .await.map_err(|e| self.fail(&key, &e))?
             }
@@ -505,6 +513,35 @@ impl Xiaomi {
         *self.rooms_cache.lock().await = Some((key, Instant::now(), data.clone()));
         *self.rooms_fail.lock().await = None;
         Ok(data)
+    }
+
+    /// serviceToken 过期(HTTP 401/426 SERVICETOKEN_EXPIRED)时用 passToken
+    /// 走一次 serviceLogin 自动续期,并把轮换后的凭据写回配置。
+    /// 与扫码路径的 serviceLogin 兜底是同一个调用,每次失败只试一次,
+    /// 之后按 rooms_fail 的 3 分钟退避,不会反复打风控。
+    async fn refresh_direct(&self, user: &str, token: &str) -> Result<Auth, String> {
+        let creds = yaml_edit::read_credentials(&self.config);
+        let c = creds.get(user).ok_or("配置里没有该账号的凭据")?;
+        let auth = cloud_login(user, &c.pass_token).await?;
+        yaml_edit::save_token(
+            &self.config,
+            user,
+            &yaml_edit::Credentials {
+                service_token: auth.cookie("serviceToken").to_string(),
+                ssecurity: b64(&auth.ssecurity),
+                c_user_id: auth.cookie("cUserId").to_string(),
+                pass_token: c.pass_token.clone(),
+            },
+        )
+        .map_err(|e| format!("写入配置失败: {}", e))?;
+        *self.auth_cache.lock().await = Cache {
+            key: user.to_string(),
+            at: Instant::now(),
+            auth: Some(auth.clone()),
+            token: token.to_string(),
+        };
+        self.log(&format!("serviceToken refreshed via passToken for {}", mask(user)));
+        Ok(auth)
     }
 
     fn fail(&self, key: &str, msg: &str) -> String {

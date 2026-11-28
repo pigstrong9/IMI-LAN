@@ -3,8 +3,18 @@
   "identifier": "default",
   "description": "IMI-LAN desktop permissions",
   "windows": ["main"],
+  "local": true,
+  "remote": {
+    "urls": ["http://127.0.0.1:*", "http://localhost:*"]
+  },
   "permissions": [
     "core:default",
+    "core:event:default",
+    "allow-win-minimize",
+    "allow-win-toggle-maximize",
+    "allow-win-close",
+    "allow-win-is-maximized",
+    "allow-win-drag",
     "shell:allow-open",
     "dialog:allow-ask",
     "dialog:allow-message",

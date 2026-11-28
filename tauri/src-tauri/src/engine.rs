@@ -24,13 +24,23 @@ struct EngineState {
 pub struct Engine {
     app: AppHandle,
     port: u16,
+    /// 串行化 start / restart / watchdog 抢救:一次只允许一个「杀-起」流程,
+    /// 否则扫码重启和 10 秒看门狗会在端口空窗期各起一个引擎(实测出现过
+    /// 两个 go2rtc 同时 spawn、第二个报端口占用)。
+    op_lock: Arc<Mutex<()>>,
     state: Arc<Mutex<EngineState>>,
     quitting: Arc<AtomicBool>,
 }
 
 impl Engine {
     pub fn new(app: AppHandle, port: u16, quitting: Arc<AtomicBool>) -> Self {
-        Self { app, port, state: Arc::new(Mutex::new(EngineState::default())), quitting }
+        Self {
+            app,
+            port,
+            op_lock: Arc::new(Mutex::new(())),
+            state: Arc::new(Mutex::new(EngineState::default())),
+            quitting,
+        }
     }
 
     pub fn port(&self) -> u16 {
@@ -61,9 +71,13 @@ impl Engine {
         }
     }
 
-    pub async fn wait_engine(&self, ms: u64) -> bool {
+    async fn wait_engine(&self, ms: u64) -> bool {
         let end = std::time::Instant::now() + Duration::from_millis(ms);
         while std::time::Instant::now() < end {
+            // 等待期间用户点了退出:立即放弃,别拖住 stop() 的锁
+            if self.is_quitting() {
+                return false;
+            }
             if self.http_ok().await {
                 return true;
             }
@@ -91,8 +105,21 @@ impl Engine {
         cmd.spawn().ok()
     }
 
+    /// 杀掉自己持有的引擎并回收子进程句柄(kill 后必须 wait,否则句柄泄漏)。
+    async fn kill_owned(&self) {
+        let mut st = self.state.lock().await;
+        if st.owned {
+            if let Some(child) = st.child.as_mut() {
+                let _ = child.kill();
+                let _ = child.wait();
+            }
+        }
+        st.child = None;
+    }
+
     /// 启动引擎。若端口已被占用则复用外部引擎。
     pub async fn start(&self) -> bool {
+        let _guard = self.op_lock.lock().await;
         if Self::port_open(self.port).await {
             let mut st = self.state.lock().await;
             st.owned = false;
@@ -107,36 +134,28 @@ impl Engine {
         self.wait_engine(20000).await
     }
 
-    /// 停止自己拥有的引擎。
+    /// 停止自己拥有的引擎。同步上下文调用(退出流程),阻塞到杀完为止。
     pub fn stop(&self) {
-        if let Ok(mut st) = self.state.try_lock() {
-            if st.owned {
-                if let Some(child) = st.child.as_mut() {
-                    let _ = child.kill();
-                }
-            }
-            st.child = None;
-        }
+        self.quitting.store(true, Ordering::SeqCst);
+        let this = self.clone();
+        let _ = tauri::async_runtime::block_on(async move {
+            let _guard = this.op_lock.lock().await;
+            this.kill_owned().await;
+        });
     }
 
     /// 重启引擎。reload=true 时刷新页面(托盘手动重启用);
     /// 扫码后的重启不能刷新,否则会打断前端 onQrDone 的设备列表流程。
     pub async fn restart(&self, reload: bool) -> bool {
-        {
-            let mut st = self.state.lock().await;
-            if st.owned {
-                if let Some(child) = st.child.as_mut() {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-                st.child = None;
-            }
-        }
+        let _guard = self.op_lock.lock().await;
+        self.kill_owned().await;
         // 非自有的引擎:通过端口找 PID 结束
-        if let Some(pid) = port_pid(self.port) {
-            let _ = Command::new("taskkill")
-                .args(["/PID", &pid.to_string(), "/F"])
-                .output();
+        if Self::port_open(self.port).await {
+            if let Some(pid) = port_pid(self.port) {
+                let _ = Command::new("taskkill")
+                    .args(["/PID", &pid.to_string(), "/F"])
+                    .output();
+            }
         }
         for _ in 0..40 {
             if !Self::port_open(self.port).await { break; }
@@ -164,21 +183,27 @@ impl Engine {
             if self.is_quitting() {
                 continue;
             }
-            if !Self::port_open(self.port).await {
-                paths::log_line(
-                    &paths::helper_log_path(&self.app),
-                    "engine watchdog: port closed, respawning",
-                );
-                if let Some(child) = self.spawn_child() {
-                    let mut st = self.state.lock().await;
-                    st.child = Some(child);
-                    st.owned = true;
-                    drop(st);
-                    if self.wait_engine(20000).await {
-                        if let Some(win) = self.app.get_webview_window("main") {
-                            let _ = win.reload();
-                        }
-                    }
+            if Self::port_open(self.port).await {
+                continue;
+            }
+            // 拿不到锁说明 start/restart 正在杀-起,引擎很快会回来,不插手
+            let Ok(_guard) = self.op_lock.try_lock() else { continue };
+            if self.is_quitting() || Self::port_open(self.port).await {
+                continue;
+            }
+            paths::log_line(
+                &paths::helper_log_path(&self.app),
+                "engine watchdog: port closed, respawning",
+            );
+            let Some(child) = self.spawn_child() else { continue };
+            {
+                let mut st = self.state.lock().await;
+                st.child = Some(child);
+                st.owned = true;
+            }
+            if self.wait_engine(20000).await {
+                if let Some(win) = self.app.get_webview_window("main") {
+                    let _ = win.reload();
                 }
             }
         }
