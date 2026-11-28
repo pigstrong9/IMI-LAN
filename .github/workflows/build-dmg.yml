@@ -1,8 +1,12 @@
-name: Build macOS DMG
+name: Build macOS DMG (arm64)
 
-# 发版统一走 build-release.yml；本 workflow 仅保留手动触发，用于单独构建 mac 包调试。
+# DMG 是唯一走 CI 云打包的发版产物（其余 EXE/APK/fpk 一律本地，见根目录 AGENTS.md）。
+# v* tag 触发自动构建并上传 Release；手动触发只出 artifact 用于调试。
 on:
   workflow_dispatch:
+  push:
+    tags:
+      - "v*"
 
 permissions:
   contents: write
@@ -46,8 +50,9 @@ jobs:
           cp -R web desktop/vendor/web
 
           # 引擎与 Windows / fnOS / 安卓同源：下载 go2rtc v1.9.15 源码，按顺序打
-          # xiaomi-login → xiaomi-control 两个补丁后交叉编译成 darwin 两个架构再
-          # lipo 合并。不能用官方 release 二进制——那里面没有补丁，读不到扫码保存的
+          # xiaomi-login → xiaomi-control 两个补丁后交叉编译 darwin/arm64 单架构
+          # （发版目标只有 M 系列，不再做 universal/lipo）。
+          # 不能用官方 release 二进制——那里面没有补丁，读不到扫码保存的
           # xiaomi-credentials（只能退回老的 passToken 登录，很快会被风控 70016），
           # 也没有 /api/xiaomi/command 和 /ptz，桌面版云台会失效。
           V=1.9.15
@@ -61,12 +66,9 @@ jobs:
             cd "/tmp/go2rtc-src/go2rtc-${V}"
             git apply -p1 --whitespace=nowarn "${GITHUB_WORKSPACE}/fpk/patches/xiaomi-login.patch"
             git apply -p1 --whitespace=nowarn "${GITHUB_WORKSPACE}/fpk/patches/xiaomi-control.patch"
-            for arch in amd64 arm64; do
-              CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" \
-                go build -trimpath -ldflags "-s -w" -o "/tmp/go2rtc-$arch" .
-            done
+            CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 \
+              go build -trimpath -ldflags "-s -w" -o "${GITHUB_WORKSPACE}/desktop/vendor/go2rtc" .
           )
-          lipo -create /tmp/go2rtc-amd64 /tmp/go2rtc-arm64 -output desktop/vendor/go2rtc
           chmod +x desktop/vendor/go2rtc
           file desktop/vendor/go2rtc
           # 补丁没进去就直接失败，避免又发一个行为不一致的包

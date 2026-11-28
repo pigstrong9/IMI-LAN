@@ -254,7 +254,7 @@ def main() -> None:
     ap.add_argument("--jdk", default=None, help="JAVA_HOME for gradle")
     ap.add_argument("--sdk", default=None, help="Android SDK directory")
     ap.add_argument("--abi", action="append", choices=sorted(ABIS),
-                    help="target ABI (repeatable; default: arm64-v8a and x86_64)")
+                    help="target ABI (repeatable; default: arm64-v8a only, 发版只用它)")
     ap.add_argument("--release", action="store_true", help="build release APK")
     ap.add_argument("--skip-native", action="store_true",
                     help="reuse existing jniLibs binaries")
@@ -273,7 +273,7 @@ def main() -> None:
     version, code = read_version()
     info(f"version {version} (versionCode {code})")
 
-    abis = args.abi or ["arm64-v8a", "x86_64"]
+    abis = args.abi or ["arm64-v8a"]
     sdk = find_sdk(args.sdk)
     write_local_properties(sdk)
 
