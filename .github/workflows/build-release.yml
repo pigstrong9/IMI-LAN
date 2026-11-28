@@ -216,6 +216,17 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # 版本一致性防线:tag 发版时 manifest 没跟着提升就直接失败,避免发错版本号
+      - name: Verify manifest matches tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          grep -Eq "^version[[:space:]]*=[[:space:]]*${V//./\\.}\$" fpk/manifest || {
+            echo "::error::fpk/manifest 版本与 tag ${GITHUB_REF_NAME} 不一致,先执行版本提升"
+            exit 1
+          }
+
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
@@ -279,6 +290,15 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Verify manifest matches tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          grep -Eq "^version[[:space:]]*=[[:space:]]*${V//./\\.}\$" fpk/manifest || {
+            echo "::error::fpk/manifest 版本与 tag ${GITHUB_REF_NAME} 不一致,先执行版本提升"
+            exit 1
+          }
 
       - name: Setup Go
         uses: actions/setup-go@v5
