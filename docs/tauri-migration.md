@@ -230,12 +230,141 @@ Electron 要并存,改动必须对两个壳都安全。用 URL 参数区分即�
 - 前端 `localStorage` 已记录账号,设备列表弹窗可正常读取
 - `engine.log`: `xiaomi: using saved credentials (no account login)`
 
+### 对齐 Electron 版修复(2026-11-28)
+
+实机回归发现并修复:
+
+1. **引擎双开竞态**:扫码重启与 10 秒看门狗在端口空窗期各起一个引擎
+   (engine.log 有两个 go2rtc 相隔 240ms 启动、第二个端口占用报错的实锤)。
+   `Engine` 加 `op_lock` 串行化所有「杀-起」流程,看门狗拿不到锁就跳过
+2. **退出后引擎残留**:此前只有托盘退出会杀引擎,`stop()` 用 `try_lock`
+   会静默失败;现在 `RunEvent::Exit` 兜底杀引擎(kill + wait 回收句柄),
+   任何退出路径都不会再留下孤儿 go2rtc
+3. **代理流式透传**:去掉 30 秒总超时与全量缓冲,`Body::from_stream` 逐块
+   转发,首字节延迟与 Electron 直连一致;reqwest Client 复用连接池
+4. **托盘「关窗 10 分钟后释放内存」接入 prefs**(此前是空实现):关闭窗口
+   10 分钟后销毁窗口释放 WebView2 解码内存,开关状态持久化到 `prefs.json`
+5. **防火墙自动弹一次授权**:规则缺失/引擎路径变更时弹一次管理员授权,
+   先记 `firewallFor` 再弹窗,点「稍后」不重复打扰(与 Electron 一致)
+6. **启动/重启失败弹窗**:引擎起不来弹窗并退出(不留白屏窗口),托盘重启
+   失败也有提示
+7. **无边框窗口对齐**:`decorations(false)` + 初始化脚本注入 `window.IMIWin`
+   (复用网页已有的 Electron 窗口控制协议),拖拽走 `start_dragging`,
+   最大化状态经 `win:maximized` 事件推送;网页零改动
+8. **serviceToken 过期自动续期**:小米云端对过期 token 返回 **HTTP 426
+   SERVICETOKEN_EXPIRED**(不是 401),此前直接报「登录已失效」要求重扫;
+   实测 passToken 仍有效,现在走一次 serviceLogin 自动续期并写回配置,
+   8 天未扫的旧凭据实测恢复(`/rooms` 200 + 4 路摄像头出画)
+9. 杂项:导航白名单收紧到代理自身 origin(github 链接交系统浏览器)、
+   日志时间戳 UTC→本地、wait_scan 空 lp 日志刷屏、开机自启仅打包版显示
+
+### 启动布局/画质每次重置(2026-11-28 追加)
+
+用户反馈:每次开启都是「单画面铺满、放大很多倍、很糊」,改过的布局/画质
+下次启动又回来。根因两层:
+
+1. **代理绑 `127.0.0.1:0` 随机端口** → 页面 origin 每次启动都变。WebView2 的
+   localStorage 按 origin(含端口)分区,`imi.settings`/`imi.meta`/`imi.user`/
+   `imi.rooms` 每次启动全部归零(leveldb 里实测躺着 20+ 个历史 origin)。
+   Electron 版从固定 19840 加载,没有这个问题
+2. 归零后回到默认:`layout=1x1`(单路铺满,uiVersion 2 迁移的刻意默认)+
+   `quality=sd`(子码流 864×480)。4K 全屏单画面把 864×480 拉大 4.2 倍,
+   观感就是「放得很大、不是 100%」
+
+修复:代理优先绑固定端口 19842(19840=引擎,19841=Electron 助手),被占时
+19843-19849 依次后退,全占退回随机端口。实测:固定 origin 下写标记 →
+CDP Browser.close 干净关闭 → leveldb 落盘 → 重启后读取成功;连 `imi.user`
+都跨启动保留了。注意 localStorage 只在优雅退出(托盘退出)时完整落盘,
+`taskkill /F` 强杀会丢最近几秒的改动。
+
+### 卡片画面"突然放大"(2026-11-28 追加)
+
+用户反馈:2×2 网格里个别摄像头突然放大裁切,且总能和切换高清/流畅的时机
+对上,以为是分辨率不一致导致。排查结论:
+
+- `fit` 被 uiVersion 3 迁移锁死为 contain + 16:9,分辨率切换/子码流主码流
+  切换在 contain 下只会黑边、不会裁切,OSD 相对大小也不随分辨率变——
+  排除画质切换本身
+- 真正来源是卡片的**缩放/平移模式**(工具栏 🔍,紧挨着「流畅/高清」按钮):
+  误点开启后模式持续武装,鼠标滚轮滑过画面每格放大 1.18(上限 400%),
+  双击原先只把倍率拉回 100% 而**不解除武装**,滚轮一滑又放大
+- 修复(共享 web/app.js,三端同时受益):①双击 = 复位并**彻底退出**缩放
+  模式;②模式开启时 toast 提示操作方式;③HUD 的「100%」按钮保持只复位
+  不退出(给刻意使用的用户)
+
+注:debug 版 rust-embed 运行时从磁盘读 web/,改前端重载页面即生效;
+release/CI 是编译期内嵌。
+
+### 「突然放大」最终结论(2026-11-28 复盘,两次修正)
+
+用户实测锁定:**同一台 029a02(小米摄像头2K),高清不放大、流畅必放大**。
+用 bin/ffmpeg 从引擎 RTSP(8554)把该型号三档 subtype 全部解码验证:
+
+| subtype | 分辨率 | 视角 |
+|---|---|---|
+| st0 | 640×360 | **传感器中央裁切的放大视角**(餐厅这台的裁切区域还会随内部状态移动) |
+| st1 | 640×360 | 同 st0 |
+| st2 | **2304×1296** | **完整视角**(唯一不裁切的全景流) |
+
+而 `QUALITY_BY_MODEL` 里 029a02 的映射是 `hd:2, sd:0` —— **「流畅」请求的
+st0 正是裁切放大的流**,配置文件里两台 2K 摄像头初始也配在 st0,启动默认
+流畅 → 必然「突然放大」。儿童房同型号 st0 当时是广角,说明裁切是每台
+摄像头自己的内部状态、还会变化——不管它内部叫什么(追踪/防抖/省流),
+应用侧的正确做法就是别用 st0/st1。
+
+修复:029a02 映射改为 `{ hd: 2, sd: 2 }`,流畅/高清都走 2304×1296 完整
+视角(代价:这两台的「流畅」档不再省带宽;其他型号不受影响)。已通过
+`PUT /api/streams` 把两台现网切到 st2,正在播放的卡片自动重连即恢复全景,
+配置已落盘。用户重载页面后前端映射也会用新表。
+
+附:该摄像头整体画面是倾斜的(物理安装),与软件无关。诊断脚本留存:
+.tmp-debug/(frame-probe / mse-probe / quality-frame-compare2 / subtype-catalog,
+gitignored)。教训:**纠结型号语义不如把每一档 subtype 都解码看一遍**,
+RTSP+ffmpeg 是区分「流内容问题」vs「渲染问题」的最短路径。
+
+**Tauri 2 命令 ACL 坑**:自定义命令需在 `build.rs` 用 `AppManifest::commands`
+声明才会生成 `allow-*` 权限;且本应用页面是 `http://127.0.0.1:<随机端口>`
+外部 URL,属于 remote 上下文,capability 必须加 `remote.urls` 通配端口,
+否则页面内 invoke 全部被拒(`not allowed. Plugin not found`)。
+
+### Tauri vs Electron 内存实测(2026-11-28)
+
+同机同态对比:3 路 H.265 高清流播放 + 1 路暂停(2560×1440 / 2960×1666 / 2304×1296),
+Electron 45 打包版(Chromium 156)vs Tauri debug(WebView2 158)。私有内存 = 提交内存。
+
+| 进程(稳态,播放 3 路) | Electron | Tauri |
+|---|---|---|
+| 壳主进程 | 38MB | Rust 34MB |
+| GPU 进程(解码缓冲) | **~1160MB** | **~856MB** |
+| 渲染进程 | ~97MB | ~62MB(另有 ~50MB 第二渲染) |
+| utility / browser | 14MB | browser 57MB + utility 18MB |
+| **壳合计(不含 go2rtc)** | **~1310MB** | **~1090MB** |
+
+关键结论:
+
+1. **两版内存大头都是 GPU 进程的视频解码缓冲**(H.265 硬解 surface),0.8~1.2GB,
+   随播放约 1~2 分钟爬升到平台态(8 分钟观察无泄漏),关页/销毁窗口后延迟回落
+   (about:blank 后两版 GPU 进程都开始明显释放)。壳本身的差异被它淹没。
+2. **启动前 30 秒的快照会严重误导**:Tauri 的 GPU 缓冲上升快(22s 已 ~720MB),
+   Electron 起步小(22s 仅 ~40MB)但 90 秒后反超并封顶 1.16GB。内存对比必须在稳态做。
+3. 稳态下 Tauri 反而略省(~17%)。空闲无播放场景未精确测(应用启动即自动播流),
+   壳固定开销两边接近。Electron 的 node 二维码助手按需唤醒,本次未运行,不计入。
+4. 启示:迁移的真实收益仍是**包体积**(实测安装包 121.5MB,Tauri 预计 15~25MB)
+   与去掉 node 依赖;内存不是主要卖点。想真正降内存应降解码分辨率/路数
+   (解码缓冲与 分辨率×路数 大致成正比),或依赖已有的「闲置 10 分钟销毁窗口」机制。
+
+脚本留存(tauri/scripts/,`CDP_PORT` 指定调试端口):`measure-memory.ps1`(进程树
+快照)、`sample-memory.ps1` / `sample-electron.ps1`(按 --type 分类的时序采样)、
+`inspect-state.mjs`(登录/播放状态)、`nav-blank.mjs`(归因)、`get-procinfo.mjs`、
+`gpu-dump.mjs`。
+
 ### 未完成 / 待验证
 
 - 勾选设备并添加后,视频流正常显示(已验证 H.265 MSE 播放,需走完整添加流程再确认)
-- 长期运行时 token 轮换写回(JS 版 `persistRefreshedToken`,Rust 助手 `/rooms` 已有等价逻辑,扫码路径保存的就是最终值)
+- ~~长期运行时 token 轮换写回~~ —— 已实现并实测:rooms 401/426 时用 passToken
+  自动续期写回;引擎侧凭据在生产者建立时读取,续期后重连/重启生效
 - ~~UI 小问题:WebView2 下 WebRTC 优先尝试 H.265 会报 `codecs not matched`~~ —— 已修复:`shell=tauri` 下播放器直接使用 `mse,mjpeg` 模式,复测无报错、画面正常
-- ~~正式 NSIS 打包与 GitHub Actions~~ —— 已新增 `.github/workflows/build-tauri.yml`(下载 go2rtc 1.9.15 → 打两个补丁 → 交叉编译 Windows 引擎 → Tauri CLI 构建 NSIS → 上传 Release),**尚未实际跑过 CI**
-- 托盘「闲置释放内存」开关接入 prefs
-- 防火墙规则缺失时自动弹一次授权(当前仅记日志 + 托盘手动修复)
+- ~~正式 NSIS 打包与 GitHub Actions~~ —— 已新增 `.github/workflows/build-tauri.yml`(下载 go2rtc 1.9.15 → 打两个补丁 → 交叉编译 Windows 引擎 → Tauri CLI 构建 NSIS → 上传 Release)。**已在 v1.0.4 tag 跑通**(run 46101986119),产物 NSIS 实测 **8.4MB**(Electron 安装包 121.5MB);当时产物从 Release 撤下,原因是安装版行为未经回归,非打包失败
+- ~~托盘「闲置释放内存」开关接入 prefs~~ —— 已实现(2026-11-28)
+- ~~防火墙规则缺失时自动弹一次授权~~ —— 已实现(2026-11-28)
 - macOS 二期
