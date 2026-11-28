@@ -1429,6 +1429,7 @@ function createZoom(surface, { onChange } = {}) {
     reset,
     toggle: () => setEnabled(!st.enabled),
     get enabled() { return st.enabled; },
+    get scale() { return st.scale; },
     destroy() {
       setEnabled(false);
       surface.removeEventListener('wheel', onWheel);
@@ -3585,7 +3586,10 @@ function bindEvents() {
     }
   });
 
-  // 单画面：单击画面切换控件显示，双击退出（打开放大镜时双击只复位画面）
+  // 单画面：单击画面切换控件显示，双击退出。
+  // 双击永远有确定出路：放大中(>100%)=复位并解除缩放、留在单画面；
+  // 已在 100%(无论武装与否)=直接退出全屏。否则误触 🔍 武装的缩放模式
+  // 会把触屏用户卡在全屏里(旧版双击只复位不解除武装，永远出不去)。
   const viewerStage = $('#viewerStage');
   const stagePointers = new Map();
   let stageTap = null;
@@ -3641,9 +3645,10 @@ function bindEvents() {
       stageTapTimer = 0;
       const viewer = state.viewer;
       if (!viewer) return;
-      if (viewer.zoom?.enabled) {
+      if (viewer.zoom?.enabled && viewer.zoom.scale > 1) {
         viewer.zoom.reset();
       } else {
+        if (viewer.zoom?.enabled) viewer.zoom.setEnabled(false);
         viewerDblUntil = performance.now() + 400;
         closeViewer();
       }
