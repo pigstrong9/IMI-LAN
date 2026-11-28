@@ -262,10 +262,13 @@ def main() -> None:
                     help="keep app/build (faster, but the APK can grow with padding)")
     args = ap.parse_args()
 
-    go = shutil.which(args.go) if not Path(args.go).is_file() else str(Path(args.go))
-    if not go:
-        die("Go not found; pass --go /path/to/go or set GO")
-    info(f"using Go: {go}")
+    # 只有真的要编译 native 才需要 Go;--skip-native 复用现成 jniLibs 时别拦人
+    go = None
+    if not args.skip_native:
+        go = shutil.which(args.go) if not Path(args.go).is_file() else str(Path(args.go))
+        if not go:
+            die("Go not found; pass --go /path/to/go or set GO")
+        info(f"using Go: {go}")
 
     version, code = read_version()
     info(f"version {version} (versionCode {code})")

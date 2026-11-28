@@ -264,11 +264,27 @@ jobs:
           yes | "$SDKM" --licenses >/dev/null || true
           "$SDKM" "platforms;android-35" "build-tools;36.0.0" >/dev/null
 
-      - name: Build debug APKs (arm64-v8a + x86_64)
+      # 固定签名:已装机的历史包是本机 debug keystore(48beaa40…)签的,
+      # runner 临时 debug 密钥会导致「签名不一致无法覆盖安装」。
+      # secret ANDROID_KEYSTORE_B64 = 该 keystore 的 base64;release 构建用它签名,
+      # 与历史包同证书,可直接升级安装。
+      - name: Restore signing keystore
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -z "${ANDROID_KEYSTORE_B64:-}" ]; then
+            echo "::error::missing secret ANDROID_KEYSTORE_B64 (base64 of the project keystore)"
+            exit 1
+          fi
+          echo "$ANDROID_KEYSTORE_B64" | base64 -d > android/imi-sign.keystore
+          printf 'storeFile=imi-sign.keystore\nstorePassword=android\nkeyAlias=androiddebugkey\nkeyPassword=android\n' \
+            > android/keystore.properties
+
+      - name: Build signed release APKs (arm64-v8a + x86_64)
         run: |
           # build.py 的 gradle 探测先试 gradle.bat,Linux 上会命中批处理文件,显式指到 shell 版
           export GRADLE="$(command -v gradle)"
-          python android/build.py
+          python android/build.py --release
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
