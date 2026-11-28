@@ -233,14 +233,25 @@ jobs:
         with:
           gradle-version: "8.13"
 
-      # runner 镜像不一定带 cmdline-tools,先装齐再补 platform/build-tools
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
+      # runner 镜像带 SDK 目录但 sdkmanager 不在 PATH;setup-android@v3 与新镜像不兼容,
+      # 这里自包含:定位预装 cmdline-tools,缺失则下载官方 zip,再补 platform/build-tools
       - name: Setup Android SDK components
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-35" "build-tools;36.0.0" >/dev/null
+          export ANDROID_HOME="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKM" ]; then
+            SDKM="$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -n 1 || true)"
+          fi
+          if [ -z "${SDKM:-}" ] || [ ! -x "$SDKM" ]; then
+            mkdir -p "$ANDROID_HOME/cmdline-tools"
+            curl -fsSL --retry 3 -o /tmp/clt.zip \
+              "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
+            unzip -q /tmp/clt.zip -d "$ANDROID_HOME/cmdline-tools"
+            mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+            SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          yes | "$SDKM" --licenses >/dev/null || true
+          "$SDKM" "platforms;android-35" "build-tools;36.0.0" >/dev/null
 
       - name: Build debug APKs (arm64-v8a + x86_64)
         run: python android/build.py
