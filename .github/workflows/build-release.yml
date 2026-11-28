@@ -233,6 +233,10 @@ jobs:
         with:
           gradle-version: "8.13"
 
+      # runner 镜像不一定带 cmdline-tools,先装齐再补 platform/build-tools
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
       - name: Setup Android SDK components
         run: |
           yes | sdkmanager --licenses >/dev/null || true
