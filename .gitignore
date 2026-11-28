@@ -18,12 +18,19 @@ bin/
 # 桌面版构建产物与依赖
 desktop/node_modules/
 desktop/dist/
+desktop/dist-next/
 desktop/dist-mac/
 desktop/out/
 # 打包中间产物：vendor/go2rtc.yaml 由本机配置生成，可能含真实凭据
 desktop/vendor/
 desktop/assets/icon.icns
 desktop/assets/icon.iconset/
+
+# Tauri 客户端：Rust 构建产物与随包引擎（CI 注入，勿提交）
+tauri/src-tauri/target/
+tauri/src-tauri/gen/
+tauri/src-tauri/resources/go2rtc.exe
+tauri/src-tauri/check.log
 
 # fnOS fpk 构建产物与缓存
 fpk/.build/
