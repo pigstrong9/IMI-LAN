@@ -1,10 +1,8 @@
 name: Build macOS DMG
 
+# 发版统一走 build-release.yml；本 workflow 仅保留手动触发，用于单独构建 mac 包调试。
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - "v*"
 
 permissions:
   contents: write

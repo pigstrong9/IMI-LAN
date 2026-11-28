@@ -1,10 +1,9 @@
 name: Build Windows Tauri Client
 
+# Tauri 版暂不随 tag 自动发布（有问题，先发 Electron 版）；
+# 仅手动触发用于构建自测，产物只进 artifact 不进 Release。
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - "v*"
 
 permissions:
   contents: write
