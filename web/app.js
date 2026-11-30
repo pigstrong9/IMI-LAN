@@ -19,7 +19,7 @@ const state = {
   viewer: null,          // {name, player, recorder, microphone}
   paused: new Set(loadJSON('imi.paused', [])),   // 用户手动暂停的摄像头
   // 画面比例与填充方式固定为「完整 + 16:9」，不再随旧配置或迁移逻辑变化
-  settings: { layout: '1x1', gridLayout: '2x2', scope: 'room', display: 'fill', box: '16:9', fit: 'contain', hideBattery: true, keepAlive: false, bgSleep: true, quality: 'sd', theme: 'auto', roomLayouts: {}, ptzFlip: 'none', ptzStep: 1, setTab: 'display', ...loadJSON('imi.settings', {}) },
+  settings: { layout: '1x1', gridLayout: '2x2', scope: 'room', display: 'fill', box: '16:9', fit: 'contain', hideBattery: true, keepAlive: false, bgSleep: true, keepScreen: true, quality: 'sd', theme: 'auto', cameraOrder: [], roomLayouts: {}, ptzFlip: 'none', ptzStep: 1, setTab: 'display', ...loadJSON('imi.settings', {}) },
   streamUrls: {},        // name -> 配置里的流地址（/api/streams 激活后不含 url）
   roomData: cachedRooms(), // 本地助手 /rooms 返回的米家房间与设备映射（启动时先用上次缓存）
 };
@@ -102,6 +102,7 @@ const RESUME_STAGGER_MS = 450;
 let bgTimer = 0;
 let resumeToken = 0;
 let pollTimers = [];
+let streamsBusy = false;
 let authToastAt = 0;
 let roomSyncFailed = false;
 // 双击退出单画面后，浏览器还会补发一次 dblclick；短暂吞掉它，避免又触发卡片的双击打开
@@ -203,6 +204,90 @@ function toast(message, isError = false) {
   toast._t = setTimeout(() => el.classList.remove('on'), 3200);
 }
 
+/* ------------------------------------------------------------------ */
+/* 确认框 / 弹窗焦点管理                                                */
+/* ------------------------------------------------------------------ */
+
+let confirmResolvers = [];
+let focusBeforeModal = null;
+
+function askConfirm(message) {
+  const modal = $('#modalConfirm');
+  if (!modal) return Promise.resolve(true);
+  const wasOpen = modal.classList.contains('open');
+  $('#confirmText').textContent = message;
+  if (wasOpen) {
+    // 已有确认框时再开一次：先拒绝排队中的旧请求，避免一次点击批准多个危险操作
+    const stale = confirmResolvers;
+    confirmResolvers = [];
+    stale.forEach(resolve => resolve(false));
+  } else {
+    modal.classList.add('open');
+    modal.setAttribute('aria-hidden', 'false');
+    focusModal(modal);
+  }
+  return new Promise(resolve => { confirmResolvers.push(resolve); });
+}
+
+function settleConfirm(ok) {
+  const modal = $('#modalConfirm');
+  if (!modal || !modal.classList.contains('open')) return;
+  modal.classList.remove('open');
+  modal.setAttribute('aria-hidden', 'true');
+  releaseFocus();
+  const resolvers = confirmResolvers;
+  confirmResolvers = [];
+  resolvers.forEach(resolve => resolve(!!ok));
+}
+
+function focusModal(modal) {
+  focusBeforeModal = document.activeElement;
+  const first = modal?.querySelector('[autofocus], button, input, select, textarea, a[href]');
+  if (!first) return;
+  try { first.focus({ preventScroll: true }); } catch { try { first.focus(); } catch {} }
+}
+
+function releaseFocus() {
+  const prev = focusBeforeModal;
+  focusBeforeModal = null;
+  if (!prev || !document.contains(prev)) return;
+  try { prev.focus({ preventScroll: true }); } catch { try { prev.focus(); } catch {} }
+}
+
+function trapTab(ev, modal) {
+  const items = $$('button, input, select, textarea, a[href], [tabindex]:not([tabindex="-1"])', modal)
+    .filter(el => !el.disabled && el.offsetParent !== null);
+  if (!items.length) return;
+  const i = items.indexOf(document.activeElement);
+  if (ev.shiftKey && i <= 0) {
+    ev.preventDefault();
+    items[items.length - 1].focus();
+  } else if (!ev.shiftKey && (i < 0 || i === items.length - 1)) {
+    ev.preventDefault();
+    items[0].focus();
+  }
+}
+
+// 安卓壳：屏幕常亮由设置控制，不再无条件保持
+function applyKeepScreen() {
+  try { window.IMIShell?.setKeepScreenOn?.(state.settings.keepScreen !== false); } catch {}
+}
+
+// 同源探测是否运行在「带访问密码的局域网网关」下（fnOS fpk）。
+async function detectGatewayMode() {
+  try {
+    const res = await fetch('/__imi/health', {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(2500),
+    });
+    if (!res.ok) return false;
+    const data = await res.json();
+    return data?.service === 'imi-gateway' && data?.auth === true;
+  } catch {
+    return false;
+  }
+}
+
 async function api(path, options = {}) {
   const res = await fetch(path, { cache: 'no-store', ...options });
   if (!res.ok) {
@@ -245,12 +330,21 @@ function download(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
-// WebView 里 <a download> 保存 blob 不会触发下载，分块交给安卓壳写入相册
+// WebView 里 <a download> 保存 blob 不会触发下载，分块交给安卓壳写入相册。
+// 分块越小，单次 JNI 的临时字符串越短；保存期间给用户一个明确提示。
+let savingDownload = false;
+
 async function saveBlobToAndroid(blob, filename) {
+  if (savingDownload) {
+    toast('正在保存，请稍候');
+    return;
+  }
+  savingDownload = true;
+  toast('正在保存…');
   let id = '';
   try {
     id = window.IMIAndroid.beginDownload(filename, blob.type || 'application/octet-stream');
-    const CHUNK = 512 * 1024;
+    const CHUNK = 128 * 1024;
     for (let off = 0; off < blob.size; off += CHUNK) {
       const buf = new Uint8Array(await blob.slice(off, off + CHUNK).arrayBuffer());
       let bin = '';
@@ -264,6 +358,8 @@ async function saveBlobToAndroid(blob, filename) {
   } catch (e) {
     if (id) window.IMIAndroid.abortDownload(id);
     toast('保存失败：' + e.message, true);
+  } finally {
+    savingDownload = false;
   }
 }
 
@@ -359,13 +455,6 @@ function refreshCameraNames() {
   }
   if (state.viewer && $('#viewerName')) {
     $('#viewerName').textContent = displayCameraName(state.viewer.name);
-  }
-  const single = $('#singleSelect');
-  if (single) {
-    for (const opt of single.options) {
-      const title = displayCameraName(opt.value);
-      if (opt.textContent !== title) opt.textContent = title;
-    }
   }
   renderViewerChips();
 }
@@ -494,22 +583,12 @@ function updateLayoutUI() {
   if (ico) ico.setAttribute('href', '#' + layoutIcon(layout));
   $$('#layoutMenu [data-layout]').forEach(b => b.classList.toggle('on', b.dataset.layout === layout));
   $$('#layoutTiles [data-layout-grid]').forEach(b => b.classList.toggle('on', b.dataset.layoutGrid === layout));
-  const sel = $('#setLayout');
-  if (sel) sel.value = layout;
   const tools = $('#gridTools');
   if (tools) tools.hidden = layout === '1x1';
+  // 排序只在「全部房间」的宫格视图出现，单画面没有意义
+  const sortBtn = $('#btnSort');
+  if (sortBtn) sortBtn.hidden = layout === '1x1' || state.settings.scope !== 'all';
   $$('#qualitySeg [data-quality-default]').forEach(b => b.classList.toggle('on', b.dataset.qualityDefault === defaultQuality()));
-}
-
-/**
- * 切换「填充方式」时已连上的播放器不会重建（重建就要重新握手、画面闪一下），
- * 所以直接把 object-fit 改到现有 video 上；之后新建的播放器仍走 makePlayer 的选项。
- */
-function applyFitLive() {
-  const fit = state.settings.fit === 'contain' ? 'contain' : 'cover';
-  document.querySelectorAll('.card-media video, #viewerStage video').forEach((v) => {
-    v.style.objectFit = fit;
-  });
 }
 
 function closeLayoutMenu() {
@@ -559,8 +638,11 @@ function selectRoom(name) {
   state.settings.single = name;
   state.settings.scope = 'room';
   // 手机上点房间 = 看这一路：保持单画面。原来会回落到 gridLayout（默认 2x2），
-  // 于是每点一次摄像机都被弹成 4 宫格。
-  state.settings.layout = narrowScreen() ? '1x1' : savedLayoutFor(roomLabel(name));
+  // 于是每点一次摄像机都被弹成 4 宫格。桌面端已经在 1×1 时也保持
+  // （侧栏此时按摄像机列出，点一下只是换台，不该顺带切回宫格）。
+  state.settings.layout = (narrowScreen() || state.settings.layout === '1x1')
+    ? '1x1'
+    : savedLayoutFor(roomLabel(name));
   saveSettings();
   closeLayoutMenu();
   updateLayoutUI();
@@ -634,9 +716,94 @@ function savePaused() {
 }
 
 function cameraList() {
-  return Object.keys(state.streams).filter(name =>
+  const names = Object.keys(state.streams).filter(name =>
     !state.settings.hideBattery || !isBatteryModel(streamInfo(name).model)
   );
+  const order = Array.isArray(state.settings.cameraOrder) ? state.settings.cameraOrder : [];
+  if (!order.length) return names;
+  const rank = new Map();
+  order.forEach((name, i) => rank.set(name, i));
+  // 排序稳定：没进过排序列表的新摄像头保持配置里的原有顺序，排在后面
+  const rankOf = name => (rank.has(name) ? rank.get(name) : Number.MAX_SAFE_INTEGER);
+  return names.sort((a, b) => rankOf(a) - rankOf(b));
+}
+
+/* ------------------------------------------------------------------ */
+/* 摄像头排序                                                          */
+/* ------------------------------------------------------------------ */
+
+let sortDragName = '';
+
+function saveCameraOrder(names) {
+  state.settings.cameraOrder = names.slice();
+  saveSettings();
+}
+
+function renderSortList() {
+  const box = $('#sortList');
+  if (!box) return;
+  const names = cameraList();
+  box.innerHTML = names.map((name, i) => {
+    const title = displayCameraName(name);
+    const room = roomLabel(name);
+    return `<div class="sort-row" draggable="true" data-name="${escapeHTML(name)}">
+      <span class="room-ico">${icon(roomIcon(room))}</span>
+      <span class="sort-text"><b>${escapeHTML(title)}</b><em>${escapeHTML(room)}</em></span>
+      <span class="sort-arrows">
+        <button type="button" data-move="-1" aria-label="上移" ${i === 0 ? 'disabled' : ''}>↑</button>
+        <button type="button" data-move="1" aria-label="下移" ${i === names.length - 1 ? 'disabled' : ''}>↓</button>
+      </span>
+    </div>`;
+  }).join('');
+}
+
+function openSort() {
+  if (!cameraList().length) {
+    toast('还没有摄像头', true);
+    return;
+  }
+  renderSortList();
+  const modal = $('#modalSort');
+  if (!modal) return;
+  modal.classList.add('open');
+  modal.setAttribute('aria-hidden', 'false');
+  document.body.style.overflow = 'hidden';
+  focusModal(modal);
+}
+
+function closeSort() {
+  const modal = $('#modalSort');
+  if (!modal || !modal.classList.contains('open')) return;
+  modal.classList.remove('open');
+  modal.setAttribute('aria-hidden', 'true');
+  // 可能是从设置里打开的：设置还开着就不要把背景滚动放出来
+  document.body.style.overflow = $('#modalSettings').classList.contains('open') ? 'hidden' : '';
+  releaseFocus();
+}
+
+async function moveCamera(name, delta) {
+  const names = cameraList();
+  const i = names.indexOf(name);
+  const j = i + delta;
+  if (i < 0 || j < 0 || j >= names.length) return;
+  [names[i], names[j]] = [names[j], names[i]];
+  saveCameraOrder(names);
+  renderSortList();
+  haptic(6);
+  await refreshStreams();
+}
+
+async function dropCamera(drag, target) {
+  if (!drag || drag === target) return;
+  const names = cameraList();
+  const from = names.indexOf(drag);
+  const to = names.indexOf(target);
+  if (from < 0 || to < 0) return;
+  names.splice(from, 1);
+  names.splice(to, 0, drag);
+  saveCameraOrder(names);
+  renderSortList();
+  await refreshStreams();
 }
 
 function cardStatus(name) {
@@ -655,24 +822,36 @@ function isOnline(name) {
   return !!card.isLive?.();
 }
 
+let lastFootText = '';
+let lastBadgeKey = '';
+
 function updateOnlineStatus() {
   const names = cameraList();
   const live = names.filter(cameraOnline).length;
-  const foot = $('#footOnline');
-  if (foot) foot.textContent = `${live} / ${names.length} 路在线`;
+  const footText = `${live} / ${names.length} 路在线`;
+  if (footText !== lastFootText) {
+    lastFootText = footText;
+    const foot = $('#footOnline');
+    if (foot) foot.textContent = footText;
+  }
 
   const badge = $('#onlineBadge');
   if (!badge) return;
+  let key;
   if (state.settings.layout === '1x1') {
     const active = state.settings.single;
     const card = state.cards.get(active);
     const on = card ? !!card.isLive?.() : cameraOnline(active);
-    badge.className = 'online-badge' + (on ? '' : card || roomDevice(active) ? ' warn' : ' err');
-    badge.innerHTML = `<i></i>${on ? '在线' : card || roomDevice(active) ? '连接中' : '离线'}`;
+    const cls = 'online-badge' + (on ? '' : card || roomDevice(active) ? ' warn' : ' err');
+    key = cls + '|1|' + (on ? '在线' : card || roomDevice(active) ? '连接中' : '离线');
   } else {
-    badge.className = 'online-badge';
-    badge.innerHTML = `<i></i>${live}/${names.length} 在线`;
+    key = 'online-badge|n|' + `${live}/${names.length} 在线`;
   }
+  if (key === lastBadgeKey) return;
+  lastBadgeKey = key;
+  const [cls, , text] = key.split('|');
+  badge.className = cls;
+  badge.innerHTML = `<i></i>${text}`;
 }
 
 // 房间条上一次渲染的签名：每 5 秒整体 innerHTML 重建会连带重排整个侧栏
@@ -691,6 +870,9 @@ function renderRooms() {
     return;
   }
 
+  // 侧栏始终按房间列出：单画面和宫格用同一套命名。
+  // 1×1 下当前房间若有多台摄像机，再在房间下面展开摄像机子项，方便切换。
+  const singleLayout = state.settings.layout === '1x1';
   const groups = new Map();
   for (const name of names) {
     const label = roomLabel(name);
@@ -700,10 +882,16 @@ function renderRooms() {
 
   const allLive = names.filter(cameraOnline).length;
   const scopeAll = state.settings.scope === 'all';
-  const activeRoom = scopeAll ? '' : roomLabel(state.settings.single || '');
+  // 1×1 只显示一台，侧栏就按它的房间高亮（即使 scope 仍是“全部房间”）
+  const activeName = (singleLayout || !scopeAll) ? (state.settings.single || '') : '';
+  const activeRoom = activeName ? roomLabel(activeName) : '';
+  const showAllActive = scopeAll && !singleLayout;
 
-  const sig = names.map(n => n + ':' + roomLabel(n) + ':' + (cameraOnline(n) ? 1 : 0)).join('|')
-    + '#' + scopeAll + '#' + activeRoom;
+  const sig = 'room#' + (singleLayout ? 'one#' : 'grid#')
+    + [...groups].map(([label, group]) =>
+      label + '=' + group.map(n => n + ':' + displayCameraName(n) + ':' + (cameraOnline(n) ? 1 : 0)).join(',')
+    ).join('|')
+    + '#' + scopeAll + '#' + activeRoom + '#' + activeName;
   if (sig === roomsSig) {
     updateOnlineStatus();
     return;
@@ -713,16 +901,29 @@ function renderRooms() {
   let html = '';
   for (const [label, group] of groups) {
     const live = group.filter(cameraOnline).length;
-    const active = !scopeAll && label === activeRoom;
+    const active = !!activeRoom && label === activeRoom;
     html += `
-      <button class="room ${active ? 'on' : ''}" data-room="${escapeHTML(group[0])}" title="${escapeHTML(label)} · ${live}/${group.length} 在线" aria-current="${active ? 'true' : 'false'}">
+      <button class="room ${active ? 'on' : ''}" data-room="${escapeHTML(group[0])}" title="${escapeHTML(`${label} · ${live}/${group.length} 在线`)}" aria-current="${active ? 'true' : 'false'}">
         <span class="room-ico">${icon(roomIcon(label))}<i class="room-dot ${live ? '' : 'err'}"></i></span>
         <b>${escapeHTML(label)}</b>
         <em>${live}/${group.length}</em>
       </button>`;
+
+    // 单画面且房间有多台：展开子项，点一下换到指定的那一台
+    if (singleLayout && active && group.length > 1) {
+      for (const name of group) {
+        const online = cameraOnline(name);
+        const title = displayCameraName(name);
+        const on = name === activeName;
+        html += `
+          <button class="room-sub ${on ? 'on' : ''}" data-room="${escapeHTML(name)}" title="${escapeHTML(title)}" aria-current="${on ? 'true' : 'false'}">
+            <i class="sub-dot ${online ? '' : 'err'}"></i><b>${escapeHTML(title)}</b>
+          </button>`;
+      }
+    }
   }
   html += `
-    <button class="room ${scopeAll ? 'on' : ''}" data-all="1" title="全部房间 · ${allLive}/${names.length} 在线" aria-current="${scopeAll ? 'true' : 'false'}">
+    <button class="room ${showAllActive ? 'on' : ''}" data-all="1" title="全部房间 · ${allLive}/${names.length} 在线" aria-current="${showAllActive ? 'true' : 'false'}">
       <span class="room-ico">${icon('i-grid9')}</span>
       <b>全部房间</b>
       <em>${allLive}/${names.length}</em>
@@ -744,7 +945,6 @@ function renderRooms() {
 
 /* 信号条：按摄像头下行码率估算，1 格红 / 2-3 格黄 / 4-5 格绿 */
 const signalSamples = new Map();   // name -> { bytes, at, ema }
-let signalBusy = false;
 
 function levelForRate(mbps) {
   if (mbps >= 1.5) return 5;
@@ -757,70 +957,46 @@ function levelForRate(mbps) {
 // 手机上码率信息是隐藏的，没必要每 2 秒取一次数据再写 DOM
 let lastSignalAt = 0;
 
-async function pollSignals() {
-  if (state.pageHidden || state.viewer || signalBusy || !state.cards.size) return;
+// 码率直接复用 refreshStreams 拿到的 /api/streams，同一个 tick 内不再单独请求。
+function updateSignals(data) {
+  if (!data || state.pageHidden || state.viewer || !state.cards.size) return;
   if (narrowScreen() && Date.now() - lastSignalAt < 10000) return;
   lastSignalAt = Date.now();
-  signalBusy = true;
-  try {
-    const data = await api('/api/streams');
-    const now = Date.now();
-    for (const [name, card] of state.cards) {
-      if (card.isSuspended()) {
-        signalSamples.delete(name);
-        card.setSignal(0, '链路质量 · 已暂停');
-        continue;
-      }
-      const producer = (data[name]?.producers || [])[0];
-      let bytes = producer?.bytes_recv;
-      if (typeof bytes !== 'number' && Array.isArray(producer?.receivers)) {
-        bytes = producer.receivers.reduce((sum, r) => sum + (r.bytes || 0), 0);
-      }
-      const active = !!producer?.protocol;
-      if (typeof bytes !== 'number' || !active) {
-        signalSamples.delete(name);
-        card.setSignal(0, card.isSuspended() ? '链路质量 · 已暂停' : '链路质量 · 未连接');
-        continue;
-      }
-
-      const prev = signalSamples.get(name);
-      if (!prev) {
-        signalSamples.set(name, { bytes, at: now, ema: 0 });
-        card.setSignal(0, '链路质量 · 测速中…');
-        continue;
-      }
-
-      let rate = 0;
-      if (bytes >= prev.bytes && now > prev.at) {
-        rate = (bytes - prev.bytes) * 8 / ((now - prev.at) / 1000) / 1e6;
-      }
-      const ema = prev.ema ? prev.ema * 0.6 + rate * 0.4 : rate;
-      signalSamples.set(name, { bytes, at: now, ema });
-
-      const level = levelForRate(ema);
-      card.setSignal(level, `链路质量 ${level}/5 · 下载 ${ema.toFixed(2)} Mbps`);
+  const now = Date.now();
+  for (const [name, card] of state.cards) {
+    if (card.isSuspended()) {
+      signalSamples.delete(name);
+      card.setSignal(0, '链路质量 · 已暂停');
+      continue;
     }
-    updateOnlineStatus();
-  } catch {}
-  signalBusy = false;
-}
+    const producer = (data[name]?.producers || [])[0];
+    let bytes = producer?.bytes_recv;
+    if (typeof bytes !== 'number' && Array.isArray(producer?.receivers)) {
+      bytes = producer.receivers.reduce((sum, r) => sum + (r.bytes || 0), 0);
+    }
+    const active = !!producer?.protocol;
+    if (typeof bytes !== 'number' || !active) {
+      signalSamples.delete(name);
+      card.setSignal(0, card.isSuspended() ? '链路质量 · 已暂停' : '链路质量 · 未连接');
+      continue;
+    }
 
-function updateSingleNav(names) {
-  const nav = $('#singleNav');
-  const show = state.settings.layout === '1x1' && names.length > 1;
-  nav.hidden = !show;
-  if (!show) return;
-  const sel = $('#singleSelect');
-  const sig = names.join('|');
-  if (sel.dataset.sig !== sig) {
-    sel.dataset.sig = sig;
-    sel.innerHTML = names.map(name => {
-      const title = state.meta[name]?.name || name;
-      return `<option value="${escapeHTML(name)}">${escapeHTML(title)}</option>`;
-    }).join('');
-  }
-  if (sel.value !== state.settings.single) {
-    sel.value = state.settings.single || names[0];
+    const prev = signalSamples.get(name);
+    if (!prev) {
+      signalSamples.set(name, { bytes, at: now, ema: 0 });
+      card.setSignal(0, '链路质量 · 测速中…');
+      continue;
+    }
+
+    let rate = 0;
+    if (bytes >= prev.bytes && now > prev.at) {
+      rate = (bytes - prev.bytes) * 8 / ((now - prev.at) / 1000) / 1e6;
+    }
+    const ema = prev.ema ? prev.ema * 0.6 + rate * 0.4 : rate;
+    signalSamples.set(name, { bytes, at: now, ema });
+
+    const level = levelForRate(ema);
+    card.setSignal(level, `链路质量 ${level}/5 · 下载 ${ema.toFixed(2)} Mbps`);
   }
 }
 
@@ -977,6 +1153,16 @@ async function checkEngine() {
 let lastGridSig = '';
 
 async function refreshStreams() {
+  if (state.pageHidden || streamsBusy) return;
+  streamsBusy = true;
+  try {
+    await refreshStreamsInner();
+  } finally {
+    streamsBusy = false;
+  }
+}
+
+async function refreshStreamsInner() {
   if (state.pageHidden) return;
   let data;
   try {
@@ -986,6 +1172,7 @@ async function refreshStreams() {
   }
 
   state.streams = data || {};
+  updateSignals(state.streams);
   const allNames = Object.keys(state.streams);
   await ensureStreamUrls(allNames);
   // 第一次拿到真实配置时把未指定画质的摄像头切到默认档。放在这里而不是 init：
@@ -1018,8 +1205,6 @@ async function refreshStreams() {
     visible = pool;
     if (spec.limit) visible = visible.slice(0, spec.limit);
   }
-  updateSingleNav(candidates);
-
   const single = state.settings.layout === '1x1';
   const cols = single ? 1 : spec.cols;
   const rows = single ? 1 : (spec.limit ? Math.ceil(spec.limit / spec.cols) : Math.max(1, Math.ceil(visible.length / spec.cols)));
@@ -1060,6 +1245,12 @@ async function refreshStreams() {
     }
   }
 
+  // 顺序只改 CSS order，不搬 DOM：视频元素被移动/重挂可能打断解码
+  visible.forEach((name, i) => {
+    const el = state.cards.get(name)?.el;
+    if (el && el.style.order !== String(i)) el.style.order = String(i);
+  });
+
   // 1×1 单窗口也支持云台：只探当前这一张，开关长在卡片工具栏里
   syncCardPtz(single && !state.viewer ? visible[0] || '' : '');
 
@@ -1081,8 +1272,8 @@ async function refreshStreams() {
 
   const capacity = spec.limit || 0;
   if (capacity > visible.length) {
-    const slots = Array.from({ length: capacity - visible.length }, () =>
-      `<button class="grid-slot" data-slot-add type="button">${icon('i-plus')}<span>空窗口</span></button>`
+    const slots = Array.from({ length: capacity - visible.length }, (_, i) =>
+      `<button class="grid-slot" style="order:${visible.length + i}" data-slot-add type="button">${icon('i-plus')}<span>空窗口</span></button>`
     ).join('');
     grid.insertAdjacentHTML('beforeend', slots);
   }
@@ -1212,9 +1403,12 @@ const ZOOM_MAX = 4;
 function createZoom(surface, { onChange } = {}) {
   if (surface._zoom) return surface._zoom;
 
-  const st = { enabled: false, scale: 1, tx: 0, ty: 0, dragging: false, pointerId: null, sx: 0, sy: 0, stx: 0, sty: 0 };
+  const st = { enabled: false, scale: 1, tx: 0, ty: 0, dragging: false, pointerId: null, sx: 0, sy: 0, stx: 0, sty: 0, panned: false };
   const pointers = new Map();
   let pinch = null;
+  let suppressClickUntil = 0;
+  // 未开「缩放模式」时，Ctrl+滚轮把画面放大后也允许直接拖动平移
+  const canPan = () => st.enabled || st.scale > 1;
   const hud = document.createElement('div');
   hud.className = 'zoom-hud';
   hud.innerHTML = '<button type="button" data-zoom="-" aria-label="缩小">−</button>'
@@ -1225,16 +1419,24 @@ function createZoom(surface, { onChange } = {}) {
   const host = () => surface.querySelector('video-stream') || surface.querySelector('video');
 
   function apply() {
-    if (st.scale === 1) { st.tx = 0; st.ty = 0; }
+    // 浮点连乘可能停在 1.0000000000000002：四舍五入显示 100%，
+    // 但按 ===1 判断会把 HUD 和抓手永远留着。接近 1 就吸附到 1。
+    const atFit = Math.abs(st.scale - 1) < 1e-6;
+    if (atFit) st.scale = 1;
+    if (atFit) { st.tx = 0; st.ty = 0; }
     const el = host();
     if (el) {
       el.style.transformOrigin = 'center center';
-      el.style.transform = st.scale === 1 && !st.tx && !st.ty
+      el.style.transform = atFit && !st.tx && !st.ty
         ? ''
         : `translate(${st.tx}px, ${st.ty}px) scale(${st.scale})`;
     }
     level.textContent = Math.round(st.scale * 100) + '%';
-    level.classList.toggle('at-fit', st.scale === 1);
+    level.classList.toggle('at-fit', atFit);
+    // Ctrl+滚轮缩放时也把 HUD 露出来，方便看到倍率并一键复位
+    hud.classList.toggle('on', st.enabled || !atFit);
+    // 放大后光标提示可拖动；缩回 100% 即恢复
+    surface.classList.toggle('zoom-pan', !atFit);
   }
 
   function clamp() {
@@ -1253,8 +1455,18 @@ function createZoom(surface, { onChange } = {}) {
   }
 
   function zoomAt(factor, clientX, clientY) {
-    const next = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, st.scale * factor));
-    if (Math.abs(next - st.scale) < 0.001) return;
+    let next = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, st.scale * factor));
+    // 缩回时吸附到 1，避免 1.0000000000000002 这种“显示 100% 但还在放大态”
+    if (next <= 1.0001) next = 1;
+    if (Math.abs(next - st.scale) < 0.001) {
+      if (next === 1 && st.scale !== 1) {
+        st.scale = 1;
+        st.tx = 0;
+        st.ty = 0;
+        apply();
+      }
+      return;
+    }
     const r = surface.getBoundingClientRect();
     const dx = clientX - r.left - r.width / 2;
     const dy = clientY - r.top - r.height / 2;
@@ -1302,7 +1514,8 @@ function createZoom(surface, { onChange } = {}) {
     const dist = Math.max(1, Math.hypot(a.x - b.x, a.y - b.y));
     const mx = (a.x + b.x) / 2;
     const my = (a.y + b.y) / 2;
-    const next = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, pinch.scale * dist / pinch.dist));
+    let next = Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, pinch.scale * dist / pinch.dist));
+    if (next <= 1.0001) next = 1;
     const r = surface.getBoundingClientRect();
     const dx0 = pinch.mx - r.left - r.width / 2;
     const dy0 = pinch.my - r.top - r.height / 2;
@@ -1336,22 +1549,34 @@ function createZoom(surface, { onChange } = {}) {
     surface.classList.toggle('zoom-on', on);
     hud.classList.toggle('on', on);
     reset();
-    if (on) toast('缩放模式：滚轮/双指缩放，拖动平移，双击画面复位并退出');
+    if (on) toast('缩放模式：滚轮/双指缩放，拖动平移，双击复位并退出（平时可 Ctrl+滚轮缩放、Ctrl+拖动平移）');
     onChange?.(on);
   }
 
   const onWheel = ev => {
+    // 桌面端：Ctrl + 滚轮随时缩放，不必先打开「缩放模式」。
+    // 同时拦住浏览器的页面缩放（Ctrl+滚轮默认会整页放大）。
+    if (ev.ctrlKey) {
+      if (ev.target.closest('button, .zoom-hud, .card-tools, .card-menu-btn, [data-act]')) return;
+      ev.preventDefault();
+      zoomAt(ev.deltaY < 0 ? 1.18 : 1 / 1.18, ev.clientX, ev.clientY);
+      return;
+    }
     if (!st.enabled) return;
     ev.preventDefault();
     zoomAt(ev.deltaY < 0 ? 1.18 : 1 / 1.18, ev.clientX, ev.clientY);
   };
   const onDown = ev => {
-    if (!st.enabled) return;
+    if (!canPan()) return;
     if (ev.pointerType === 'mouse' && ev.button !== 0) return;
     if (ev.target.closest('button, .zoom-hud, .card-tools, .card-menu-btn, [data-act], .mask-btn')) return;
+    // 没开「缩放模式」时，Ctrl+滚轮放大后要 Ctrl+左键才拖动，
+    // 普通左键拖动仍然不接管，避免影响单击/双击等原有操作。
+    if (!st.enabled && !ev.ctrlKey) return;
     pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
     try { surface.setPointerCapture(ev.pointerId); } catch {}
     if (pointers.size === 1) {
+      st.panned = false;
       startDrag(ev.pointerId, ev.clientX, ev.clientY);
     } else if (pointers.size === 2) {
       stopDrag();
@@ -1360,11 +1585,12 @@ function createZoom(surface, { onChange } = {}) {
     ev.preventDefault();
   };
   const onMove = ev => {
-    if (!st.enabled) return;
+    if (!canPan()) return;
     if (pointers.has(ev.pointerId)) {
       pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
     }
     if (pointers.size >= 2) {
+      st.panned = true;
       if (!pinch) startPinch();
       movePinch();
       ev.preventDefault();
@@ -1373,10 +1599,13 @@ function createZoom(surface, { onChange } = {}) {
     if (!st.dragging || ev.pointerId !== st.pointerId) return;
     st.tx = st.stx + ev.clientX - st.sx;
     st.ty = st.sty + ev.clientY - st.sy;
+    if (Math.abs(ev.clientX - st.sx) > 3 || Math.abs(ev.clientY - st.sy) > 3) st.panned = true;
     clamp();
     apply();
   };
   const onUp = ev => {
+    const panned = st.panned;
+    st.panned = false;
     pointers.delete(ev.pointerId);
     try { surface.releasePointerCapture(ev.pointerId); } catch {}
     if (pinch) {
@@ -1390,12 +1619,25 @@ function createZoom(surface, { onChange } = {}) {
           startDrag(id, p.x, p.y);
         }
       }
-      return;
+    } else if (st.dragging && ev.pointerId === st.pointerId) {
+      stopDrag();
     }
-    if (!st.dragging || ev.pointerId !== st.pointerId) return;
-    stopDrag();
+    // 拖动/平移过就别再把随后的 click / dblclick 当成「点开大屏 / 进入视图」
+    if (panned) suppressClickUntil = performance.now() + 350;
+  };
+  const onClickCapture = ev => {
+    if (performance.now() >= suppressClickUntil) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+  };
+  const onDblCapture = ev => {
+    if (performance.now() < suppressClickUntil) {
+      ev.preventDefault();
+      ev.stopPropagation();
+    }
   };
   const onDbl = ev => {
+    if (performance.now() < suppressClickUntil) return;
     if (!st.enabled || ev.target.closest('button, .card-tools, .zoom-hud')) return;
     ev.preventDefault();
     ev.stopPropagation();
@@ -1421,6 +1663,8 @@ function createZoom(surface, { onChange } = {}) {
   surface.addEventListener('pointermove', onMove);
   surface.addEventListener('pointerup', onUp);
   surface.addEventListener('pointercancel', onUp);
+  surface.addEventListener('click', onClickCapture, true);
+  surface.addEventListener('dblclick', onDblCapture, true);
   surface.addEventListener('dblclick', onDbl, true);
   hud.addEventListener('click', onHud);
 
@@ -1437,6 +1681,8 @@ function createZoom(surface, { onChange } = {}) {
       surface.removeEventListener('pointermove', onMove);
       surface.removeEventListener('pointerup', onUp);
       surface.removeEventListener('pointercancel', onUp);
+      surface.removeEventListener('click', onClickCapture, true);
+      surface.removeEventListener('dblclick', onDblCapture, true);
       surface.removeEventListener('dblclick', onDbl, true);
       hud.removeEventListener('click', onHud);
       hud.remove();
@@ -1485,7 +1731,7 @@ function createCard(name, delay = 0) {
         <button class="tool" data-act="shot" title="截图">${icon('i-shot')}</button>
         <button class="tool" data-act="hold" title="暂停加载">${icon('i-pause')}</button>
         <button class="tool quality-tool" data-act="quality" title="切换画质"><span data-quality-label>${qualityLabel}</span></button>
-        <button class="tool" data-act="zoom" title="缩放/平移">${icon('i-zoom')}</button>
+        <button class="tool" data-act="zoom" title="缩放/平移（Ctrl+滚轮缩放，Ctrl+拖动平移）">${icon('i-zoom')}</button>
         <button class="tool ptz-tool" data-act="ptz" title="云台控制" aria-label="云台控制" hidden>${icon('i-ptz')}</button>
         <button class="tool" data-act="open" title="全屏">${icon('i-expand')}</button>
         <button class="tool del" data-act="del" title="删除">${icon('i-trash')}</button>
@@ -1514,7 +1760,6 @@ function createCard(name, delay = 0) {
   const heroLink = $('[data-role="heroLink"]', card);
 
   let player = null;
-  let timer = 0;
   let mountTimer = 0;
   let errorTimer = 0;
   let retryTimer = 0;
@@ -1546,10 +1791,11 @@ function createCard(name, delay = 0) {
   }
 
   function setSignal(level, text) {
+    const lv = String(level);
     for (const el of [signal, heroSignal]) {
       if (!el) continue;
-      el.dataset.level = String(level);
-      el.dataset.tip = text;
+      if (el.dataset.level !== lv) el.dataset.level = lv;
+      if (el.dataset.tip !== text) el.dataset.tip = text;
     }
   }
 
@@ -1642,6 +1888,33 @@ function createCard(name, delay = 0) {
     }, delay);
   }
 
+  // 每秒健康检查由 app 级 ticker 统一调度，避免每张卡各挂一个定时器
+  function tickLive() {
+    if (!player || suspended || state.pageHidden) return;
+    const v = player.video;
+    const waited = Date.now() - (lastLiveAt || startedAt);
+    if (v && v.readyState >= 2 && v.videoWidth > 0) {
+      lastLiveAt = Date.now();
+      setBadge('live');
+      mask.classList.add('hide');
+      hideCardStill();
+      if (Date.now() - lastStillAt > 30000) {
+        lastStillAt = Date.now();
+        rememberStill(name, v);
+      }
+    } else if (phase !== 'timeout' && waited > 30000) {
+      setBadge('timeout');
+      mask.classList.remove('hide');
+      lastError = lastError || '摄像头可能休眠或离线';
+      scheduleRetry('连接超时');
+    } else if (waited > 12000 && !slowHinted) {
+      // 12 秒还没出画：先给个「还在等」的具体说法，别让用户以为卡死
+      slowHinted = true;
+      const tip = mask.querySelector('[data-role="maskText"]');
+      if (tip) tip.textContent = '连接较慢，正在重试…';
+    }
+  }
+
   function mount() {
     if (state.pageHidden) {
       backgroundPause();
@@ -1716,41 +1989,13 @@ function createCard(name, delay = 0) {
     media.insertBefore(player.el, media.querySelector('.card-tools'));
     syncMuteButton();
 
-    clearInterval(timer);
-    timer = setInterval(() => {
-      if (!player || suspended || state.pageHidden) return;
-      const v = player.video;
-      const waited = Date.now() - (lastLiveAt || startedAt);
-      if (v && v.readyState >= 2 && v.videoWidth > 0) {
-        lastLiveAt = Date.now();
-        setBadge('live');
-        mask.classList.add('hide');
-        hideCardStill();
-        if (Date.now() - lastStillAt > 30000) {
-          lastStillAt = Date.now();
-          rememberStill(name, v);
-        }
-      } else if (phase !== 'timeout' && waited > 30000) {
-        setBadge('timeout');
-        mask.classList.remove('hide');
-        lastError = lastError || '摄像头可能休眠或离线';
-        scheduleRetry('连接超时');
-      } else if (waited > 12000 && !slowHinted) {
-        // 12 秒还没出画：先给个「还在等」的具体说法，别让用户以为卡死
-        slowHinted = true;
-        const tip = mask.querySelector('[data-role="maskText"]');
-        if (tip) tip.textContent = '连接较慢，正在重试…';
-      }
-    }, 1000);
   }
 
   function unmount() {
     media._zoom?.setEnabled(false);
-    clearInterval(timer);
     clearTimeout(mountTimer);
     clearTimeout(errorTimer);
     clearTimeout(retryTimer);
-    timer = 0;
     mountTimer = 0;
     errorTimer = 0;
     retryTimer = 0;
@@ -1913,13 +2158,13 @@ function createCard(name, delay = 0) {
     holdForViewer,
     releaseForViewer,
     onVisible,
+    tick: tickLive,
     setSignal,
     setAudio,
     isSuspended: () => suspended,
     isLive: () => phase === 'live',
     get player() { return player; },
     destroy() {
-      clearInterval(timer);
       clearTimeout(mountTimer);
       clearTimeout(errorTimer);
       clearTimeout(retryTimer);
@@ -1948,7 +2193,7 @@ function createCard(name, delay = 0) {
 }
 
 async function deleteCamera(name, title = name) {
-  if (!confirm(`确定删除「${title}」吗？只删除本机配置，不影响米家 App 里的设备。`)) return;
+  if (!(await askConfirm(`确定删除「${title}」吗？只删除本机配置，不影响米家 App 里的设备。`))) return;
 
   try {
     await api(`/api/streams?src=${encodeURIComponent(name)}`, { method: 'DELETE' });
@@ -1956,6 +2201,8 @@ async function deleteCamera(name, title = name) {
     saveMeta();
     state.paused.delete(name);
     savePaused();
+    state.settings.cameraOrder = (state.settings.cameraOrder || []).filter(n => n !== name);
+    saveSettings();
     if (state.viewer?.name === name) closeViewer();
     restorePtzPad();
     state.cards.get(name)?.destroy();
@@ -2063,7 +2310,8 @@ function snapshot(video, name = 'snapshot') {
   canvas.toBlob(blob => {
     if (!blob) return;
     download(blob, `${safeFile(name)}_${stamp()}.jpg`);
-    toast('截图已保存');
+    // 安卓走壳保存，成功与否由壳的 Toast 提示，避免重复且提前报“已保存”
+    if (!window.IMIAndroid?.beginDownload) toast('截图已保存');
   }, 'image/jpeg', 0.94);
 }
 
@@ -2123,7 +2371,8 @@ function setViewerState(live) {
     pill.className = 'state-pill ' + (live ? 'live' : 'warn');
     pill.textContent = live ? 'LIVE' : '连接中';
   }
-  if (sub) sub.textContent = [meta.ip, live ? 'RTC' : '等待重连'].filter(Boolean).join(' · ');
+  const mode = state.viewer?.mode || '';
+  if (sub) sub.textContent = [meta.ip, live ? mode : '等待重连'].filter(Boolean).join(' · ');
 }
 
 function openViewer(name) {
@@ -2163,6 +2412,13 @@ function openViewer(name) {
       },
       onError: () => setViewerState(false),
       onStatus: () => setViewerState(false),
+      onMode: text => {
+        const v = state.viewer;
+        if (!v || v.name !== name) return;
+        const mode = String(text || '').toUpperCase();
+        v.mode = mode === 'LOADING' ? '' : mode;
+        setViewerState(!!(v.player?.video && v.player.video.readyState >= 2));
+      },
     });
   } catch (e) {
     toast('打开大屏失败：' + e.message, true);
@@ -2177,6 +2433,7 @@ function openViewer(name) {
     microphone: false,
     bgSuspended: false,
     muted: initialMuted,
+    mode: '',
   };
   state.viewer = viewer;
   startViewerWatch(name);
@@ -2191,7 +2448,7 @@ function openViewer(name) {
   $('#viewerDot').className = 'live-dot ' + (live ? '' : 'warn');
   $('#viewerState').className = 'state-pill ' + (live ? 'live' : 'warn');
   $('#viewerState').textContent = live ? 'LIVE' : '连接中';
-  $('#viewerSub').textContent = [meta.ip, live ? 'RTC' : '等待重连'].filter(Boolean).join(' · ');
+  $('#viewerSub').textContent = [meta.ip, live ? '' : '等待重连'].filter(Boolean).join(' · ');
   $('#btnViewerMute').innerHTML = icon(initialMuted ? 'i-muted' : 'i-volume');
   $('#btnViewerMute').classList.toggle('on', !initialMuted);
   renderQualityButton(name);
@@ -2237,7 +2494,6 @@ function closeViewer() {
   $('#viewerStage').innerHTML = '';
   const chips = $('#viewerChips');
   if (chips) chips.innerHTML = '';
-  $('#qualityMenu').classList.remove('open');
   $('#modalViewer').classList.remove('open');
   $('#modalViewer').classList.remove('chrome-off');
   $('#modalViewer').setAttribute('aria-hidden', 'true');
@@ -2326,7 +2582,6 @@ function toggleViewerChrome(show) {
   if (!modal.classList.contains('open')) return;
   const off = typeof show === 'boolean' ? !show : !modal.classList.contains('chrome-off');
   modal.classList.toggle('chrome-off', off);
-  if (off) $('#qualityMenu').classList.remove('open');
 }
 
 function recreateViewerPlayer({ microphone } = {}) {
@@ -2351,6 +2606,11 @@ function recreateViewerPlayer({ microphone } = {}) {
     },
     onError: () => setViewerState(false),
     onStatus: () => setViewerState(false),
+    onMode: text => {
+      const mode = String(text || '').toUpperCase();
+      viewer.mode = mode === 'LOADING' ? '' : mode;
+      setViewerState(!!(viewer.player?.video && viewer.player.video.readyState >= 2));
+    },
   });
   viewer.player = player;
   viewer.microphone = microphone ?? viewer.microphone;
@@ -2386,6 +2646,11 @@ function resumeViewerFromBackground() {
     contain: state.settings.fit === 'contain',
     muted,
     microphone: viewer.microphone || false,
+    onMode: text => {
+      const mode = String(text || '').toUpperCase();
+      viewer.mode = mode === 'LOADING' ? '' : mode;
+      setViewerState(!!(viewer.player?.video && viewer.player.video.readyState >= 2));
+    },
   });
   $('#viewerStage').innerHTML = '';
   $('#viewerStage').appendChild(player.el);
@@ -2411,7 +2676,6 @@ function enterWall() {
   if (state.viewer) closeViewer();
   if ($('#modalSettings').classList.contains('open')) closeSettings();
   if ($('#modalLogin').classList.contains('open')) closeAdd();
-  $('#qualityMenu').classList.remove('open');
   document.body.classList.add('wall');
   setNativeFullscreen(true);
   requestWebFullscreen(document.documentElement);
@@ -2464,10 +2728,21 @@ function applyMute(muted) {
   }
 }
 
+// 查看器的静音只作用于查看器本身：走全局 applyMute 会让每张网格卡重建播放器加音轨，
+// 几路同时重连既慢又白占内存。
 function toggleViewerMute() {
   const viewer = state.viewer;
-  if (!viewer?.player?.video) return;
-  applyMute(!viewer.player.video.muted);
+  const v = viewer?.player?.video;
+  if (!v) return;
+  const muted = !v.muted;
+  v.muted = muted;
+  viewer.muted = muted;
+  if (!muted) v.play().catch(() => {});
+  const btn = $('#btnViewerMute');
+  if (btn) {
+    btn.innerHTML = icon(muted ? 'i-muted' : 'i-volume');
+    btn.classList.toggle('on', !muted);
+  }
 }
 
 function toggleViewerFullscreen() {
@@ -2533,7 +2808,7 @@ function toggleRecord() {
     setRecUI(false);
     if (!chunks.length) return;
     download(new Blob(chunks, { type: mime || 'video/webm' }), `${safeFile(title)}_${stamp()}.webm`);
-    toast('录像已保存');
+    if (!window.IMIAndroid?.beginDownload) toast('录像已保存');
   });
 
   viewer.recorder = rec;
@@ -2754,6 +3029,7 @@ function openAdd() {
   } else {
     openLoginStep();
   }
+  focusModal($('#modalLogin'));
 }
 
 function openRelogin() {
@@ -2765,6 +3041,7 @@ function openRelogin() {
   $('#verifyStatus').textContent = '';
   $('#loginRegion').value = state.region;
   openLoginStep();
+  focusModal($('#modalLogin'));
 }
 
 function closeAdd() {
@@ -2776,6 +3053,7 @@ function closeAdd() {
   $('#modalLogin').classList.remove('open');
   $('#modalLogin').setAttribute('aria-hidden', 'true');
   document.body.style.overflow = '';
+  releaseFocus();
 }
 
 async function postLogin(payload) {
@@ -3210,8 +3488,7 @@ function cycleQuality(name) {
 async function changeQuality(q) {
   const viewer = state.viewer;
   if (!viewer) return;
-  const ok = await applyQuality(viewer.name, q);
-  if (ok) $('#qualityMenu').classList.remove('open');
+  await applyQuality(viewer.name, q);
 }
 
 const QUALITY_BY_MODEL = {
@@ -3257,10 +3534,11 @@ function openSettings() {
   updateSettings();
   updateLayoutUI();
   applyTheme(themeMode(), false);
-  $('#setLayout').value = LAYOUTS[state.settings.layout] ? state.settings.layout : '2x2';
   $('#setHideBattery').checked = state.settings.hideBattery !== false;
   $('#setKeepAlive').checked = state.settings.keepAlive !== false;
   $('#setBgSleep').checked = state.settings.bgSleep !== false;
+  const keepScreen = $('#setKeepScreen');
+  if (keepScreen) keepScreen.checked = state.settings.keepScreen !== false;
   applySettingsTab(state.settings.setTab);
   syncPtzSettingsUI();
   $('#modalSettings').classList.add('open');
@@ -3268,16 +3546,18 @@ function openSettings() {
   // 打开设置就重算一次外观判定，顺带把读数刷新出来
   resyncAutoTheme();
   document.body.style.overflow = 'hidden';
+  focusModal($('#modalSettings'));
 }
 
 function closeSettings() {
   $('#modalSettings').classList.remove('open');
   $('#modalSettings').setAttribute('aria-hidden', 'true');
   document.body.style.overflow = '';
+  releaseFocus();
 }
 
 async function clearCameras() {
-  if (!confirm('确定清空所有摄像头吗？只删除本机配置，不会影响米家 App 里的设备。')) return;
+  if (!(await askConfirm('确定清空所有摄像头吗？只删除本机配置，不会影响米家 App 里的设备。'))) return;
 
   try {
     for (const name of Object.keys(state.streams)) {
@@ -3287,6 +3567,8 @@ async function clearCameras() {
     saveMeta();
     state.paused.clear();
     savePaused();
+    state.settings.cameraOrder = [];
+    saveSettings();
     restorePtzPad();
     for (const [, card] of state.cards) card.destroy();
     state.cards.clear();
@@ -3420,6 +3702,7 @@ function bindEvents() {
     btn.addEventListener('click', () => {
       const id = btn.dataset.close;
       if (id === 'modalSettings') closeSettings();
+      else if (id === 'modalSort') closeSort();
       else closeAdd();
     });
   });
@@ -3429,8 +3712,24 @@ function bindEvents() {
       if (ev.target !== modal) return;
       if (modal.id === 'modalViewer') closeViewer();
       else if (modal.id === 'modalSettings') closeSettings();
+      else if (modal.id === 'modalSort') closeSort();
+      else if (modal.id === 'modalConfirm') settleConfirm(false);
       else closeAdd();
     });
+  });
+
+  $('#modalConfirm')?.addEventListener('click', ev => {
+    const btn = ev.target.closest('[data-confirm]');
+    if (btn) settleConfirm(btn.dataset.confirm === '1');
+  });
+  $('#btnGatewayLogout')?.addEventListener('click', async () => {
+    try { await fetch('/__imi/logout', { cache: 'no-store' }); } catch {}
+    location.reload();
+  });
+  $('#setKeepScreen')?.addEventListener('change', ev => {
+    state.settings.keepScreen = ev.target.checked;
+    saveSettings();
+    applyKeepScreen();
   });
 
   $$('.login-tab').forEach(btn => {
@@ -3533,17 +3832,40 @@ function bindEvents() {
   });
   $('#btnClear').addEventListener('click', clearCameras);
 
-  $('#setLayout').addEventListener('change', () => {
-    selectLayout($('#setLayout').value);
+  // 调整摄像头顺序：拖动行或上下箭头，立即写入 settings 并刷新网格
+  $('#btnSort')?.addEventListener('click', openSort);
+  $('#btnSortOrder')?.addEventListener('click', openSort);
+  $('#btnSortDone')?.addEventListener('click', closeSort);
+  const sortList = $('#sortList');
+  sortList?.addEventListener('click', ev => {
+    const btn = ev.target.closest('[data-move]');
+    if (!btn) return;
+    const row = btn.closest('.sort-row');
+    if (row) moveCamera(row.dataset.name, Number(btn.dataset.move));
   });
-  $('#btnSinglePrev').addEventListener('click', () => stepSingle(-1));
-  $('#btnSingleNext').addEventListener('click', () => stepSingle(1));
+  sortList?.addEventListener('dragstart', ev => {
+    const row = ev.target.closest('.sort-row');
+    if (!row) return;
+    sortDragName = row.dataset.name;
+    row.classList.add('dragging');
+    ev.dataTransfer.effectAllowed = 'move';
+    try { ev.dataTransfer.setData('text/plain', sortDragName); } catch {}
+  });
+  sortList?.addEventListener('dragend', () => {
+    sortDragName = '';
+    $$('.sort-row.dragging', sortList).forEach(row => row.classList.remove('dragging'));
+  });
+  sortList?.addEventListener('dragover', ev => {
+    if (ev.target.closest('.sort-row')) ev.preventDefault();
+  });
+  sortList?.addEventListener('drop', ev => {
+    const row = ev.target.closest('.sort-row');
+    if (!row) return;
+    ev.preventDefault();
+    dropCamera(sortDragName, row.dataset.name);
+  });
+
   bindSwipeSwitch();
-  $('#singleSelect').addEventListener('change', () => {
-    state.settings.single = $('#singleSelect').value;
-    saveSettings();
-    refreshStreams();
-  });
   $('#setHideBattery').addEventListener('change', () => {
     state.settings.hideBattery = $('#setHideBattery').checked;
     saveSettings();
@@ -3597,8 +3919,9 @@ function bindEvents() {
   let lastTapAt = 0;
   let lastTapX = 0;
   let lastTapY = 0;
+  let lastTapViewer = '';
   const isViewerControl = target => !!target?.closest?.(
-    'button, .zoom-hud, [data-act], .viewer-top, .viewer-bottom, .quality-menu'
+    'button, .zoom-hud, [data-act], .viewer-top, .viewer-bottom'
   );
 
   viewerStage.addEventListener('pointerdown', ev => {
@@ -3637,15 +3960,20 @@ function bindEvents() {
     const now = performance.now();
     // 刚用单击打开时，手指第二下会落在这里；不忽略的话画面刚进来就收起工具栏
     if (now - viewerOpenedAt < 400) return;
-    const isDouble = now - lastTapAt < 300
-      && Math.hypot(ev.clientX - lastTapX, ev.clientY - lastTapY) < 44;
+    // 判定窗口 400ms：真人双击经常落在 300~400ms（测试实测 322ms 很常见），
+    // 300ms 会把大量真双击当成两次单击（只切换工具栏）。单击计时器仍是
+    // 300ms，但它只影响工具栏显隐，晚到的双击照样退出。
+    const isDouble = now - lastTapAt < 400
+      && lastTapViewer === (state.viewer?.name || '')
+      && Math.hypot(ev.clientX - lastTapX, ev.clientY - lastTapY) < 60;
     if (isDouble) {
       lastTapAt = 0;
       clearTimeout(stageTapTimer);
       stageTapTimer = 0;
       const viewer = state.viewer;
       if (!viewer) return;
-      if (viewer.zoom?.enabled && viewer.zoom.scale > 1) {
+      if (viewer.zoom?.scale > 1) {
+        // 放大中（不管是不是 Ctrl+滚轮直接放大的）双击先复位
         viewer.zoom.reset();
       } else {
         if (viewer.zoom?.enabled) viewer.zoom.setEnabled(false);
@@ -3658,8 +3986,9 @@ function bindEvents() {
     lastTapAt = now;
     lastTapX = ev.clientX;
     lastTapY = ev.clientY;
+    lastTapViewer = state.viewer?.name || '';
     clearTimeout(stageTapTimer);
-    // 与双击判定窗口（300ms）保持一致，避免第二下刚好落在 250~300ms 时先收起再退出
+    // 单击计时器 300ms 只负责工具栏显隐；双击判定窗口是 400ms
     stageTapTimer = setTimeout(() => {
       stageTapTimer = 0;
       toggleViewerChrome();
@@ -3672,9 +4001,6 @@ function bindEvents() {
     if (!name) return;
     const cur = state.meta[name]?.quality === 'sd' ? 'sd' : 'hd';
     changeQuality(cur === 'sd' ? 'hd' : 'sd');
-  });
-  $$('#qualityMenu button').forEach(btn => {
-    btn.addEventListener('click', () => changeQuality(btn.dataset.q));
   });
   $('#viewerSlow')?.addEventListener('click', ev => {
     const act = ev.target.closest('[data-slow]')?.dataset.slow;
@@ -3695,12 +4021,18 @@ function bindEvents() {
     if (!ev.target.closest('.card-menu-btn') && !ev.target.closest('.card-tools')) {
       $$('.card.menu-open').forEach(el => el.classList.remove('menu-open'));
     }
-    if (!ev.target.closest('#qualityMenu') && !ev.target.closest('#btnViewerQuality')) {
-      $('#qualityMenu').classList.remove('open');
-    }
   });
 
-  // 双击退出单画面时，随后补发的 dblclick 会落到手指下方的卡片上；这里一次性拦掉
+  // 双击退出单画面后，浏览器会补发一次点到手指下方元素的事件：桌面补发
+  // dblclick，触屏补发 click —— 触屏的 click 会命中卡片，被「单击进全屏」
+  // 立刻重新打开，用户看到的就是「双击退不出全屏」。两种都要拦。
+  // click 只拦不消费（桌面后续的 dblclick 还要靠 viewerDblUntil 拦）；
+  // dblclick 拦掉后消费掉守卫。守卫窗口 400ms，与双击退出路径一致。
+  document.addEventListener('click', ev => {
+    if (!viewerDblUntil || performance.now() >= viewerDblUntil) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+  }, true);
   document.addEventListener('dblclick', ev => {
     if (!viewerDblUntil || performance.now() >= viewerDblUntil) return;
     viewerDblUntil = 0;
@@ -3709,6 +4041,26 @@ function bindEvents() {
   }, true);
 
   document.addEventListener('keydown', ev => {
+    // 弹窗打开时只响应 Esc / Tab，避免后台的全局快捷键被误触
+    const openModal = $('#modalConfirm')?.classList.contains('open') ? $('#modalConfirm')
+      : $('#modalSort')?.classList.contains('open') ? $('#modalSort')
+      : $('#modalSettings')?.classList.contains('open') ? $('#modalSettings')
+      : $('#modalLogin')?.classList.contains('open') ? $('#modalLogin') : null;
+    if (openModal) {
+      if (ev.key === 'Escape') {
+        ev.preventDefault();
+        if (openModal.id === 'modalConfirm') settleConfirm(false);
+        else if (openModal.id === 'modalSort') closeSort();
+        else if (openModal.id === 'modalSettings') closeSettings();
+        else closeAdd();
+        return;
+      }
+      if (ev.key === 'Tab') {
+        trapTab(ev, openModal);
+        return;
+      }
+      return;
+    }
     if (document.body.classList.contains('wall')) {
       if (ev.key === 'Escape') { ev.preventDefault(); exitWall(); return; }
     }
@@ -3829,9 +4181,14 @@ function startPolling() {
   stopPolling();
   pollTimers = [
     setInterval(checkEngine, 10000),
-    setInterval(refreshStreams, 5000),
-    setInterval(pollSignals, 2000),
+    // 单一 tick 同时刷新布局与码率：/api/streams 每 2 秒只请求一次
+    setInterval(refreshStreams, 2000),
+    setInterval(tickCards, 1000),
   ];
+}
+
+function tickCards() {
+  for (const card of state.cards.values()) card.tick();
 }
 
 function stopPolling() {
@@ -3841,10 +4198,11 @@ function stopPolling() {
 
 // 安卓返回键：先退出全屏/大屏/弹窗，返回 false 时由原生处理（返回上一页或退到后台）。
 window.__imiBack = () => {
+  if ($('#modalConfirm')?.classList.contains('open')) { settleConfirm(false); return true; }
+  if ($('#modalSort')?.classList.contains('open')) { closeSort(); return true; }
   if (document.body.classList.contains('wall')) { exitWall(); return true; }
   // 单画面查看默认就是全屏，返回键直接关掉它（closeViewer 会恢复系统栏）
   if (state.viewer) { closeViewer(); return true; }
-  if ($('#qualityMenu')?.classList.contains('open')) { $('#qualityMenu').classList.remove('open'); return true; }
   if ($('#layoutMenu')?.classList.contains('on')) { closeLayoutMenu(); return true; }
   if ($('#modalSettings')?.classList.contains('open')) { closeSettings(); return true; }
   if ($('#modalLogin')?.classList.contains('open')) { closeAdd(); return true; }
@@ -3896,6 +4254,22 @@ async function init() {
 
   applyTheme(themeMode(), false);
   applyMute(state.muted);
+  // 直接问同源网关：只有明确是启用了访问密码的 imi-gateway 才改文案/显示退出。
+  // 桌面版没有网关，安卓壳的网关是 no-auth，都不会误判。
+  detectGatewayMode().then(isGateway => {
+    if (!isGateway) return;
+    const note = $('#privacyNote');
+    if (note) note.textContent = '视频经本机网关在局域网内提供，已启用访问密码';
+    const row = $('#gatewayLogoutRow');
+    if (row) row.hidden = false;
+  });
+  if (HAS_SHELL && typeof window.IMIShell?.setKeepScreenOn === 'function') {
+    const row = $('#keepScreenRow');
+    if (row) row.hidden = false;
+    const box = $('#setKeepScreen');
+    if (box) box.checked = state.settings.keepScreen !== false;
+    applyKeepScreen();
+  }
   updateLayoutUI();
   renderRooms();
   tickClock();
@@ -3914,8 +4288,11 @@ async function init() {
   setTimeout(syncDeviceMeta, 6000);
 
   startPolling();
-  pollSignals();
-  window.addEventListener('resize', () => fitGrid(state.cards.size));
+  let resizeRaf = 0;
+  window.addEventListener('resize', () => {
+    cancelAnimationFrame(resizeRaf);
+    resizeRaf = requestAnimationFrame(() => fitGrid(state.cards.size));
+  });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
     if (themeMode() === 'auto') applyTheme('auto', false);
   });
@@ -3923,6 +4300,10 @@ async function init() {
   document.addEventListener('visibilitychange', () => { if (!document.hidden) resyncAutoTheme(); });
   window.addEventListener('pageshow', resyncAutoTheme);
   window.addEventListener('focus', resyncAutoTheme);
+  window.addEventListener('imi-resume', () => {
+    resyncAutoTheme();
+    if (!state.pageHidden) refreshStreams();
+  });
   ptzBind();
 }
 
@@ -4119,7 +4500,9 @@ function ptzRender() {
 
 // 规格要联网问 miot-spec.org，同一台反复进出单画面没必要重查
 const ptzSpecCache = new Map();      // key -> { at, data }
-const PTZ_SPEC_TTL = 10 * 60 * 1000;
+// 网关现在先 fail-open 返回 miss、后台再补型号；缓存短一点，
+// 下一次进画面就能拿到更准确的说明。
+const PTZ_SPEC_TTL = 2 * 60 * 1000;
 
 function ptzApplySpec(data) {
   const spec = data.spec || {};

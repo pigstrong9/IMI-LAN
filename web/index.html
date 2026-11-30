@@ -52,7 +52,7 @@ try {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
 } catch {}
 </script>
-<link rel="stylesheet" href="style.css?v=20261128a">
+<link rel="stylesheet" href="style.css?v=20261130d">
 </head>
 <body>
 
@@ -101,6 +101,9 @@ try {
   <symbol id="i-grid3" viewBox="0 0 20 20">
     <rect x="3" y="3.5" width="14" height="13" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.4"/>
     <path d="M7.67 3.5v13M12.33 3.5v13M3 10h14" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="i-sort" viewBox="0 0 24 24">
+    <path d="M4 7h10M4 12h10M4 17h10M18 4v16M15 7l3-3 3 3M15 17l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
   </symbol>
   <symbol id="i-grid9" viewBox="0 0 20 20">
     <rect x="3" y="3.5" width="14" height="13" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.4"/>
@@ -243,9 +246,10 @@ try {
       </div>
 
       <footer class="stage-foot">
-        <span class="privacy">视频流仅监听 127.0.0.1，不会暴露到局域网</span>
+        <span class="privacy" id="privacyNote">视频流仅监听 127.0.0.1，不会暴露到局域网</span>
         <span class="right">
           <span class="foot-tools" id="gridTools" hidden>
+            <button id="btnSort" title="调整摄像头顺序" aria-label="调整摄像头顺序" hidden><svg class="ic"><use href="#i-sort"/></svg></button>
             <button id="btnMuteAll" title="全部静音/取消静音" aria-label="全部静音"><svg class="ic"><use href="#i-muted"/></svg></button>
             <button id="btnRefresh" title="刷新画面和房间" aria-label="刷新画面和房间"><svg class="ic"><use href="#i-refresh"/></svg></button>
             <button id="btnWall" title="全屏拼接（Esc 退出）" aria-label="全屏拼接"><svg class="ic"><use href="#i-wall"/></svg></button>
@@ -263,10 +267,8 @@ try {
   </div>
 </div>
 
-<div id="singleNav" hidden><select id="singleSelect"></select><button id="btnSinglePrev"></button><button id="btnSingleNext"></button></div>
-
 <!-- 单路全屏查看 -->
-<div class="modal viewer" id="modalViewer" aria-hidden="true">
+<div class="modal viewer" id="modalViewer" aria-hidden="true" role="dialog" aria-modal="true">
   <div class="viewer-stage" id="viewerStage"></div>
   <!-- 首帧到达前的上一帧占位：铺在视频之上，出画后淡出 -->
   <div class="viewer-still" id="viewerStill" aria-hidden="true"></div>
@@ -284,17 +286,12 @@ try {
       <button class="icon-btn" id="btnViewerShot" title="截图" aria-label="截图"><svg class="ic"><use href="#i-shot"/></svg></button>
       <button class="icon-btn" id="btnViewerRec" title="录制" aria-label="录制"><svg class="ic"><use href="#i-record"/></svg></button>
       <button class="icon-btn" id="btnViewerPip" title="画中画" aria-label="画中画"><svg class="ic"><use href="#i-pip"/></svg></button>
-      <button class="icon-btn" id="btnViewerZoom" title="缩放/平移" aria-label="缩放/平移"><svg class="ic"><use href="#i-zoom"/></svg></button>
+      <button class="icon-btn" id="btnViewerZoom" title="缩放/平移（Ctrl+滚轮缩放，Ctrl+拖动平移）" aria-label="缩放/平移"><svg class="ic"><use href="#i-zoom"/></svg></button>
       <!-- 云台开关：支持云台的型号才出现，默认关闭（不显示方向盘） -->
       <button class="icon-btn" id="btnViewerPtz" title="云台控制" aria-label="云台控制" aria-pressed="false" hidden><svg class="ic"><use href="#i-ptz"/></svg></button>
       <button class="quality-btn" id="btnViewerQuality" title="画质">画质</button>
       <button class="icon-btn" id="btnViewerClose" title="关闭" aria-label="关闭"><svg class="ic"><use href="#i-close"/></svg></button>
     </div>
-  </div>
-
-  <div class="quality-menu" id="qualityMenu">
-    <button data-q="hd">高清</button>
-    <button data-q="sd">流畅</button>
   </div>
 
   <!-- 云台方向盘：型号支持云台、且用户在工具栏打开后才出现 -->
@@ -323,14 +320,14 @@ try {
   </div>
 
   <div class="viewer-bottom">
-    <span class="viewer-hint">← → 切换 · 数字键直达 · Esc 退出</span>
+    <span class="viewer-hint">← → 切换 · 数字键直达 · Ctrl+滚轮缩放 / Ctrl+拖动 · Esc 退出</span>
     <div class="viewer-chips" id="viewerChips"></div>
     <span class="viewer-clock mono" id="viewerClock">--:--:--</span>
   </div>
 </div>
 
 <!-- 登录 / 添加摄像头 -->
-<div class="modal" id="modalLogin" aria-hidden="true">
+<div class="modal" id="modalLogin" aria-hidden="true" role="dialog" aria-modal="true">
   <div class="modal-card login-card">
     <button class="modal-close" data-close="modalLogin" aria-label="关闭"><svg class="ic"><use href="#i-close"/></svg></button>
 
@@ -440,7 +437,7 @@ try {
 </div>
 
 <!-- 设置 -->
-<div class="modal drawer" id="modalSettings" aria-hidden="true">
+<div class="modal drawer" id="modalSettings" aria-hidden="true" role="dialog" aria-modal="true">
   <aside class="drawer-panel" aria-label="设置">
     <header class="drawer-head">
       <div>
@@ -477,13 +474,12 @@ try {
             <button data-layout-grid="3x2"><svg class="ic"><use href="#i-grid3"/></svg><span>6窗口</span></button>
             <button data-layout-grid="3x3"><svg class="ic"><use href="#i-grid9"/></svg><span>9窗口</span></button>
           </div>
-          <select id="setLayout" hidden>
-            <option value="1x1">1 × 1（1 路）</option>
-            <option value="2x2">2 × 2（4 路）</option>
-            <option value="3x2">3 × 2（6 路）</option>
-            <option value="3x3">3 × 3（9 路）</option>
-            <option value="all">全部（自动换行）</option>
-          </select>
+        </section>
+
+        <section class="set-sec">
+          <label class="set-label">摄像头顺序</label>
+          <button class="btn ghost wide" id="btnSortOrder" type="button">调整顺序</button>
+          <p class="set-hint">拖动列表行，或点箭头上下移动；顺序立即生效，「全部房间」视图底部也有入口</p>
         </section>
 
         <section class="set-sec">
@@ -536,6 +532,13 @@ try {
           <label class="settings-row"><span>后台 2 分钟后休眠</span>
             <span class="switch"><input type="checkbox" id="setBgSleep"><i></i></span>
           </label>
+          <label class="settings-row" id="keepScreenRow" hidden><span>屏幕常亮</span>
+            <span class="switch"><input type="checkbox" id="setKeepScreen"><i></i></span>
+          </label>
+          <div class="settings-row" id="gatewayLogoutRow" hidden>
+            <span>网页访问</span>
+            <button class="link-btn" type="button" id="btnGatewayLogout">退出登录</button>
+          </div>
         </div>
 
         <div class="settings-actions">
@@ -557,14 +560,41 @@ try {
   </aside>
 </div>
 
+<!-- 调整摄像头顺序 -->
+<div class="modal" id="modalSort" aria-hidden="true" role="dialog" aria-modal="true">
+  <div class="modal-card sort-card">
+    <div class="sort-head">
+      <div>
+        <p class="eyebrow">全部房间</p>
+        <h2>调整摄像头顺序</h2>
+      </div>
+      <button class="modal-close" data-close="modalSort" aria-label="关闭"><svg class="ic"><use href="#i-close"/></svg></button>
+    </div>
+    <p class="muted small">拖动行，或点右侧箭头上下移动；顺序会立即保存。</p>
+    <div class="sort-list" id="sortList"></div>
+    <button class="btn primary wide" id="btnSortDone" type="button">完成</button>
+  </div>
+</div>
+
+<!-- 通用确认框（替代原生 confirm） -->
+<div class="modal" id="modalConfirm" aria-hidden="true" role="dialog" aria-modal="true">
+  <div class="modal-card confirm-card">
+    <p id="confirmText"></p>
+    <div class="confirm-actions">
+      <button class="btn ghost" type="button" data-confirm="0">取消</button>
+      <button class="btn danger" type="button" data-confirm="1">确定</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <button class="wall-exit" id="btnWallExit" type="button" title="退出全屏" aria-label="退出全屏">
   <svg class="ic"><use href="#i-close"/></svg>
 </button>
 
-<script type="module" src="video-stream.js?v=20261128a"></script>
-<script type="module" src="app.js?v=20261128a"></script>
+<script type="module" src="video-stream.js?v=20261130a"></script>
+<script type="module" src="app.js?v=20261130g"></script>
 <script type="module" src="update.js?v=20261118a"></script>
 </body>
 </html>

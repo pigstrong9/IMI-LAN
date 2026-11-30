@@ -1,4 +1,4 @@
-import {VideoRTC} from './video-rtc.js?v=20261128a';
+import {VideoRTC} from './video-rtc.js?v=20261130a';
 
 /**
  * This is example, how you can extend VideoRTC player for your app.

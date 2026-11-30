@@ -74,7 +74,8 @@ body {
 button, input, select { font: inherit; color: inherit; }
 button { cursor: pointer; }
 a { color: var(--blue); }
-[hidden], #singleNav { display: none !important; }
+:where(button, a, select, input):focus-visible { outline: 2px solid var(--blue-2); outline-offset: 2px; }
+[hidden] { display: none !important; }
 .spacer { flex: 1; }
 .mono { font-family: var(--mono); }
 
@@ -329,6 +330,25 @@ body.is-electron .win-controls {
 .room-dot { position: absolute; top: -1px; right: -2px; width: 5px; height: 5px; border-radius: 50%; background: var(--live); box-shadow: 0 0 0 2px var(--side); }
 .room-dot.err { background: var(--danger); }
 .room-empty { padding: 30px 8px; text-align: center; color: var(--dim); font-size: var(--fs-md); line-height: 1.6; }
+/* 1×1 当前房间有多台摄像机时，在房间下面展开的摄像机子项 */
+.room-sub {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 5px 8px 5px 30px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--fs-md);
+  text-align: left;
+}
+.room-sub b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-sub:hover { background: var(--panel-2); color: var(--text); }
+.room-sub.on { color: var(--blue); background: color-mix(in srgb, var(--blue) 9%, transparent); }
+.sub-dot { flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--live); }
+.sub-dot.err { background: var(--danger); }
 
 /* ---------- stage ---------- */
 
@@ -362,7 +382,7 @@ body.is-electron .win-controls {
 .grid.single .card-tools { opacity: 0; }
 .grid.single .card:hover .card-tools { opacity: 1; transform: none; }
 .grid.single .card-tools .del { display: none; }
-/* 单画面的 object-fit 由 makePlayer / applyFitLive 直接写到 video 上。
+/* 单画面的 object-fit 由 makePlayer 直接写到 video 上。
    旧规则按 .fill（现在表示「窗口比例=自适应」）强行覆盖，导致「填充方式」
    在 1×1 下完全失效，这里不再用 !important 抢 inline style。 */
 .card-media::after {
@@ -489,8 +509,10 @@ body.wall .grid { grid-template-rows: none !important; }
 .card-media video-stream .info { display: none; }
 
 /* 画面缩放/平移 */
-.card-media.zoom-on, .viewer-stage.zoom-on { cursor: grab; touch-action: none; }
-.card-media.zoom-on.zoom-drag, .viewer-stage.zoom-on.zoom-drag { cursor: grabbing; }
+.card-media.zoom-on, .viewer-stage.zoom-on,
+.card-media.zoom-pan, .viewer-stage.zoom-pan { cursor: grab; touch-action: none; }
+.card-media.zoom-on.zoom-drag, .viewer-stage.zoom-on.zoom-drag,
+.card-media.zoom-pan.zoom-drag, .viewer-stage.zoom-pan.zoom-drag { cursor: grabbing; }
 .card-media.zoom-on .card-tools, .card-media.zoom-on .card-tools *,
 .card-media.zoom-on .card-menu-btn, .card-media.zoom-on .hero-expand { cursor: pointer; }
 .zoom-hud {
@@ -764,8 +786,8 @@ body.wall .grid { grid-template-rows: none !important; }
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: rgba(2, 5, 8, 0.7);
-  backdrop-filter: blur(6px);
+  /* 遮罩会盖在正在解码的视频上：用高不透明度纯色，避免逐帧全屏模糊合成 */
+  background: rgba(2, 5, 8, 0.8);
 }
 .modal.open { display: flex; animation: fade 0.16s ease; }
 @keyframes fade { from { opacity: 0; } }
@@ -818,24 +840,6 @@ body.wall .grid { grid-template-rows: none !important; }
 }
 .quality-btn:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
 .quality-btn.on { background: rgba(255, 255, 255, 0.14); color: #fff; border-color: rgba(255, 255, 255, 0.24); }
-
-.quality-menu {
-  position: absolute;
-  top: calc(64px + env(safe-area-inset-top, 0px));
-  right: calc(18px + env(safe-area-inset-right, 0px));
-  z-index: 12;
-  display: none;
-  flex-direction: column;
-  gap: 3px;
-  padding: 6px;
-  border: 1px solid var(--line-2);
-  border-radius: 10px;
-  background: var(--panel);
-  box-shadow: var(--shadow);
-}
-.quality-menu.open { display: flex; }
-.quality-menu button { border: 0; background: transparent; padding: 7px 18px; border-radius: 6px; text-align: left; font-size: var(--fs-md); color: var(--text); }
-.quality-menu button:hover { background: var(--panel-2); }
 
 .viewer-bottom {
   position: absolute;
@@ -971,7 +975,7 @@ body.wall .grid { grid-template-rows: none !important; }
 
 /* ---------- settings drawer ---------- */
 
-.modal.drawer { padding: 0; align-items: stretch; justify-content: flex-end; background: rgba(2, 5, 8, 0.42); backdrop-filter: blur(3px); }
+.modal.drawer { padding: 0; align-items: stretch; justify-content: flex-end; background: rgba(2, 5, 8, 0.58); }
 .modal.drawer.open { display: flex; }
 .drawer-panel {
   width: min(440px, 100%);
@@ -1055,7 +1059,6 @@ body.wall .grid { grid-template-rows: none !important; }
   color: var(--text);
   font-size: var(--fs-md);
   box-shadow: var(--shadow);
-  backdrop-filter: blur(12px);
   opacity: 0;
   transform: translate(-50%, 14px);
   pointer-events: none;
@@ -1307,6 +1310,16 @@ body.wall .wall-exit { display: grid; }
   .room em { display: none; }
   .room-dot { top: 0; right: 0; }
   .room-empty { padding: 12px 8px; white-space: nowrap; }
+  /* 手机底部条是横向的：摄像机子项也做成 chip */
+  .room-sub {
+    width: auto;
+    flex: 0 0 auto;
+    min-height: var(--m-touch);
+    padding: 0 11px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--panel);
+  }
 
   /* ---------- 画面区：全宽 + 大圆角 + 纯黑承托 ---------- */
   .stage-body { padding: var(--m-gap); }
@@ -1519,13 +1532,16 @@ body.wall .wall-exit { display: grid; }
   z-index: 1;
   background-size: cover;
   background-position: center;
-  filter: blur(14px) saturate(1.05) brightness(0.66);
-  transform: scale(1.08);      /* 模糊后边缘会透出底色，放大一点盖住 */
   opacity: 0;
   transition: opacity 0.26s ease;
   pointer-events: none;
 }
-.card-still.on { opacity: 1; }
+/* 滤镜只在实际显示时挂上：常驻 blur 会一直占着一个合成层 */
+.card-still.on {
+  opacity: 1;
+  filter: blur(14px) saturate(1.05) brightness(0.66);
+  transform: scale(1.08);      /* 模糊后边缘会透出底色，放大一点盖住 */
+}
 
 /* 单画面：盖在 video 上（video 自带不透明底色），出画后淡出 */
 .viewer-still {
@@ -1534,13 +1550,15 @@ body.wall .wall-exit { display: grid; }
   z-index: 3;
   background-size: cover;
   background-position: center;
-  filter: blur(18px) brightness(0.55);
-  transform: scale(1.08);
   opacity: 0;
   transition: opacity 0.3s ease;
   pointer-events: none;
 }
-.viewer-still.on { opacity: 1; }
+.viewer-still.on {
+  opacity: 1;
+  filter: blur(18px) brightness(0.55);
+  transform: scale(1.08);
+}
 
 /* ---------- 首帧超时提示 ---------- */
 .viewer-slow {
@@ -1727,6 +1745,35 @@ body.wall .wall-exit { display: grid; }
 }
 .settings-row a { color: var(--blue); font-weight: 500; text-decoration: none; }
 .settings-row a:active { opacity: 0.65; }
+.settings-row button.link-btn { border: 0; background: transparent; color: var(--blue); padding: 0; font: inherit; font-weight: 500; }
+.settings-row button.link-btn:active { opacity: 0.65; }
+
+/* ---------- 摄像头排序 ---------- */
+.sort-card { width: min(460px, 100%); }
+.sort-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding-right: 44px; }
+.sort-head h2 { margin: 0; font-size: var(--fs-2xl); font-weight: 650; }
+.sort-list { display: grid; gap: 7px; max-height: 52vh; overflow: auto; margin: 14px 0; padding-right: 2px; }
+.sort-row { display: flex; align-items: center; gap: 10px; padding: 9px 11px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); cursor: grab; }
+.sort-row.dragging { opacity: 0.45; }
+.sort-row .room-ico { width: 22px; height: 22px; }
+.sort-row .room-ico .ic { width: 19px; height: 19px; }
+.sort-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.sort-text b { font-size: var(--fs-base); font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sort-text em { font-style: normal; color: var(--dim); font-size: var(--fs-xs); }
+.sort-arrows { flex: none; display: flex; gap: 4px; }
+.sort-arrows button { width: 30px; height: 30px; border: 1px solid var(--line); border-radius: 7px; background: var(--panel-2); color: var(--muted); font-size: 13px; line-height: 1; }
+.sort-arrows button:hover { color: var(--text); border-color: var(--line-2); }
+.sort-arrows button:disabled { opacity: 0.3; cursor: default; }
+@media (pointer: coarse) {
+  .sort-row { padding: 12px; }
+  .sort-arrows button { width: 40px; height: 40px; }
+}
+
+/* ---------- 确认框 ---------- */
+.confirm-card { width: min(380px, 100%); padding: 22px; text-align: center; }
+.confirm-card p { margin: 0 0 18px; color: var(--text); font-size: var(--fs-base); line-height: 1.7; white-space: pre-wrap; }
+.confirm-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.confirm-actions .btn { padding: 9px 10px; }
 
 /* ---------- 检查更新 ---------- */
 /* 设置按钮右上角红点：发现新版时提示，点击设置即可查看 */
