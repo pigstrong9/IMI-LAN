@@ -413,7 +413,11 @@ impl Xiaomi {
                     // 有完整凭据:用 passToken 自动续期一次,续不上才要求重扫
                     match self.refresh_direct(user, &token).await {
                         Ok(a) => auth = a,
-                        Err(_) => return Err(self.fail(&key, "登录已失效,请重新扫码")),
+                        Err(e) => {
+                            // 续期失败原因要留日志;屏幕上仍然只给可操作的一句话。
+                            self.log(&format!("refresh_direct failed for {}: {}", mask(user), e));
+                            return Err(self.fail(&key, "登录已失效,请重新扫码"));
+                        }
                     }
                 } else {
                     let (a, t) = self.get_auth(user, &token, true).await?;
@@ -520,6 +524,9 @@ impl Xiaomi {
     /// 与扫码路径的 serviceLogin 兜底是同一个调用,每次失败只试一次,
     /// 之后按 rooms_fail 的 3 分钟退避,不会反复打风控。
     async fn refresh_direct(&self, user: &str, token: &str) -> Result<Auth, String> {
+        // 与 get_auth 共用同一把锁:rooms() 并发命中 401 时,不能同时发两次
+        // serviceLogin,否则两次续期会互相作废 token 并触发 70016 风控。
+        let _guard = self.login_lock.lock().await;
         let creds = yaml_edit::read_credentials(&self.config);
         let c = creds.get(user).ok_or("配置里没有该账号的凭据")?;
         let auth = cloud_login(user, &c.pass_token).await?;

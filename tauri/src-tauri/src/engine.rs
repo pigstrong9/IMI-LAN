@@ -149,18 +149,28 @@ impl Engine {
     pub async fn restart(&self, reload: bool) -> bool {
         let _guard = self.op_lock.lock().await;
         self.kill_owned().await;
-        // 非自有的引擎:通过端口找 PID 结束
+        // 非自有的引擎:通过端口找 PID 结束。端口可能被无关服务接手,
+        // 必须确认映像名是 go2rtc,不能按端口盲杀。
         if Self::port_open(self.port).await {
             if let Some(pid) = port_pid(self.port) {
-                let _ = Command::new("taskkill")
-                    .args(["/PID", &pid.to_string(), "/F"])
-                    .output();
+                if is_engine_pid(pid) {
+                    let mut cmd = Command::new("taskkill");
+                    cmd.args(["/PID", &pid.to_string(), "/F"]);
+                    #[cfg(windows)]
+                    cmd.creation_flags(CREATE_NO_WINDOW);
+                    let _ = cmd.output();
+                }
             }
         }
         for _ in 0..40 {
+            // 退出流程(托盘/系统关机)会把 quitting 置位:立刻放弃,
+            // 否则 stop() 在它后面等同一把 op_lock 会冻结主线程。
+            if self.is_quitting() { return false; }
             if !Self::port_open(self.port).await { break; }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
+        // 也不要在退出过程中再 spawn 新引擎,那会留下孤儿进程。
+        if self.is_quitting() { return false; }
         let Some(child) = self.spawn_child() else { return false };
         {
             let mut st = self.state.lock().await;
@@ -211,10 +221,11 @@ impl Engine {
 }
 
 fn port_pid(port: u16) -> Option<u32> {
-    let out = Command::new("netstat")
-        .args(["-ano", "-p", "tcp"])
-        .output()
-        .ok()?;
+    let mut cmd = Command::new("netstat");
+    cmd.args(["-ano", "-p", "tcp"]);
+    #[cfg(windows)]
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    let out = cmd.output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     let want = port.to_string();
     for line in text.lines() {
@@ -230,4 +241,23 @@ fn port_pid(port: u16) -> Option<u32> {
         }
     }
     None
+}
+
+/// 端口对应的 PID 是否真的是 go2rtc；避免端口被其他软件接手时误杀。
+fn is_engine_pid(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("tasklist");
+        cmd.args(["/FI", &format!("PID eq {}", pid), "/FO", "CSV", "/NH"]);
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        match cmd.output() {
+            Ok(out) => String::from_utf8_lossy(&out.stdout).to_lowercase().contains("go2rtc"),
+            Err(_) => false,
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        true
+    }
 }

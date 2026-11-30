@@ -91,8 +91,12 @@ pub fn ensure(app: &AppHandle) {
 }
 
 /// 托盘菜单手动修复;失败时给一次提示(与 Electron 版文案一致)。
+/// UAC 会同步等待,放到阻塞线程池,避免托盘/主线程无响应。
 pub fn repair_from_tray(app: &AppHandle) {
-    if !repair(app).unwrap_or(false) {
-        message(app, "修复失败,请以管理员身份运行程序目录下的「修复网络权限（桌面版）.bat」。");
-    }
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if !repair(&app).unwrap_or(false) {
+            message(&app, "修复失败,请以管理员身份运行程序目录下的「修复网络权限（桌面版）.bat」。");
+        }
+    });
 }

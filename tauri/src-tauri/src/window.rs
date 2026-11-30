@@ -107,8 +107,11 @@ pub fn schedule_release(app: &AppHandle) {
             if win.is_visible().unwrap_or(false) {
                 return;
             }
-            // 销毁前先落一次窗口状态,重建时才能恢复位置/大小
-            let _ = app2.save_window_state(StateFlags::all());
+            // 销毁前先落一次窗口状态;flags 必须和 main.rs 注册的保持一致,
+            // 否则会写进恢复端不认的字段(如 VISIBLE),语义一变就是隐形窗口。
+            let _ = app2.save_window_state(
+                StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED | StateFlags::FULLSCREEN,
+            );
             let _ = win.destroy();
         }
     });

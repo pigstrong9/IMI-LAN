@@ -39,7 +39,14 @@ pub fn load(app: &tauri::AppHandle) -> Prefs {
 
 pub fn save(app: &tauri::AppHandle, prefs: &Prefs) {
     if let Ok(text) = serde_json::to_string(prefs) {
-        let _ = write_pref(&path_for(app), &text);
+        if let Err(e) = write_pref(&path_for(app), &text) {
+            // 写失败时 firewall_for 不会被记住,下次启动会重复弹 UAC;
+            // 至少把原因留在日志里,便于用户反馈。
+            paths::log_line(
+                &paths::helper_log_path(app),
+                &format!("save prefs failed: {}", e),
+            );
+        }
     }
 }
 

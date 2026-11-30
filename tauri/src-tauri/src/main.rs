@@ -91,7 +91,9 @@ pub fn run() {
 
             let watchdog = engine.clone();
             tauri::async_runtime::spawn(async move { watchdog.watchdog().await });
-            firewall::ensure(&handle);
+            // 防火墙自检会弹 UAC 并同步等待授权，不能放在 setup 主线程上
+            let fw = handle.clone();
+            tauri::async_runtime::spawn_blocking(move || firewall::ensure(&fw));
             Ok(())
         });
 
