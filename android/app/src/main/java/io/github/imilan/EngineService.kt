@@ -119,6 +119,7 @@ class EngineService : Service() {
         val text = when (Engine.state) {
             Engine.State.READY -> getString(R.string.notif_running)
             Engine.State.FAILED -> getString(R.string.engine_failed) + "：" + Engine.message
+            Engine.State.STARTING -> Engine.message.ifBlank { getString(R.string.starting) }
             else -> getString(R.string.starting)
         }
         val nm = getSystemService(NotificationManager::class.java)

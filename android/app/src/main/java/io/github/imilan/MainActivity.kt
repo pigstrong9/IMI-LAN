@@ -6,8 +6,11 @@ import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -20,6 +23,7 @@ import android.view.WindowInsets
 import android.view.WindowInsetsController
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -34,6 +38,7 @@ import android.widget.TextView
 class MainActivity : Activity() {
     private lateinit var root: FrameLayout
     private lateinit var web: WebView
+    private lateinit var downloads: DownloadBridge
     private lateinit var overlay: View
     private lateinit var progress: ProgressBar
     private lateinit var status: TextView
@@ -42,16 +47,58 @@ class MainActivity : Activity() {
 
     private val handler = Handler(Looper.getMainLooper())
     private var loaded = false
+    @Volatile private var destroyed = false
+    private var wasReady = false
+    private var askedNotif = false
+    private var pollStartedAt = 0L
     private var customView: View? = null
     private var customCallback: WebChromeClient.CustomViewCallback? = null
     private var immersive = false
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var dnsCheckToken = 0
 
+    /**
+     * 引擎状态轮询要一直跑：首次启动、watchdog 重启、通知栏“退出”之后
+     * 都需要把网页重新挂回去，不能就绪一次就停。
+     */
     private val pollState = object : Runnable {
         override fun run() {
+            if (destroyed || isFinishing || isDestroyed) return
             when (Engine.state) {
-                Engine.State.READY -> showWeb()
-                Engine.State.FAILED -> showError(Engine.message)
-                else -> handler.postDelayed(this, 250)
+                Engine.State.READY -> {
+                    wasReady = true
+                    if (!loaded) showWeb()
+                    if (!askedNotif) {
+                        askedNotif = true
+                        askNotificationPermission()
+                    }
+                    handler.postDelayed(this, 4000)
+                }
+                Engine.State.STARTING -> {
+                    if (loaded) {
+                        loaded = false
+                        showWaiting(Engine.message.ifBlank { getString(R.string.starting) })
+                    } else if (overlay.visibility == View.VISIBLE) {
+                        progress.visibility = View.VISIBLE
+                        retry.visibility = View.GONE
+                        updateStatus()
+                    }
+                    handler.postDelayed(this, 1000)
+                }
+                Engine.State.FAILED -> {
+                    loaded = false
+                    showError(Engine.message)
+                    handler.postDelayed(this, 5000)
+                }
+                Engine.State.STOPPED -> {
+                    if (wasReady || loaded) {
+                        loaded = false
+                        showError(getString(R.string.engine_stopped))
+                    } else {
+                        updateStatus()
+                    }
+                    handler.postDelayed(this, 1000)
+                }
             }
         }
     }
@@ -63,28 +110,30 @@ class MainActivity : Activity() {
 
         root = findViewById(R.id.root)
         web = findViewById(R.id.web)
+        downloads = DownloadBridge(this)
         overlay = findViewById(R.id.overlay)
         progress = findViewById(R.id.progress)
         status = findViewById(R.id.status)
         retry = findViewById(R.id.retry)
 
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setupEdgeToEdge()
         applySystemBarInsets()
         applyDarkChrome(isNightMode())
-        askNotificationPermission()
 
-        setupWebView()
+        configureWebView(web)
         retry.setOnClickListener {
             progress.visibility = View.VISIBLE
             retry.visibility = View.GONE
+            pollStartedAt = System.currentTimeMillis()
             status.text = getString(R.string.starting)
             EngineService.restart(this)
             handler.removeCallbacks(pollState)
             handler.post(pollState)
         }
 
+        pollStartedAt = System.currentTimeMillis()
         EngineService.start(this)
+        registerNetworkWatch()
         handler.post(pollState)
     }
 
@@ -194,11 +243,11 @@ class MainActivity : Activity() {
         window.decorView.systemUiVisibility = flags
     }
 
-    private fun setupWebView() {
+    private fun configureWebView(w: WebView) {
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
         // 底色跟着当前主题走，否则浅色模式下网页加载瞬间会闪一块深蓝
-        web.setBackgroundColor(Color.parseColor(if (isNightMode()) "#071018" else "#EDF2F7"))
-        web.settings.apply {
+        w.setBackgroundColor(Color.parseColor(if (isNightMode()) "#071018" else "#EDF2F7"))
+        w.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
             databaseEnabled = true
@@ -216,10 +265,10 @@ class MainActivity : Activity() {
             userAgentString = userAgentString + " IMI-LAN-Android/" + BuildConfig.VERSION_NAME
         }
 
-        web.addJavascriptInterface(DownloadBridge(this), "IMIAndroid")
-        web.addJavascriptInterface(ShellBridge(), "IMIShell")
+        w.addJavascriptInterface(downloads, "IMIAndroid")
+        w.addJavascriptInterface(ShellBridge(), "IMIShell")
 
-        web.webViewClient = object : WebViewClient() {
+        w.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val host = request.url.host ?: return false
                 if (host == "127.0.0.1" || host == "localhost") return false
@@ -230,24 +279,85 @@ class MainActivity : Activity() {
                 return true
             }
 
+            override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+                // 页面重新加载时下载会话已失效，关掉句柄并清理临时文件
+                downloads.abortAll()
+            }
+
             override fun onPageFinished(view: WebView, url: String) {
                 overlay.visibility = View.GONE
-                web.visibility = View.VISIBLE
+                view.visibility = View.VISIBLE
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (!request.isForMainFrame) return
                 if (Engine.state == Engine.State.READY || Engine.state == Engine.State.STARTING) return
-                showError(error.description?.toString() ?: "页面加载失败")
+                showError(error.description?.toString() ?: getString(R.string.page_load_failed))
+            }
+
+            /**
+             * 多路高清长时间播放时渲染进程可能被系统回收。Android 8+ 默认
+             * 会连整个应用一起杀掉；这里返回 true 并重建 WebView，用户看到的是
+             * 一次短暂恢复而不是闪退/白页。
+             */
+            override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                Log.w("IMI-Main", "render process gone, crashed=${detail.didCrash()}")
+                handler.post { rebuildWebView(view) }
+                return true
             }
         }
 
         chrome = ImiChromeClient()
-        web.webChromeClient = chrome
+        w.webChromeClient = chrome
+    }
+
+    private fun rebuildWebView(old: WebView) {
+        if (destroyed || isFinishing || isDestroyed) return
+        if (!::web.isInitialized || old !== web) return
+        // 渲染进程可能在网页全屏期间被回收：先清掉自定义全屏 View，
+        // 否则新 WebView 的全屏请求会被当成重复请求直接隐藏。
+        customView?.let { (window.decorView as? FrameLayout)?.removeView(it) }
+        customCallback?.onCustomViewHidden()
+        customView = null
+        customCallback = null
+        showSystemBars()
+        downloads.abortAll()
+        loaded = false
+        val parent = old.parent as? ViewGroup
+        val index = parent?.indexOfChild(old) ?: -1
+        parent?.removeView(old)
+        try {
+            old.removeJavascriptInterface("IMIAndroid")
+            old.removeJavascriptInterface("IMIShell")
+        } catch (_: Throwable) {
+        }
+        try {
+            old.destroy()
+        } catch (_: Throwable) {
+        }
+
+        val fresh = WebView(this)
+        fresh.visibility = View.GONE
+        web = fresh
+        configureWebView(fresh)
+        if (parent != null) {
+            val lp = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            if (index >= 0) parent.addView(fresh, index, lp) else parent.addView(fresh, lp)
+        }
+
+        overlay.visibility = View.VISIBLE
+        progress.visibility = View.VISIBLE
+        retry.visibility = View.GONE
+        status.text = getString(R.string.viewer_rebuilt)
+        handler.removeCallbacks(pollState)
+        handler.post(pollState)
     }
 
     private fun showWeb() {
-        if (loaded) return
+        if (loaded || destroyed) return
         loaded = true
         val cookie = CookieManager.getInstance()
         cookie.setAcceptCookie(true)
@@ -262,8 +372,25 @@ class MainActivity : Activity() {
         status.text = ""
     }
 
+    private fun showWaiting(text: String) {
+        overlay.visibility = View.VISIBLE
+        web.visibility = View.GONE
+        progress.visibility = View.VISIBLE
+        retry.visibility = View.GONE
+        status.text = text
+    }
+
+    private fun updateStatus() {
+        val base = Engine.message.ifBlank { getString(R.string.starting) }
+        val secs = ((System.currentTimeMillis() - pollStartedAt) / 1000).toInt()
+        status.text = if (Engine.state == Engine.State.STARTING && secs >= 10) {
+            "$base\n${getString(R.string.slow_start_hint)}"
+        } else {
+            base
+        }
+    }
+
     private fun showError(text: String) {
-        handler.removeCallbacks(pollState)
         overlay.visibility = View.VISIBLE
         web.visibility = View.GONE
         progress.visibility = View.GONE
@@ -280,11 +407,17 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
-        if (loaded && Engine.state == Engine.State.READY) {
+        if (loaded) {
             // 从后台回来时让网页自己恢复（网页内有“后台 2 分钟休眠”逻辑）
             web.onResume()
             web.resumeTimers()
-            if (!web.url.isNullOrEmpty()) web.evaluateJavascript("window.dispatchEvent(new Event('imi-resume'))", null)
+            if (!web.url.isNullOrEmpty()) {
+                web.evaluateJavascript("window.dispatchEvent(new Event('imi-resume'))", null)
+            }
+        } else {
+            // 引擎可能正在重启/刚就绪：恢复轮询，避免停在加载页
+            handler.removeCallbacks(pollState)
+            handler.post(pollState)
         }
     }
 
@@ -294,8 +427,28 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
-        handler.removeCallbacks(pollState)
-        web.destroy()
+        destroyed = true
+        // 连同 scheduleDnsCheck 的匿名 Runnable 一起清掉；只 remove(pollState)
+        // 会让 DNS 回调在销毁后重新 post 轮询链，进而对已销毁的 WebView 调 loadUrl。
+        handler.removeCallbacksAndMessages(null)
+        dnsCheckToken++
+        unregisterNetworkWatch()
+        customView?.let { (window.decorView as? FrameLayout)?.removeView(it) }
+        customView = null
+        customCallback = null
+        if (::web.isInitialized) {
+            downloads.abortAll()
+            try {
+                web.removeJavascriptInterface("IMIAndroid")
+                web.removeJavascriptInterface("IMIShell")
+            } catch (_: Throwable) {
+            }
+            (web.parent as? ViewGroup)?.removeView(web)
+            try {
+                web.destroy()
+            } catch (_: Throwable) {
+            }
+        }
         super.onDestroy()
     }
 
@@ -357,12 +510,69 @@ class MainActivity : Activity() {
         }
     }
 
+    /**
+     * 网络切换（Wi─Fi ↔ 热点、路由器重启）后系统 DNS 会变，但引擎子进程
+     * 只在启动时继承 IMI_DNS。这里监听默认网络变化，发现 DNS 真的变了就重启引擎。
+     */
+    private fun registerNetworkWatch() {
+        try {
+            val cm = getSystemService(ConnectivityManager::class.java) ?: return
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) = scheduleDnsCheck()
+                override fun onLost(network: Network) = scheduleDnsCheck()
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun unregisterNetworkWatch() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        try {
+            getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun scheduleDnsCheck() {
+        if (destroyed || isFinishing || isDestroyed) return
+        val token = ++dnsCheckToken
+        handler.postDelayed({
+            if (destroyed || token != dnsCheckToken) return@postDelayed
+            if (!Engine.isReady()) return@postDelayed
+            val now = Engine.currentDns(applicationContext)
+            if (now.isNullOrBlank() || now == Engine.usedDns) return@postDelayed
+            Log.i("IMI-Main", "dns changed: $now, restart engine")
+            try {
+                EngineService.restart(this)
+            } catch (t: Throwable) {
+                Log.w("IMI-Main", "dns restart failed", t)
+            }
+            handler.removeCallbacks(pollState)
+            handler.post(pollState)
+        }, 2000)
+    }
+
     /** 网页全屏（大屏墙 / 单路全屏）时同步隐藏安卓系统栏。 */
     private inner class ShellBridge {
         @JavascriptInterface
         fun setFullscreen(on: Boolean) {
             runOnUiThread {
                 if (on) hideSystemBars() else showSystemBars()
+            }
+        }
+
+        /** 网页设置里的「屏幕常亮」开关。默认不再无条件常亮。 */
+        @JavascriptInterface
+        fun setKeepScreenOn(on: Boolean) {
+            runOnUiThread {
+                if (on) {
+                    window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                } else {
+                    window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
             }
         }
 
@@ -410,6 +620,9 @@ class MainActivity : Activity() {
             customCallback?.onCustomViewHidden()
             customCallback = null
             web.visibility = View.VISIBLE
+            // 先恢复系统栏：网页正在重载/报错时 JS 回调不会执行，
+            // 只靠 setFullscreen(false) 会把系统栏永久卡在隐藏态。
+            showSystemBars()
             // 大屏墙可能还开着，让网页决定是否继续隐藏系统栏
             web.evaluateJavascript(
                 "(function(){var w=document.body.classList.contains('wall')||!!document.fullscreenElement;" +

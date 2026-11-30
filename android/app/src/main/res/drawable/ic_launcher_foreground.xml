@@ -1,20 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- 与桌面端 icon.png 一致的光圈图标：青绿圆环 + 蓝色中心点 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
 
+    <!-- 外环：外圆 + 内圆用 evenOdd 挖空，透出背景层颜色 -->
     <path
-        android:fillColor="#4C9AFF"
-        android:pathData="M35,40h9.5l6,-7h7l6,7H73c3.3,0 6,2.7 6,6v25c0,3.3 -2.7,6 -6,6H35c-3.3,0 -6,-2.7 -6,-6V46c0,-3.3 2.7,-6 6,-6z" />
+        android:fillColor="#38D39F"
+        android:fillType="evenOdd"
+        android:pathData="M54,21 a33,33 0 1,0 0,66 a33,33 0 1,0 0,-66 z M54,34.9 a19.1,19.1 0 1,1 0,38.2 a19.1,19.1 0 1,1 0,-38.2 z" />
     <path
-        android:fillColor="#0E1726"
-        android:pathData="M54,47.5a11.5,11.5 0 1,0 0,23a11.5,11.5 0 1,0 0,-23z" />
-    <path
-        android:fillColor="#4C9AFF"
-        android:pathData="M54,52a7,7 0 1,0 0,14a7,7 0 1,0 0,-14z" />
-    <path
-        android:fillColor="#0E1726"
-        android:pathData="M66.5,46.5a2,2 0 1,0 0,4a2,2 0 1,0 0,-4z" />
+        android:fillColor="#22B8CF"
+        android:pathData="M54,48.34 a5.66,5.66 0 1,1 0,11.32 a5.66,5.66 0 1,1 0,-11.32 z" />
 </vector>

@@ -2,6 +2,7 @@ package io.github.imilan
 
 import android.content.ContentValues
 import android.content.Context
+import android.media.MediaScannerConnection
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
@@ -32,6 +33,19 @@ class DownloadBridge(private val ctx: Context) {
 
     private val sessions = ConcurrentHashMap<String, Session>()
     private val seq = AtomicLong()
+
+    init {
+        // 上次进程被杀时可能留下未完成的临时文件
+        try {
+            ctx.cacheDir.listFiles { f -> f.name.startsWith("imi-dl-") }?.forEach { it.delete() }
+        } catch (_: Throwable) {
+        }
+    }
+
+    /** 页面重载 / 渲染进程重建 / Activity 销毁时调用，关闭句柄并清理临时文件。 */
+    fun abortAll() {
+        for (id in sessions.keys.toList()) abort(id)
+    }
 
     /** 安卓 WebView 解 H.265 主码流不稳定，网页据此默认走子码流。 */
     @JavascriptInterface
@@ -77,7 +91,7 @@ class DownloadBridge(private val ctx: Context) {
             null
         }
         session.file.delete()
-        toast(if (where != null) "已保存到 $where" else "保存失败")
+        toast(if (where != null) ctx.getString(R.string.saved_to, where) else ctx.getString(R.string.save_failed))
     }
 
     @JavascriptInterface
@@ -116,7 +130,9 @@ class DownloadBridge(private val ctx: Context) {
                 values.clear()
                 values.put(MediaStore.MediaColumns.IS_PENDING, 0)
                 ctx.contentResolver.update(uri, values, null, null)
-                return if (isImage) "相册 / Pictures / IMI-LAN" else "相册 / Movies / IMI-LAN"
+                return ctx.getString(
+                    if (isImage) R.string.saved_album_pictures else R.string.saved_album_movies,
+                )
             } catch (t: Throwable) {
                 ctx.contentResolver.delete(uri, null, null)
                 throw t
@@ -130,7 +146,15 @@ class DownloadBridge(private val ctx: Context) {
         val dir = File(base, "IMI-LAN").apply { mkdirs() }
         val target = File(dir, session.name)
         session.file.inputStream().use { input -> target.outputStream().use { input.copyTo(it) } }
-        return target.absolutePath
+        // 写进应用专属目录不会自动出现在相册里，主动通知媒体库扫一次
+        try {
+            MediaScannerConnection.scanFile(ctx, arrayOf(target.absolutePath), null, null)
+        } catch (_: Throwable) {
+        }
+        // 应用专属外部目录不保证被媒体库收录，文案不再承诺“相册”
+        return ctx.getString(
+            if (isImage) R.string.saved_app_dir_pictures else R.string.saved_app_dir_movies,
+        )
     }
 
     private fun safeName(name: String): String {

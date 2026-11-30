@@ -46,6 +46,11 @@ object Engine {
     var token = ""
         private set
 
+    /** 本次启动实际传给子进程的 DNS；网络切换后用来判断是否要重启引擎。 */
+    @Volatile
+    var usedDns: String? = null
+        private set
+
     private var engine: Process? = null
     private var gateway: Process? = null
 
@@ -63,6 +68,7 @@ object Engine {
         stopLocked()
 
         return try {
+            message = "正在准备配置文件…"
             val dir = prepare(ctx)
             val cfg = File(dir, "go2rtc.yaml")
             val apiPass = ensureApiPass(ctx)
@@ -81,9 +87,11 @@ object Engine {
             rotateLog(File(dir, "gateway.log"))
 
             killOrphans(ctx)
+            message = "正在启动视频引擎…"
             var port = launch(ctx, engineBin, cfg, dir, env, 20000)
             if (port <= 0) {
                 // 端口被残留进程或同机其他应用占用时，换一组端口再试一次
+                message = "端口被占用，正在更换端口重试…"
                 rewritePorts(cfg)
                 port = launch(ctx, engineBin, cfg, dir, env, 15000)
             }
@@ -91,6 +99,7 @@ object Engine {
                 throw IOException("go2rtc 未能在 20 秒内监听 127.0.0.1（端口可能被占用）")
             }
             apiPort = port
+            message = "正在启动网页网关…"
 
             val instance = randomHex(8)
             gateway = spawn(
@@ -134,6 +143,7 @@ object Engine {
     @Synchronized
     fun stop() {
         stopLocked()
+        usedDns = null
         state = State.STOPPED
         message = "已停止"
     }
@@ -254,9 +264,15 @@ object Engine {
         env["TMPDIR"] = ctx.cacheDir.absolutePath
         // Android 没有 /etc/ssl/certs，Go 的 x509 在 GOOS=linux 下找不到系统根证书
         env["SSL_CERT_FILE"] = File(dir, "ca.pem").absolutePath
-        dnsServer(ctx)?.let { env["IMI_DNS"] = it }
+        dnsServer(ctx)?.let {
+            env["IMI_DNS"] = it
+            usedDns = it
+        }
         return env
     }
+
+    /** 当前系统 DNS；Activity 用它判断网络切换后是否需要重启引擎。 */
+    fun currentDns(ctx: Context): String? = dnsServer(ctx)
 
     /** Android 没有 /etc/resolv.conf，把系统 DNS 传给引擎，否则云端域名解析失败。 */
     private fun dnsServer(ctx: Context): String? {

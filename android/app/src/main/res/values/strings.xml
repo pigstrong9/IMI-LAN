@@ -1,8 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">米家监控</string>
+    <string name="app_name">IMI-LAN</string>
     <string name="starting">正在启动本机引擎…</string>
     <string name="engine_failed">引擎启动失败</string>
+    <string name="engine_stopped">引擎已停止</string>
+    <string name="page_load_failed">页面加载失败</string>
+    <string name="viewer_rebuilt">画面已重建，正在恢复…</string>
+    <string name="slow_start_hint">首次启动较慢，请稍候…</string>
+    <string name="saved_to">已保存到 %1$s</string>
+    <string name="save_failed">保存失败</string>
+    <string name="saved_album_pictures">相册 / Pictures / IMI-LAN</string>
+    <string name="saved_album_movies">相册 / Movies / IMI-LAN</string>
+    <string name="saved_app_dir_pictures">应用目录 / Pictures / IMI-LAN</string>
+    <string name="saved_app_dir_movies">应用目录 / Movies / IMI-LAN</string>
     <string name="retry">重试</string>
     <string name="notif_channel">后台运行</string>
     <string name="notif_channel_desc">保持局域网直连引擎在后台运行</string>
