@@ -127,10 +127,13 @@ func (s *qrService) withLock(key string, fn func()) {
 type httpSession struct {
 	cookies map[string]string
 	client  *http.Client
+	// 扫码长轮询的服务端窗口是 300s；用 25s 的普通请求超时会每半分钟断一次
+	// 长连接并重建 TLS，确认回调最多晚一个周期。长轮询单独用更长的超时。
+	longClient *http.Client
 }
 
 func newHTTPSession() *httpSession {
-	return &httpSession{
+	session := &httpSession{
 		cookies: map[string]string{},
 		client: &http.Client{
 			Timeout: 25 * time.Second,
@@ -139,6 +142,11 @@ func newHTTPSession() *httpSession {
 			},
 		},
 	}
+	session.longClient = &http.Client{
+		Timeout:       90 * time.Second,
+		CheckRedirect: session.client.CheckRedirect,
+	}
+	return session
 }
 
 func (s *httpSession) cookieHeader() string {
@@ -169,6 +177,10 @@ func (s *httpSession) realCookie(name string) string {
 }
 
 func (s *httpSession) request(rawurl string) (*http.Response, error) {
+	return s.requestWith(s.client, rawurl)
+}
+
+func (s *httpSession) requestWith(client *http.Client, rawurl string) (*http.Response, error) {
 	req, err := http.NewRequest("GET", rawurl, nil)
 	if err != nil {
 		return nil, err
@@ -178,7 +190,7 @@ func (s *httpSession) request(rawurl string) (*http.Response, error) {
 	if c := s.cookieHeader(); c != "" {
 		req.Header.Set("Cookie", c)
 	}
-	res, err := s.client.Do(req)
+	res, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -187,10 +199,14 @@ func (s *httpSession) request(rawurl string) (*http.Response, error) {
 }
 
 func (s *httpSession) requestFollow(rawurl string) (*http.Response, error) {
+	return s.requestFollowWith(s.client, rawurl)
+}
+
+func (s *httpSession) requestFollowWith(client *http.Client, rawurl string) (*http.Response, error) {
 	current := rawurl
 	var res *http.Response
 	for i := 0; i < 6; i++ {
-		r, err := s.request(current)
+		r, err := s.requestWith(client, current)
 		if err != nil {
 			return nil, err
 		}
@@ -413,20 +429,29 @@ func (q *qrSession) waitScan(s *qrService) {
 			time.Sleep(time.Second)
 			continue
 		}
-		res, err := q.requestFollow(lp)
-		if err == nil && res != nil {
-			body, _ := io.ReadAll(res.Body)
-			_ = res.Body.Close()
-			if res.StatusCode == http.StatusOK {
-				if data, perr := parseJSONP(string(body)); perr == nil {
-					if strOf(data["location"]) != "" && strOf(data["userId"]) != "" {
-						q.handleScan(s, data)
-						return
-					}
-				}
-			}
+		res, err := q.requestFollowWith(q.longClient, lp)
+		if err != nil || res == nil {
+			time.Sleep(time.Second)
+			continue
 		}
-		time.Sleep(time.Second)
+		body, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if res.StatusCode != http.StatusOK {
+			// 错误态不能加速轮询：小米连续请求会进 70016 风控
+			time.Sleep(time.Second)
+			continue
+		}
+		data, perr := parseJSONP(string(body))
+		if perr != nil {
+			time.Sleep(time.Second)
+			continue
+		}
+		if strOf(data["location"]) != "" && strOf(data["userId"]) != "" {
+			q.handleScan(s, data)
+			return
+		}
+		// 仅「服务端正常返回但还没扫码」时快速重试，避免忙轮询。
+		time.Sleep(200 * time.Millisecond)
 	}
 }
 
@@ -1185,9 +1210,25 @@ func (s *qrService) fetchRooms(user, region string) (*roomsData, error) {
 	var result *roomsData
 	var resultErr error
 	s.withLock("rooms:"+key, func() {
+		// 排队等锁期间可能已经有人拉完了：锁内再查一次，避免 N 个并发
+		// 请求各做一次全量云端拉取（首个请求会被拖到几十秒）。
+		if cached := s.roomsHit(key); cached != nil {
+			result = cached
+			return
+		}
 		result, resultErr = s.loadRooms(user, region, key)
 	})
 	return result, resultErr
+}
+
+// roomsHit 只在缓存命中时返回数据，不触发任何网络请求。
+func (s *qrService) roomsHit(key string) *roomsData {
+	s.roomsMu.Lock()
+	defer s.roomsMu.Unlock()
+	if s.roomsData != nil && s.roomsKey == key && time.Since(s.roomsAt) < 10*time.Minute {
+		return s.roomsData
+	}
+	return nil
 }
 
 func (s *qrService) loadRooms(user, region, key string) (*roomsData, error) {

@@ -423,6 +423,151 @@ func resolvePtzSpec(model string) *ptzSpec {
 	return spec
 }
 
+// cachedPtzSpec 只读缓存：没命中绝不联网。用于 /ptz/spec 快速返回。
+func cachedPtzSpec(model string) *ptzSpec {
+	key := strings.ToLower(strings.TrimSpace(model))
+	if key == "" {
+		return nil
+	}
+	ptzMu.Lock()
+	defer ptzMu.Unlock()
+	if sp, ok := ptzSpecCache[key]; ok && time.Since(ptzSpecAt[key]) < ptzSpecTTL {
+		return sp
+	}
+	return nil
+}
+
+// 预热去重按 model / did 键控：A 型号在下载 1.5MB 索引时，
+// B 型号 / 另一台设备的预热不能被静默丢掉。
+var (
+	ptzWarmMu  sync.Mutex
+	ptzWarming = map[string]bool{}
+)
+
+func beginWarm(key string) bool {
+	ptzWarmMu.Lock()
+	defer ptzWarmMu.Unlock()
+	if ptzWarming[key] {
+		return false
+	}
+	ptzWarming[key] = true
+	return true
+}
+
+func endWarm(key string) {
+	ptzWarmMu.Lock()
+	delete(ptzWarming, key)
+	ptzWarmMu.Unlock()
+}
+
+// warmPtzSpec 后台解析型号规格，供下一次探测使用；本次请求立即返回。
+func warmPtzSpec(model string) {
+	modelKey := strings.ToLower(strings.TrimSpace(model))
+	if modelKey == "" {
+		return
+	}
+	key := "model|" + modelKey
+	if !beginWarm(key) {
+		return
+	}
+	go func() {
+		defer endWarm(key)
+		resolvePtzSpec(model)
+	}()
+}
+
+// did -> 所属账号/型号。前端正常路径带 id，但 id 在换账号、重新登录后可能为空；
+// 多账号时不能永远拿字典序第一个账号去查，否则云端兜底会一直 501。
+type deviceOwnerInfo struct {
+	user  string
+	model string
+}
+
+var (
+	devOwnerMu sync.Mutex
+	devOwner   = map[string]deviceOwnerInfo{}
+)
+
+func rememberDeviceOwner(did, user, model string) {
+	if did == "" || user == "" {
+		return
+	}
+	devOwnerMu.Lock()
+	devOwner[did] = deviceOwnerInfo{user: user, model: model}
+	devOwnerMu.Unlock()
+}
+
+func deviceOwnerOf(did string) (string, string) {
+	if did == "" {
+		return "", ""
+	}
+	devOwnerMu.Lock()
+	defer devOwnerMu.Unlock()
+	o := devOwner[did]
+	return o.user, o.model
+}
+
+// warmModelFromRooms 后台遍历所有已登录账号找这台设备的型号；
+// 找到后记住 did 所属账号，并预热规格。整个探测都在后台，不拖慢请求。
+func (s *qrService) warmModelFromRooms(region, did string) {
+	if did == "" {
+		return
+	}
+	key := "device|" + region + "|" + did
+	if !beginWarm(key) {
+		return
+	}
+	go func() {
+		defer endWarm(key)
+		for _, user := range s.accountIDs() {
+			if m, err := s.deviceModelOf(user, region, did); err == nil && m != "" {
+				rememberDeviceOwner(did, user, m)
+				resolvePtzSpec(m)
+				return
+			}
+		}
+	}()
+}
+
+// deviceContext 选出这次云台请求该用的账号和已知型号：
+// 显式 id > 后台记下的 did 归属 > 字典序第一个账号。
+func (s *qrService) deviceContext(requested, region, did string) (string, string) {
+	ownerUser, ownerModel := deviceOwnerOf(did)
+	user := strings.TrimSpace(requested)
+	if user == "" {
+		user = ownerUser
+	}
+	if user == "" {
+		user = s.firstAccount()
+	}
+	model := s.cachedDeviceModel(user, region, did)
+	// 房间缓存只保留最近一个账号；owner 记下的型号可以作为缓存未命中时的兜底。
+	if model == "" && user == ownerUser {
+		model = ownerModel
+	}
+	return user, model
+}
+
+// cachedDeviceModel 只在 /rooms 缓存命中时按 did 查型号，不触发云端拉取。
+func (s *qrService) cachedDeviceModel(user, region, did string) string {
+	if did == "" {
+		return ""
+	}
+	key := user + "|" + region
+	s.roomsMu.Lock()
+	data, roomKey := s.roomsData, s.roomsKey
+	s.roomsMu.Unlock()
+	if data == nil || roomKey != key {
+		return ""
+	}
+	for _, d := range data.Devices {
+		if d.DID == did {
+			return d.Model
+		}
+	}
+	return ""
+}
+
 // deviceModelOf 从 /rooms 缓存里查 did 对应的型号；缓存过期会自动重拉。
 func (s *qrService) deviceModelOf(user, region, did string) (string, error) {
 	data, err := s.fetchRooms(user, region)
@@ -572,50 +717,22 @@ func specWithChannel(model string, spec *ptzSpec) *ptzSpec {
 
 // firstAccount 稳定地选一个已登录账号（map 遍历顺序是随机的，多账号时
 // 每次请求挑到不同账号会让问题难以复现）。仅作为没有设备信息时的兜底。
-func (s *qrService) firstAccount() string {
+func (s *qrService) accountIDs() []string {
 	tokens := s.readXiaomiTokens()
 	keys := make([]string, 0, len(tokens))
 	for k := range tokens {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
+	return keys
+}
+
+func (s *qrService) firstAccount() string {
+	keys := s.accountIDs()
 	if len(keys) == 0 {
 		return ""
 	}
 	return keys[0]
-}
-
-// accountForDevice 选出这次云台请求该用哪个账号查型号，并返回探测时已拿到的型号（没有则空）。
-// 前端正常路径会带 id（state.user），这里处理的是没带 id 的边界：
-// 多账号时按字典序取第一个可能不是设备所属账号，导致型号查不到、提示文案失真。
-// 有 did 时按设备反查所属账号；查不到再退回 firstAccount —— 保持 fail-open，
-// 不返回错误让方向盘消失（命令通道按流名定位，本就不依赖这个账号）。
-//
-// 房间缓存只保留最近一个账号，逐个探测会让每个账号各拉一次房间；返回探测到的
-// 型号给调用方复用，避免同一个账号再查一遍。
-func (s *qrService) accountForDevice(requested, region, did string) (string, string) {
-	if requested != "" {
-		return requested, ""
-	}
-	tokens := s.readXiaomiTokens()
-	keys := make([]string, 0, len(tokens))
-	for k := range tokens {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	if len(keys) == 0 {
-		return "", ""
-	}
-	if len(keys) == 1 || did == "" {
-		return keys[0], ""
-	}
-	// 多账号：找到房间里确实有这台设备的账号。
-	for _, k := range keys {
-		if m, err := s.deviceModelOf(k, region, did); err == nil {
-			return k, m
-		}
-	}
-	return keys[0], ""
 }
 
 func (s *qrService) registerPTZ(mux *http.ServeMux) {
@@ -631,19 +748,18 @@ func (s *qrService) registerPTZ(mux *http.ServeMux) {
 		if region == "" {
 			region = "cn"
 		}
-		user, probedModel := s.accountForDevice(r.URL.Query().Get("id"), region, did)
+		user, model := s.deviceContext(r.URL.Query().Get("id"), region, did)
+		if model != "" {
+			rememberDeviceOwner(did, user, model)
+		}
 
-		// 型号只用来把说明写准一点，查不到也不影响走命令通道
-		var model string
-		var spec *ptzSpec
-		if probedModel != "" {
-			model = probedModel
-			spec = resolvePtzSpec(model)
-		} else if did != "" {
-			if m, err := s.deviceModelOf(user, region, did); err == nil {
-				model = m
-				spec = resolvePtzSpec(model)
-			}
+		// 只读缓存，不在请求里联网：型号只影响说明文案，命令通道不依赖它。
+		// 冷启动时先按 fail-open 返回 miss，同时后台遍历账号把型号/规格拉进缓存。
+		spec := cachedPtzSpec(model)
+		if model != "" && spec == nil {
+			warmPtzSpec(model)
+		} else if model == "" && did != "" {
+			s.warmModelFromRooms(region, did)
 		}
 
 		out := specWithChannel(model, spec)
@@ -670,19 +786,17 @@ func (s *qrService) registerPTZ(mux *http.ServeMux) {
 		if region == "" {
 			region = "cn"
 		}
-		// 参数校验之后再选账号：没带 id 的多账号场景，选账号可能触发房间拉取
-		user, probedModel := s.accountForDevice(q.Get("id"), region, did)
-
-		var model string
-		var spec *ptzSpec
-		if probedModel != "" {
-			model = probedModel
-			spec = resolvePtzSpec(model)
-		} else if did != "" {
-			if m, err := s.deviceModelOf(user, region, did); err == nil {
-				model = m
-				spec = resolvePtzSpec(model)
-			}
+		// 先发命令通道，再考虑云端兜底。型号/规格只读缓存，避免按一下方向键
+		// 先等几十秒云端查询；缓存未命中时后台预热，下一次就能走到云端兜底。
+		user, model := s.deviceContext(q.Get("id"), region, did)
+		if model != "" {
+			rememberDeviceOwner(did, user, model)
+		}
+		spec := cachedPtzSpec(model)
+		if model != "" && spec == nil {
+			warmPtzSpec(model)
+		} else if model == "" && did != "" {
+			s.warmModelFromRooms(region, did)
 		}
 
 		// 1) 命令通道优先：这是这批摄像机的真实路径，只要画面在播就能发。

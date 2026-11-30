@@ -126,6 +126,17 @@ func tokenAuth(token string, next http.Handler) http.Handler {
 	})
 }
 
+// 只有这些路径需要逐 write 立即刷。JSON 接口也走 -1 会让大流量时
+// 系统调用数暴涨（NAS 的 ARM/x86 小核更明显）。
+func isStreamPath(path string) bool {
+	for _, prefix := range []string{"/api/stream", "/api/frame", "/api/hls", "/api/mp4", "/api/ws"} {
+		if path == prefix || strings.HasPrefix(path, prefix+"/") || strings.HasPrefix(path, prefix+".") {
+			return true
+		}
+	}
+	return false
+}
+
 // basicAuthTransport 给发往 go2rtc 的请求补上 Basic Auth。
 // go2rtc 在 local_auth: true 时连回环地址也要认证（Android 回环端口是所有应用共享的）。
 type basicAuthTransport struct {
@@ -139,13 +150,16 @@ func (t basicAuthTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	return t.base.RoundTrip(r)
 }
 
-func newProxy(raw, user, pass string) *httputil.ReverseProxy {
+// flush 语义：-1 = 每次 write 立即刷（流式），0 = 交给标准库默认节奏。
+func newProxy(raw, user, pass string, flush time.Duration) *httputil.ReverseProxy {
 	target, err := url.Parse(raw)
 	if err != nil {
 		log.Fatalf("bad upstream %q: %v", raw, err)
 	}
 	proxy := httputil.NewSingleHostReverseProxy(target)
-	proxy.FlushInterval = -1
+	if flush != 0 {
+		proxy.FlushInterval = flush
+	}
 	if user != "" {
 		proxy.Transport = basicAuthTransport{user: user, pass: pass, base: http.DefaultTransport}
 	}
@@ -202,8 +216,16 @@ func main() {
 		cookieValue = cookieFor(username, password, secret)
 	}
 
-	go2rtcProxy := newProxy(*go2rtcAddr, *go2rtcUser, *go2rtcPass)
-	helperProxy := newProxy(*helperAddr, "", "")
+	go2rtcProxy := newProxy(*go2rtcAddr, *go2rtcUser, *go2rtcPass, 0)
+	streamProxy := newProxy(*go2rtcAddr, *go2rtcUser, *go2rtcPass, -1)
+	helperProxy := newProxy(*helperAddr, "", "", 0)
+	apiRouter := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isStreamPath(r.URL.Path) {
+			streamProxy.ServeHTTP(w, r)
+			return
+		}
+		go2rtcProxy.ServeHTTP(w, r)
+	})
 
 	static := http.FileServer(http.Dir(*staticDir))
 	staticHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -216,6 +238,8 @@ func main() {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"ok": true, "service": "imi-gateway", "instance": *instanceID,
+			// 前端据此区分「局域网带密码网关」与安卓壳的 no-auth 网关
+			"auth": !*noAuth,
 		})
 	})
 	mux.HandleFunc("/__imi/logout", func(w http.ResponseWriter, r *http.Request) {
@@ -231,8 +255,8 @@ func main() {
 		w.Header().Set("WWW-Authenticate", `Basic realm="IMI-LAN", charset="UTF-8"`)
 		http.Error(w, "已退出，重新打开页面需要输入密码", http.StatusUnauthorized)
 	})
-	mux.Handle("/api", go2rtcProxy)
-	mux.Handle("/api/", go2rtcProxy)
+	mux.Handle("/api", apiRouter)
+	mux.Handle("/api/", apiRouter)
 	var qr *qrService
 	if *enableQR {
 		qrLog := *logDir
@@ -285,15 +309,21 @@ func main() {
 
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGINT, syscall.SIGTERM)
+	shutdownDone := make(chan struct{})
 	go func() {
 		<-stop
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(ctx)
+		close(shutdownDone)
 	}()
 
 	log.Printf("imi-gateway listening on %s (go2rtc=%s helper=%s)", *listen, *go2rtcAddr, *helperAddr)
 	if err := srv.Serve(ln); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
+	// Serve 因 Shutdown 关闭监听而返回：等普通 HTTP 请求收尾。
+	// 注意 /api/ws 这类被 hijack 的长连接不计入 Shutdown 的活跃请求，
+	// 视频流会随进程退出一起结束；这里不强求等它们自然断开。
+	<-shutdownDone
 }

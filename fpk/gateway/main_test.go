@@ -62,7 +62,7 @@ func TestProxyInjectsBasicAuth(t *testing.T) {
 			}))
 			defer upstream.Close()
 
-			proxy := newProxy(upstream.URL, tc.user, tc.pass)
+			proxy := newProxy(upstream.URL, tc.user, tc.pass, 0)
 			rec := httptest.NewRecorder()
 			proxy.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api", nil))
 			if rec.Code != http.StatusNoContent {
@@ -72,5 +72,28 @@ func TestProxyInjectsBasicAuth(t *testing.T) {
 				t.Fatalf("Authorization = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestIsStreamPath(t *testing.T) {
+	cases := []struct {
+		path string
+		want bool
+	}{
+		{"/api/streams", false},
+		{"/api/stream", true},
+		{"/api/stream/", true},
+		{"/api/stream.mp4", true},
+		{"/api/streamX", false},
+		{"/api/frame.jpeg", true},
+		{"/api/hls/index.m3u8", true},
+		{"/api/ws", true},
+		{"/api/config", false},
+		{"/api", false},
+	}
+	for _, tc := range cases {
+		if got := isStreamPath(tc.path); got != tc.want {
+			t.Errorf("isStreamPath(%q) = %v, want %v", tc.path, got, tc.want)
+		}
 	}
 }
