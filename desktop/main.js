@@ -23,6 +23,11 @@ const DATA_DIR = app.isPackaged && IS_MAC ? app.getPath('userData') : ROOT;
 const CONFIG = path.join(DATA_DIR, 'go2rtc.yaml');
 const QR_SCRIPT = path.join(ROOT, 'qr-login.js');
 
+// 单实例锁必须早于任何配置文件读写：否则第二个实例被拒绝前，已经和运行中的
+// 引擎/助手一起改过 go2rtc.yaml，存在互相覆盖的窗口。
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) app.exit(0);
+
 // 首次运行：建日志目录，并把包内的默认配置复制到可写目录
 function ensureDataDir() {
   try { fs.mkdirSync(LOG_DIR, { recursive: true }); } catch {}
@@ -35,7 +40,7 @@ function ensureDataDir() {
     }
   } catch {}
 }
-ensureDataDir();
+if (gotLock) ensureDataDir();
 
 function readApiPort() {
   try {
@@ -65,26 +70,44 @@ function migrateLegacyApiPort() {
 }
 
 // 旧版的 1984 可能被远程/串流软件占用，升级时自动迁到 19840
-migrateLegacyApiPort();
+if (gotLock) migrateLegacyApiPort();
 const API_PORT = readApiPort() || 19840;
 const API_URL = `http://127.0.0.1:${API_PORT}`;
 const QR_PORT = 19841;
 const PROBE = process.argv.includes('--probe');
 
+function appUrl() {
+  return `${API_URL}/?app=1&appVer=${encodeURIComponent(app.getVersion())}${ctlPort ? `&ctl=${ctlPort}` : ''}&t=${Date.now()}`;
+}
+
+// 引擎未就绪时先给窗口一个轻量加载页：用户点图标立刻有反馈，
+// 而不是等 20 秒白屏后才出现窗口。
+function loadingPage() {
+  const html = '<!doctype html><meta charset="utf-8">'
+    + '<body style="margin:0;height:100vh;display:grid;place-items:center;'
+    + 'background:#0b0f14;color:#8ea2b6;font:14px \'Microsoft YaHei\',system-ui,sans-serif">'
+    + '正在启动本机引擎…</body>';
+  return 'data:text/html;charset=utf-8,' + encodeURIComponent(html);
+}
+
+function loadApp() {
+  if (!win || win.isDestroyed()) return;
+  win.webContents.loadURL(appUrl());
+}
+
 function logHelper(message) {
   try {
     const stamp = new Date().toLocaleString('zh-CN', { hour12: false });
-    fs.appendFileSync(path.join(LOG_DIR, 'helper.log'), `[${stamp}] ${message}\n`, 'utf8');
+    // 异步写：同步 append 会卡住 Electron 主线程
+    fs.appendFile(path.join(LOG_DIR, 'helper.log'), `[${stamp}] ${message}\n`, 'utf8', () => {});
   } catch {}
 }
 
 // 摄像头是 H.265，尽量走平台硬件解码
 app.commandLine.appendSwitch('enable-features', 'PlatformHEVCDecoderSupport');
 
-const gotLock = app.requestSingleInstanceLock();
-if (!gotLock) app.quit();
-
 let win = null;
+let engineUp = false;
 let tray = null;
 let engine = null;
 let engineOwned = false;
@@ -130,6 +153,28 @@ function portPid(port) {
     }
   } catch {}
   return 0;
+}
+
+// 端口可能被无关服务接手（当初就是因为 1984 被串流软件占用才迁到 19840）。
+// 杀之前必须确认这个 PID 真的是 go2rtc，不能按端口盲杀。
+function pidIsEngine(pid) {
+  if (!IS_WIN || !pid) return false;
+  try {
+    const out = execFileSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], {
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    return /go2rtc/i.test(out);
+  } catch {
+    return false;
+  }
+}
+
+function killPortOwner() {
+  if (!IS_WIN) return;
+  const pid = portPid(API_PORT);
+  if (!pidIsEngine(pid)) return;
+  try { execFileSync('taskkill', ['/PID', String(pid), '/F'], { windowsHide: true }); } catch {}
 }
 
 function httpOk(url) {
@@ -261,28 +306,48 @@ async function waitEngine(ms) {
   return false;
 }
 
+// 引擎日志按 1MB 轮转：便携版目录不会因为反复重启无限增长
+function rotateLog(file, max) {
+  try {
+    if (!fs.existsSync(file) || fs.statSync(file).size <= max) return;
+    const bak = file + '.1';
+    try { fs.rmSync(bak, { force: true }); } catch {}
+    fs.renameSync(file, bak);
+  } catch {}
+}
+
 function spawnEngine() {
-  const log = fs.openSync(path.join(LOG_DIR, 'engine.log'), 'a');
-  engine = spawn(ENGINE, ['-config', CONFIG], {
-    cwd: ROOT,
-    windowsHide: true,
-    stdio: ['ignore', log, log],
-  });
+  const logPath = path.join(LOG_DIR, 'engine.log');
+  rotateLog(logPath, 1024 * 1024);
+  const log = fs.openSync(logPath, 'a');
+  try {
+    engine = spawn(ENGINE, ['-config', CONFIG], {
+      cwd: ROOT,
+      windowsHide: true,
+      stdio: ['ignore', log, log],
+    });
+  } finally {
+    // 子进程已经继承了这个句柄，父进程再留着只会让每次重启多泄漏一个 fd
+    try { fs.closeSync(log); } catch {}
+  }
   engineOwned = true;
   engine.on('exit', () => {
     engine = null;
+    engineUp = false;
     if (quitting || !engineOwned) return;
     // 自己启动的引擎异常退出时自动拉起；如果二维码助手已经重启了引擎，则接管并刷新页面
     setTimeout(async () => {
       if (quitting || engine || engineChecking) return;
       if (await portOpen(API_PORT)) {
         engineOwned = false;
-        if (win) win.webContents.reload();
+        engineUp = true;
+        loadApp();
         return;
       }
       spawnEngine();
       const ok = await waitEngine(20000);
-      if (ok && win) win.webContents.reload();
+      engineUp = ok;
+      if (ok) loadApp();
     }, 2000);
   });
 }
@@ -290,6 +355,7 @@ function spawnEngine() {
 async function startEngine() {
   if (await portOpen(API_PORT)) {
     engineOwned = false;
+    engineUp = true;
     return true;
   }
   if (!fs.existsSync(ENGINE)) {
@@ -298,6 +364,7 @@ async function startEngine() {
   }
   spawnEngine();
   const ok = await waitEngine(20000);
+  engineUp = ok;
   if (!ok) {
     dialog.showErrorBox('引擎启动失败', '请检查 go2rtc 配置' + (IS_WIN ? '，或运行「启动监控.bat」。' : '，日志见 ~/Library/Logs/IMI-LAN。'));
   }
@@ -311,10 +378,7 @@ async function restartEngine() {
       try { engine.kill(); } catch {}
       engine = null;
     } else {
-      const pid = portPid(API_PORT);
-      if (pid) {
-        try { execFileSync('taskkill', ['/PID', String(pid), '/F'], { windowsHide: true }); } catch {}
-      }
+      killPortOwner();
     }
     for (let i = 0; i < 40; i++) {
       if (!(await portOpen(API_PORT))) break;
@@ -322,7 +386,8 @@ async function restartEngine() {
     }
     spawnEngine();
     const ok = await waitEngine(20000);
-    if (win) win.webContents.reload();
+    engineUp = ok;
+    if (ok) loadApp();
     return ok;
   } finally {
     engineChecking = false;
@@ -340,17 +405,22 @@ async function watchEngine() {
     logHelper('engine watchdog: port closed, respawning engine');
     spawnEngine();
     const ok = await waitEngine(20000);
-    if (ok && win) win.webContents.reload();
+    engineUp = ok;
+    if (ok) loadApp();
   } finally {
     engineChecking = false;
   }
 }
 
 function stopEngine() {
+  engineUp = false;
   if (engineOwned && engine) {
     try { engine.kill(); } catch {}
     engine = null;
   }
+  // 助手可能重启过引擎（engineOwned=false），退出时也要按端口把它收掉，
+  // 否则托盘退出后引擎还常驻占着端口和摄像头连接。只杀确认是 go2rtc 的 PID。
+  killPortOwner();
 }
 
 async function waitHelper(ms) {
@@ -367,11 +437,12 @@ async function startHelper() {
   // 期间其他调用如果只看 helperStarting 会重复 spawn。
   if (quitting) return;
   if (helper) {
+    if (await portOpen(QR_PORT)) return;
     await waitHelper(3000);
     return;
   }
   if (helperStarting) {
-    await waitHelper(5000);
+    await waitHelper(15000);
     return;
   }
   helperStarting = true;
@@ -418,7 +489,9 @@ async function startHelper() {
       logHelper(`helper exited, retry in ${delay}ms`);
       setTimeout(() => { startHelper().catch(() => {}); }, delay);
     });
-    await waitHelper(5000);
+    // 冷启动助手要走 Electron Node 模式 + 首个网络请求，5 秒经常不够，
+    // 前端会误报“唤醒失败”，其实稍后就绪了。
+    await waitHelper(15000);
   } catch (e) {
     logHelper(`helper spawn failed: ${e.message}`);
   } finally {
@@ -437,6 +510,7 @@ function stopHelper() {
 function showWindow() {
   if (!win) {
     createWindow();
+    if (engineUp) loadApp();
     return;
   }
   cancelRelease();
@@ -571,9 +645,9 @@ function createWindow() {
   if (saved.maximized) win.maximize();
   if (saved.fullscreen) win.setFullScreen(true);
   win.once('ready-to-show', () => win.show());
-  // 注入应用版本（package.json 的 version），网页据此静默检查 GitHub 新版本。
-  // URL 编码防 version 里出现特殊字符；app=1 保留给原有提示语判断。
-  win.loadURL(`${API_URL}/?app=1&appVer=${encodeURIComponent(app.getVersion())}${ctlPort ? `&ctl=${ctlPort}` : ''}&t=${Date.now()}`);
+  // 先显示加载页；引擎就绪后由 loadApp() 导航到应用。
+  // 应用版本（package.json 的 version）在 appUrl() 里注入，供网页静默检查更新。
+  win.loadURL(loadingPage());
   // 网页里的外链（检查更新 / 关于页）只交给系统浏览器，主窗口不能被导航走。
   // window.open 被拒后网页会退回 location.href，will-navigate 再接一层。
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -606,7 +680,6 @@ function createWindow() {
   });
   win.on('enter-full-screen', scheduleSave);
   win.on('leave-full-screen', scheduleSave);
-  if (PROBE) runProbe();
 }
 
 let saveTimer = 0;
@@ -674,7 +747,16 @@ function createTray() {
 }
 
 async function runProbe() {
-  await new Promise(resolve => win.webContents.once('did-finish-load', resolve));
+  if (!win) return;
+  // 先等到真正的应用页（API_URL），不要采到 loadingPage 的 data: URL
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    if (win.webContents.getURL().startsWith(API_URL)) break;
+    await sleep(250);
+  }
+  if (win.webContents.isLoading()) {
+    await new Promise(resolve => win.webContents.once('did-finish-load', resolve));
+  }
   await sleep(25000);
   const cards = await win.webContents.executeJavaScript(`(() => Array.from(document.querySelectorAll('.card')).map(c => {
     const el = c.querySelector('video-stream');
@@ -708,17 +790,21 @@ app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   loadPrefs();
   await startControl();
+  // 先放窗口（加载页）再等引擎：慢盘 / 端口冲突时不会“点了图标没反应”。
+  createWindow();
+  createTray();
   const ok = await startEngine();
   if (!ok) {
     app.quit();
     return;
   }
-  // 控制端口没起来时退回旧行为（助手常驻），否则扫码登录会不可用
+  // 引擎已就绪就先挂页面，别让助手冷启动（最长 15s）拖住首屏；
+  // 控制端口没起来时退回旧行为（助手常驻），扫码/房间请求会自然失败后重试。
+  loadApp();
+  if (PROBE) runProbe();
   if (!ctlPort) await startHelper();
   // 每 10 秒兜底检查一次引擎是否还活着（见 watchEngine 注释）
   setInterval(() => { watchEngine().catch(() => {}); }, 10000);
-  createWindow();
-  createTray();
   // 首次运行/换安装目录后自检防火墙，规则对不上才弹一次管理员授权
   ensureFirewall().catch(() => {});
   app.on('activate', showWindow);
