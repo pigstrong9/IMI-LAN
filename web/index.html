@@ -52,7 +52,7 @@ try {
   document.documentElement.dataset.theme = dark ? 'dark' : 'light';
 } catch {}
 </script>
-<link rel="stylesheet" href="style.css?v=20261130d">
+<link rel="stylesheet" href="style.css?v=20261130e">
 </head>
 <body>
 
@@ -93,6 +93,11 @@ try {
   </symbol>
   <symbol id="i-grid1" viewBox="0 0 20 20">
     <rect x="3" y="3.5" width="14" height="13" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.4"/>
+  </symbol>
+  <!-- 2 窗口：上下分屏 -->
+  <symbol id="i-grid2v" viewBox="0 0 20 20">
+    <rect x="3" y="3.5" width="14" height="13" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.4"/>
+    <path d="M3 10h14" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>
   </symbol>
   <symbol id="i-grid2" viewBox="0 0 20 20">
     <rect x="3" y="3.5" width="14" height="13" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.4"/>
@@ -208,6 +213,7 @@ try {
       </button>
       <div class="layout-menu" id="layoutMenu" role="menu" aria-label="窗口数量">
         <button data-layout="1x1" class="on" role="menuitem"><svg class="ic"><use href="#i-grid1"/></svg><span>1窗口</span></button>
+        <button data-layout="1x2" role="menuitem" title="上下双窗口"><svg class="ic"><use href="#i-grid2v"/></svg><span>2窗口</span></button>
         <button data-layout="2x2" role="menuitem"><svg class="ic"><use href="#i-grid2"/></svg><span>4窗口</span></button>
         <button data-layout="3x2" role="menuitem"><svg class="ic"><use href="#i-grid3"/></svg><span>6窗口</span></button>
         <button data-layout="3x3" role="menuitem"><svg class="ic"><use href="#i-grid9"/></svg><span>9窗口</span></button>
@@ -470,6 +476,7 @@ try {
           <label class="set-label">窗口</label>
           <div class="layout-tiles" id="layoutTiles" role="group" aria-label="窗口数量">
             <button data-layout-grid="1x1"><svg class="ic"><use href="#i-grid1"/></svg><span>1窗口</span></button>
+            <button data-layout-grid="1x2" title="上下双窗口"><svg class="ic"><use href="#i-grid2v"/></svg><span>2窗口</span></button>
             <button data-layout-grid="2x2"><svg class="ic"><use href="#i-grid2"/></svg><span>4窗口</span></button>
             <button data-layout-grid="3x2"><svg class="ic"><use href="#i-grid3"/></svg><span>6窗口</span></button>
             <button data-layout-grid="3x3"><svg class="ic"><use href="#i-grid9"/></svg><span>9窗口</span></button>
@@ -594,7 +601,7 @@ try {
 </button>
 
 <script type="module" src="video-stream.js?v=20261130a"></script>
-<script type="module" src="app.js?v=20261130g"></script>
+<script type="module" src="app.js?v=20261130i"></script>
 <script type="module" src="update.js?v=20261118a"></script>
 </body>
 </html>

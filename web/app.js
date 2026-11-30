@@ -475,11 +475,11 @@ function roomIcon(label) {
 }
 
 function layoutName(layout) {
-  return { '1x1': '1窗口', '2x2': '4窗口', '3x2': '6窗口', '3x3': '9窗口', all: '全部' }[layout] || '1窗口';
+  return { '1x1': '1窗口', '1x2': '2窗口', '2x2': '4窗口', '3x2': '6窗口', '3x3': '9窗口', all: '全部' }[layout] || '1窗口';
 }
 
 function layoutIcon(layout) {
-  return { '1x1': 'i-grid1', '2x2': 'i-grid2', '3x2': 'i-grid3', '3x3': 'i-grid9' }[layout] || 'i-grid1';
+  return { '1x1': 'i-grid1', '1x2': 'i-grid2v', '2x2': 'i-grid2', '3x2': 'i-grid3', '3x3': 'i-grid9' }[layout] || 'i-grid1';
 }
 
 function themeMode() {
@@ -661,6 +661,8 @@ function selectAllRooms() {
 
 const LAYOUTS = {
   '1x1': { cols: 1, limit: 1 },
+  // 上下双窗口：1 列 2 行，直接对半分高度（不再按 16:9 居中留边）
+  '1x2': { cols: 1, limit: 2, fill: true },
   '2x2': { cols: 2, limit: 4 },
   '3x2': { cols: 3, limit: 6 },
   '3x3': { cols: 3, limit: 9 },
@@ -1262,7 +1264,7 @@ async function refreshStreamsInner() {
   grid.classList.toggle('fit', !single && state.settings.layout !== 'all');
   // 「自适应」＝格子随窗口铺满（原来的「铺满窗口」）；16:9 / 4:3 则按比例排布
   const ar = boxAspect();
-  grid.classList.toggle('fill', ar === 0);
+  grid.classList.toggle('fill', ar === 0 || !!spec.fill);
   grid.style.setProperty('--card-ar', ar === 4 / 3 ? '4 / 3' : '16 / 9');
 
   const hiddenCount = allNames.length - visible.length;
@@ -1407,6 +1409,7 @@ function createZoom(surface, { onChange } = {}) {
   const pointers = new Map();
   let pinch = null;
   let suppressClickUntil = 0;
+  let ctrlDown = false;
   // 未开「缩放模式」时，Ctrl+滚轮把画面放大后也允许直接拖动平移
   const canPan = () => st.enabled || st.scale > 1;
   const hud = document.createElement('div');
@@ -1435,8 +1438,8 @@ function createZoom(surface, { onChange } = {}) {
     level.classList.toggle('at-fit', atFit);
     // Ctrl+滚轮缩放时也把 HUD 露出来，方便看到倍率并一键复位
     hud.classList.toggle('on', st.enabled || !atFit);
-    // 放大后光标提示可拖动；缩回 100% 即恢复
-    surface.classList.toggle('zoom-pan', !atFit);
+    // 抓手只在「缩放模式」或按住 Ctrl 时出现；松开 Ctrl 立刻恢复普通指针
+    surface.classList.toggle('zoom-pan', st.enabled || (!atFit && ctrlDown));
   }
 
   function clamp() {
@@ -1645,6 +1648,20 @@ function createZoom(surface, { onChange } = {}) {
     // 否则滚轮一滑又放大，就是「画面总是突然放大」的来源）
     setEnabled(false);
   };
+  // 光标形态跟随 Ctrl 状态：放大后不按 Ctrl 时应该是普通指针
+  const onCtrlKey = ev => {
+    if (ev.key !== 'Control') return;
+    const down = ev.type === 'keydown';
+    if (ctrlDown === down) return;
+    ctrlDown = down;
+    apply();
+  };
+  const onCtrlBlur = () => {
+    if (!ctrlDown) return;
+    ctrlDown = false;
+    apply();
+  };
+
   const onHud = ev => {
     const btn = ev.target.closest('[data-zoom]');
     if (!btn) return;
@@ -1667,6 +1684,9 @@ function createZoom(surface, { onChange } = {}) {
   surface.addEventListener('dblclick', onDblCapture, true);
   surface.addEventListener('dblclick', onDbl, true);
   hud.addEventListener('click', onHud);
+  window.addEventListener('keydown', onCtrlKey, true);
+  window.addEventListener('keyup', onCtrlKey, true);
+  window.addEventListener('blur', onCtrlBlur);
 
   const api = {
     setEnabled,
@@ -1685,6 +1705,9 @@ function createZoom(surface, { onChange } = {}) {
       surface.removeEventListener('dblclick', onDblCapture, true);
       surface.removeEventListener('dblclick', onDbl, true);
       hud.removeEventListener('click', onHud);
+      window.removeEventListener('keydown', onCtrlKey, true);
+      window.removeEventListener('keyup', onCtrlKey, true);
+      window.removeEventListener('blur', onCtrlBlur);
       hud.remove();
       delete surface._zoom;
     },
@@ -4238,14 +4261,14 @@ async function init() {
   }
 
   if (state.settings.layout === 'all') state.settings.layout = '3x3';
-  if (!['1x1', '2x2', '3x2', '3x3'].includes(state.settings.layout)) state.settings.layout = '1x1';
+  if (!['1x1', '1x2', '2x2', '3x2', '3x3'].includes(state.settings.layout)) state.settings.layout = '1x1';
   if (state.settings.layout !== '1x1') state.settings.gridLayout = state.settings.layout;
   if (!['room', 'all'].includes(state.settings.scope)) state.settings.scope = 'room';
 
   // 仅用于本地截图/预览，不写回设置
   const preview = new URLSearchParams(location.search);
   if (['auto', 'light', 'dark'].includes(preview.get('theme'))) state.settings.theme = preview.get('theme');
-  if (['1x1', '2x2', '3x2', '3x3'].includes(preview.get('layout'))) {
+  if (['1x1', '1x2', '2x2', '3x2', '3x3'].includes(preview.get('layout'))) {
     state.settings.layout = preview.get('layout');
     if (state.settings.layout !== '1x1') state.settings.gridLayout = state.settings.layout;
   }

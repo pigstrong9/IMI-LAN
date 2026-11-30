@@ -1007,7 +1007,7 @@ body.wall .grid { grid-template-rows: none !important; }
 .seg button:hover { color: var(--text); }
 .seg button.on { color: var(--blue); background: color-mix(in srgb, var(--blue) 11%, transparent); }
 
-.layout-tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; }
+.layout-tiles { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
 .layout-tiles button { height: 58px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--muted); font-size: var(--fs-xs); }
 .layout-tiles button:hover { color: var(--text); border-color: var(--line-2); }
 .layout-tiles button.on { color: var(--blue); border-color: color-mix(in srgb, var(--blue) 34%, transparent); background: color-mix(in srgb, var(--blue) 8%, transparent); }
