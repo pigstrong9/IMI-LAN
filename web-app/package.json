@@ -1,0 +1,34 @@
+{
+  "name": "imi-lan-webapp",
+  "version": "1.0.4",
+  "private": true,
+  "type": "module",
+  "description": "IMI-LAN React + HeroUI v3 front-end source. Build output goes to ../web/",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "build": "vite build",
+    "build:check": "node scripts/check-output.mjs",
+    "build:release": "vite build --mode release && node scripts/publish-web.mjs && node scripts/check-output.mjs release",
+    "verify": "node scripts/verify/run.mjs",
+    "verify:audit": "node scripts/verify/feature-audit.mjs"
+  },
+  "dependencies": {
+    "@heroui/react": "^3.2.8",
+    "@heroui/styles": "^3.2.8",
+    "tailwind-variants": "^1.0.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-aria": "^3.53.1",
+    "@react-aria/ssr": "^3.10.1",
+    "@react-aria/utils": "^3.34.1",
+    "react-aria-components": "^1.22.1",
+    "@internationalized/date": "^3.12.4"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^5.0.0",
+    "vite": "^7.1.0",
+    "tailwindcss": "^4.1.0",
+    "@tailwindcss/postcss": "^4.1.0",
+    "postcss": "^8.5.0"
+  }
+}

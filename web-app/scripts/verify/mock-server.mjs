@@ -1,0 +1,198 @@
+// Deterministic go2rtc + QR-helper mock for verify/run.mjs.
+// Serves the release web/ and records every API request for assertions.
+import http from 'node:http';
+import { existsSync, readFileSync } from 'node:fs';
+import { resolve, extname } from 'node:path';
+
+const WEB_PORT = Number(process.env.VERIFY_WEB_PORT || 18193);
+const HELPER_PORT = Number(process.env.VERIFY_HELPER_PORT || 19841);
+const ROOT = resolve(import.meta.dirname, '../../..');
+const WEB = resolve(ROOT, 'web');
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+};
+
+const MODELS = {
+  cam_1001: 'chuangmi.camera.029a02',
+  cam_1002: 'chuangmi.camera.061a01',
+  cam_2001: 'chuangmi.cateye.1',
+};
+const ROOMS = {
+  ok: true,
+  devices: [
+    { did: '1001', name: '客厅摄像头', room: '客厅', model: MODELS.cam_1001, online: true },
+    { did: '1002', name: '主卧摄像头', room: '主卧', model: MODELS.cam_1002, online: true },
+  ],
+};
+
+function initialStreams() {
+  return {
+    cam_1001: { producers: [{ url: `xiaomi://u:cn@192.0.2.10?did=1001&model=${MODELS.cam_1001}&subtype=2`, protocol: 'xiaomi', bytes_recv: 0 }] },
+    cam_1002: { producers: [{ url: `xiaomi://u:cn@192.0.2.11?did=1002&model=${MODELS.cam_1002}&subtype=2`, protocol: 'xiaomi', bytes_recv: 0 }] },
+    cam_2001: { producers: [{ url: `xiaomi://u:cn@192.0.2.12?did=2001&model=${MODELS.cam_2001}&subtype=1`, protocol: 'xiaomi', bytes_recv: 0 }] },
+  };
+}
+
+const state = {
+  streams: initialStreams(),
+  rooms: true,
+  roomMode: 'default',
+  gateway: false,
+  log: [],
+};
+let logSeq = 0;
+
+function reset() {
+  state.streams = initialStreams();
+  state.rooms = true;
+  state.roomMode = 'default';
+  state.gateway = false;
+  state.log = [];
+  logSeq = 0;
+}
+
+function roomsPayload() {
+  if (state.roomMode === 'pair') {
+    return {
+      ok: true,
+      devices: [
+        { did: '1001', name: '客厅摄像头', room: '客厅', model: MODELS.cam_1001, online: true },
+        { did: '1002', name: '主卧摄像头', room: '客厅', model: MODELS.cam_1002, online: true },
+      ],
+    };
+  }
+  return ROOMS;
+}
+
+const SOURCES = [
+  { name: '客厅摄像头', info: 'ip: 192.0.2.10, mac: AA:BB:CC:DD:EE:01', url: 'xiaomi://verify-user:cn@192.0.2.10?did=1001&model=chuangmi.camera.029a02' },
+  { name: '主卧摄像头', info: 'ip: 192.0.2.11, mac: AA:BB:CC:DD:EE:02', url: 'xiaomi://verify-user:cn@192.0.2.11?did=1002&model=chuangmi.camera.061a01' },
+  { name: '门铃', info: 'ip: 192.0.2.12, mac: AA:BB:CC:DD:EE:03', url: 'xiaomi://verify-user:cn@192.0.2.12?did=2001&model=chuangmi.cateye.1' },
+];
+
+function logRequest(source, req, url) {
+  state.log.push({ seq: ++logSeq, t: Date.now(), source, method: req.method, path: url.pathname, query: url.search });
+}
+
+function send(res, code, type, body, extra = {}) {
+  res.writeHead(code, { 'Content-Type': type, 'Cache-Control': 'no-store', ...extra });
+  res.end(body);
+}
+
+function configText() {
+  let out = 'streams:\n';
+  for (const [name, info] of Object.entries(state.streams)) {
+    out += `  ${name}:\n    - ${info.producers[0].url}\n`;
+  }
+  return out;
+}
+
+function startWeb() {
+  return new Promise((resolveListen) => {
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url, 'http://127.0.0.1');
+      const p = url.pathname;
+      if (p.startsWith('/__mock/')) {
+        if (p === '/__mock/reset') { reset(); return send(res, 200, 'application/json', '{"ok":true}'); }
+        if (p === '/__mock/rooms') {
+          state.rooms = url.searchParams.get('enabled') !== '0';
+          if (url.searchParams.get('mode')) state.roomMode = url.searchParams.get('mode');
+          return send(res, 200, 'application/json', JSON.stringify({ enabled: state.rooms, mode: state.roomMode }));
+        }
+        if (p === '/__mock/gateway') { state.gateway = url.searchParams.get('enabled') !== '0'; return send(res, 200, 'application/json', JSON.stringify({ gateway: state.gateway })); }
+        if (p === '/__mock/streams/clear') { state.streams = {}; return send(res, 200, 'application/json', '{"ok":true}'); }
+        if (p === '/__mock/log') return send(res, 200, 'application/json', JSON.stringify(state.log));
+        if (p === '/__mock/clear') { state.log = []; return send(res, 200, 'application/json', '{"ok":true}'); }
+        return send(res, 404, 'application/json', '{"ok":false}');
+      }
+      if (p === '/api') return send(res, 200, 'application/json', JSON.stringify({ version: '1.9.15-verify' }));
+      if (p === '/api/config') return send(res, 200, 'text/yaml; charset=utf-8', configText());
+      if (p === '/api/streams') {
+        logRequest('engine', req, url);
+        if (req.method === 'DELETE') {
+          const name = url.searchParams.get('src') || '';
+          delete state.streams[name];
+          return send(res, 200, 'application/json', '{"ok":true}');
+        }
+        if (req.method === 'PUT') {
+          const name = url.searchParams.get('name') || '';
+          const src = url.searchParams.get('src') || '';
+          if (name && src) {
+            if (!state.streams[name]) state.streams[name] = { producers: [{ url: src, protocol: 'xiaomi', bytes_recv: 0 }] };
+            else state.streams[name].producers[0].url = src;
+          }
+          return send(res, 200, 'application/json', '{"ok":true}');
+        }
+        return send(res, 200, 'application/json', JSON.stringify(state.streams));
+      }
+      if (p === '/api/xiaomi') {
+        logRequest('engine', req, url);
+        if (req.method === 'GET') {
+          const id = url.searchParams.get('id');
+          if (!id) return send(res, 200, 'application/json', JSON.stringify(['verify-user']));
+          return send(res, 200, 'application/json', JSON.stringify({ sources: SOURCES }));
+        }
+        let body = '';
+        req.on('data', (c) => { body += c; });
+        req.on('end', () => send(res, 200, 'application/json', JSON.stringify({ ok: true, user: 'verify-user' })));
+        return;
+      }
+      if (p === '/__imi/health') {
+        logRequest('engine', req, url);
+        return send(res, 200, 'application/json', JSON.stringify({ ok: true, service: state.gateway ? 'imi-gateway' : 'go2rtc', auth: state.gateway }));
+      }
+      if (p === '/__imi/logout') { logRequest('engine', req, url); return send(res, 200, 'application/json', '{"ok":true}'); }
+      if (p === '/ptz') { logRequest('engine', req, url); return send(res, 200, 'application/json', '{"ok":true}'); }
+      if (p === '/ptz/spec') { logRequest('engine', req, url); return send(res, 200, 'application/json', JSON.stringify({ ok: true, spec: { supported: true, dirs: ['up', 'down', 'left', 'right'], channel: 'miss' } })); }
+      if (p === '/api/ws') return send(res, 404, 'text/plain', 'no player in verify');
+      const rel = (p === '/' ? 'index.html' : p.replace(/^\/+/, '')).replace(/\?.*$/, '');
+      const full = resolve(WEB, rel);
+      if (!full.startsWith(WEB) || !existsSync(full)) return send(res, 404, 'text/plain', 'not found');
+      send(res, 200, MIME[extname(full)] || 'application/octet-stream', readFileSync(full));
+    });
+    server.listen(WEB_PORT, '127.0.0.1', () => resolveListen(server));
+  });
+}
+
+function startHelper() {
+  return new Promise((resolveListen) => {
+    const server = http.createServer((req, res) => {
+      const url = new URL(req.url, 'http://127.0.0.1');
+      logRequest('helper', req, url);
+      const cors = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' };
+      if (req.method === 'OPTIONS') { res.writeHead(204, cors); return res.end(); }
+      if (url.pathname === '/health') return send(res, 200, 'application/json', JSON.stringify({ ok: true, service: 'qr-login' }), cors);
+      if (url.pathname === '/rooms') {
+        if (!state.rooms) return send(res, 200, 'application/json', JSON.stringify({ ok: false, error: 'no token' }), cors);
+        return send(res, 200, 'application/json', JSON.stringify(roomsPayload()), cors);
+      }
+      if (url.pathname === '/qr/new') return send(res, 200, 'application/json', JSON.stringify({ ok: true, sid: 'verify-sid' }), cors);
+      if (url.pathname === '/qr/image') return send(res, 200, 'image/png', Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2nS8AAAAASUVORK5CYII=', 'base64'), cors);
+      if (url.pathname === '/qr/status') return send(res, 200, 'application/json', JSON.stringify({ state: 'waiting' }), cors);
+      if (url.pathname === '/qr/cancel') return send(res, 200, 'application/json', '{"ok":true}', cors);
+      send(res, 404, 'application/json', '{"ok":false}', cors);
+    });
+    server.on('error', () => resolveListen(null));
+    server.listen(HELPER_PORT, '127.0.0.1', () => resolveListen(server));
+  });
+}
+
+export async function startMock() {
+  const web = await startWeb();
+  const helper = await startHelper();
+  return {
+    webPort: WEB_PORT,
+    helperPort: helper ? HELPER_PORT : 0,
+    log: () => state.log,
+    reset,
+    close: () => Promise.all([
+      new Promise((r) => web.close(r)),
+      helper ? new Promise((r) => helper.close(r)) : Promise.resolve(),
+    ]),
+  };
+}

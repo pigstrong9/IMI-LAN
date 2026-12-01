@@ -1,0 +1,186 @@
+import React, { useState } from 'react';
+import { Button, Switch } from '@heroui/react';
+import { useApp } from '../state/AppContext.jsx';
+import { IS_APP, HAS_SHELL, PREFER_SD } from '../lib/platform.js';
+import { copyText, maskUser } from '../lib/utils.js';
+import { THEME_ORDER } from '../lib/theme.js';
+import { useFocusTrap } from '../state/useAppFeatures.js';
+import { LAYOUT_ICONS, IconRefresh } from './Icons.jsx';
+import { LAYOUT_KEYS, LAYOUT_LABELS } from '../lib/layout.js';
+
+const TABS = [
+  { key: 'display', label: '显示' },
+  { key: 'ptz', label: '云台' },
+  { key: 'more', label: '其他' },
+];
+
+/**
+ * HeroUI v3 switches are compound: a bare <Switch/> renders an empty field and
+ * nothing visible. Always render Control + Thumb inside Content.
+ */
+function Toggle({ label, checked, onChange }) {
+  return (
+    <Switch size="sm" isSelected={!!checked} onChange={onChange} aria-label={label}>
+      <Switch.Content>
+        <Switch.Control>
+          <Switch.Thumb />
+        </Switch.Control>
+      </Switch.Content>
+    </Switch>
+  );
+}
+
+function Seg({ value, options, onChange, label }) {
+  return (
+    <div className="seg" role="group" aria-label={label}>
+      {options.map(([v, text]) => (
+        <button key={v} type="button" className={value === v ? 'on' : ''} onClick={() => onChange(v)}>{text}</button>
+      ))}
+    </div>
+  );
+}
+
+function Section({ title, children, hint }) {
+  return (
+    <section className="set-sec">
+      {title && <label className="set-label">{title}</label>}
+      {children}
+      {hint && <p className="set-hint">{hint}</p>}
+    </section>
+  );
+}
+
+export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, onLogout, onQuality, onCheckUpdate, onRelogin }) {
+  const { state, dispatch, applyTheme, toast } = useApp();
+  const [tab, setTab] = useState(state.settings.setTab || 'display');
+  const s = state.settings;
+  const patch = (p) => dispatch({ type: 'settings', patch: p });
+  const drawerRef = React.useRef(null);
+  useFocusTrap(true, drawerRef, onClose);
+
+  return (
+    <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose?.(); }}>
+      <div ref={drawerRef} className="settings-drawer" role="dialog" aria-modal="true" aria-label="设置" data-testid="settings-drawer">
+        <div className="drawer-head">
+          <h2>设置</h2>
+          <Button isIconOnly variant="ghost" size="sm" aria-label="关闭" onPress={onClose}>✕</Button>
+        </div>
+        <div className="set-tabs" role="tablist">
+          {TABS.map((t) => (
+            <button key={t.key} type="button" role="tab" aria-selected={tab === t.key}
+              className={tab === t.key ? 'on' : ''} onClick={() => { setTab(t.key); patch({ setTab: t.key }); }}>
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="drawer-body">
+          {tab === 'display' && <>
+            <Section title="外观">
+              <Seg label="主题模式" value={s.theme}
+                options={THEME_ORDER.map((m) => [m, { auto: '自动', light: '亮色', dark: '暗色' }[m]])}
+                onChange={applyTheme} />
+              <p className="set-hint">{s.theme === 'auto' ? '自动：跟随系统深色模式' : s.theme === 'light' ? '始终亮色' : '始终暗色'}</p>
+            </Section>
+            <Section title="窗口数量">
+              <div className="layout-tiles">
+                {LAYOUT_KEYS.map((key) => {
+                  const Ico = LAYOUT_ICONS[key];
+                  return (
+                    <button key={key} type="button" className={s.layout === key ? 'on' : ''} data-layout={key}
+                      onClick={() => patch({ layout: key, gridLayout: key })}>
+                      <Ico size={18} /><span>{LAYOUT_LABELS[key]}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </Section>
+            <Section title="画面填充">
+              <Seg label="填充方式" value={s.display || 'fill'}
+                options={[['fill', '铺满'], ['fit', '完整']]}
+                onChange={(v) => patch({ display: v })} />
+              <Seg label="窗口比例" value={s.box || '16:9'}
+                options={[['auto', '自适应'], ['16:9', '16:9'], ['4:3', '4:3']]}
+                onChange={(v) => patch({ box: v })} />
+              <p className="set-hint">铺满会裁切；完整保留整幅画面并居中，「窗口比例」仅在完整模式下生效。</p>
+            </Section>
+            <Section>
+              <div className="settings-row"><span>小窗口常显标题和工具栏</span>
+                <Toggle label="小窗口常显标题和工具栏" checked={s.pinCardControls !== false}
+                  onChange={(v) => patch({ pinCardControls: v })} />
+              </div>
+            </Section>
+            <Section title="摄像头顺序">
+              <Button variant="outline" size="sm" onPress={onSort}>调整顺序</Button>
+            </Section>
+            <Section title="默认画质" hint="网格默认走子码流，省内存和带宽；大屏可单独覆盖">
+              <Seg label="默认画质" value={s.quality} options={[['sd','流畅'],['hd','高清']]}
+                onChange={(v) => onQuality ? onQuality(v) : patch({ quality: v })} />
+            </Section>
+          </>}
+
+          {tab === 'ptz' && <>
+            <Section title="方向反转" hint="吸顶吊装一般选「全反」">
+              <Seg label="方向反转" value={s.ptzFlip || 'none'}
+                options={[['none','正常'],['h','左右反'],['v','上下反'],['hv','全反']]}
+                onChange={(v) => patch({ ptzFlip: v })} />
+            </Section>
+            <Section title="轻点步长" hint="按住不动会持续转；档位越大松手后多转一段">
+              <Seg label="轻点步长" value={String(s.ptzStep || 1)}
+                options={[['1','小'],['2','中'],['3','大']]}
+                onChange={(v) => patch({ ptzStep: Number(v) })} />
+            </Section>
+            <p className="muted small">只对支持云台的机型生效。</p>
+          </>}
+
+          {tab === 'more' && <>
+            <div className="settings-list">
+              <div className="settings-row"><span>检查更新</span><button type="button" className="link-btn" onClick={() => (onCheckUpdate ? onCheckUpdate() : toast('当前环境无法检查更新', true))}>点击检查</button></div>
+              <div className="settings-row"><span>引擎版本</span>
+                <button type="button" className="link-btn mono" onClick={() => copyText(String(state.engine || ''), toast)}>{state.engine || '—'}</button>
+              </div>
+              <div className="settings-row"><span>当前账号</span>
+                <button type="button" className="link-btn" onClick={() => copyText(state.user, toast)}>{maskUser(state.user)}</button>
+              </div>
+              <div className="settings-row"><span>账号区域</span>
+                <button type="button" className="link-btn" onClick={() => copyText(state.region, toast)}>{{ cn: '中国大陆', de: '欧洲', i2: '印度', ru: '俄罗斯', sg: '新加坡', us: '美国' }[state.region] || state.region}</button>
+              </div>
+              {state.gateway && (
+                <div className="settings-row"><span>网关账号</span>
+                  <button type="button" className="link-btn" onClick={async () => {
+                    try { await fetch('/__imi/logout', { cache: 'no-store' }); } catch { /* noop */ }
+                    location.reload();
+                  }}>退出登录</button>
+                </div>
+              )}
+              <div className="settings-row"><span>过滤门铃/电池设备</span>
+                <Toggle label="过滤门铃/电池设备" checked={s.hideBattery !== false}
+                  onChange={(v) => patch({ hideBattery: v })} />
+              </div>
+              <div className="settings-row"><span>后台保持连接</span>
+                <Toggle label="后台保持连接" checked={!!s.keepAlive}
+                  onChange={(v) => patch({ keepAlive: v })} />
+              </div>
+              <div className="settings-row"><span>后台 2 分钟后休眠</span>
+                <Toggle label="后台 2 分钟后休眠" checked={s.bgSleep !== false}
+                  onChange={(v) => patch({ bgSleep: v })} />
+              </div>
+              {HAS_SHELL && <div className="settings-row"><span>屏幕常亮</span>
+                <Toggle label="屏幕常亮" checked={s.keepScreen !== false}
+                  onChange={(v) => patch({ keepScreen: v })} />
+              </div>}
+            </div>
+            <div className="settings-actions">
+              <Button variant="outline" size="sm" onPress={onReimport}><IconRefresh size={14} />重新读取设备</Button>
+              <Button variant="danger" size="sm" onPress={onClear}>清空所有摄像头</Button>
+              {onRelogin && <Button variant="outline" size="sm" onPress={onRelogin}>切换账号 / 重新登录</Button>}
+              {onLogout && <Button variant="ghost" size="sm" onPress={onLogout}>退出登录</Button>}
+            </div>
+            {IS_APP && <p className="muted small">桌面版提示：若连不上，试试「修复网络权限」批处理。</p>}
+            {PREFER_SD && <p className="muted small">安卓版默认走子码流，更省电。</p>}
+          </>}
+        </div>
+      </div>
+    </div>
+  );
+}

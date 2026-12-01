@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <title>IMI-LAN · 局域网直连</title>
+  <script>
+  // Tablet viewport: coarse-pointer large screens get a narrowed layout viewport
+  // so the WebView scales everything up (buttons too small otherwise). Phones
+  // and touch laptops keep device-width. Rotated WebViews do not reload, so
+  // recompute on resize. (Ported verbatim from legacy web/index.html.)
+  (function () {
+    function viewportContent() {
+      var touch = false;
+      try { touch = matchMedia('(pointer: coarse)').matches && !matchMedia('(pointer: fine)').matches; } catch (e) {}
+      var sw = Math.round(screen.width || 0), sh = Math.round(screen.height || 0);
+      var shortSide = Math.min(sw, sh);
+      if (!touch || sw < 700 || shortSide < 540) return 'width=device-width, initial-scale=1.0, viewport-fit=cover';
+      var layout = Math.round(sw / 1.3);
+      if (sw >= 1100) layout = Math.max(1024, layout);
+      layout = Math.min(Math.max(layout, 480), sw);
+      return 'width=' + layout + ', viewport-fit=cover';
+    }
+    var meta = document.createElement('meta');
+    meta.name = 'viewport';
+    meta.content = viewportContent();
+    document.head.appendChild(meta);
+    var last = meta.content, timer = 0;
+    addEventListener('resize', function () {
+      clearTimeout(timer);
+      timer = setTimeout(function () {
+        var next = viewportContent();
+        if (next === last) return;
+        last = next;
+        meta.content = next;
+      }, 150);
+    });
+  })();
+  </script>
+  <script>
+  // Same bootstrap as legacy web/index.html: resolve theme BEFORE paint so
+  // there is no flash of the wrong theme. React takes over afterwards.
+  try {
+    var saved = JSON.parse(localStorage.getItem('imi.settings') || '{}');
+    var q = new URLSearchParams(location.search).get('theme');
+    var mode = q || saved.theme || 'auto';
+    var dark = mode === 'dark' || (mode === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    if (dark) document.documentElement.classList.add('dark');
+  } catch {}
+  </script>
+</head>
+<body>
+  <div id="root"></div>
+  <script type="module" src="/src/main.jsx"></script>
+</body>
+</html>

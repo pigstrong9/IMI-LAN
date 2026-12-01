@@ -65,3 +65,11 @@ __pycache__/
 
 # 代理操作手册:仅本地,不上传
 AGENTS.md
+
+# React 前端（web-app）依赖与预览产物；正式产物在 web/ 需入库
+web-app/node_modules/
+web-app/dist/
+web-app/.vite/
+web-app/.release-web/
+web-app/.verify/
+web.prev/

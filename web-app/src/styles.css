@@ -1,0 +1,95 @@
+/* Tailwind v4 MUST come before HeroUI styles */
+@import "tailwindcss";
+@import "@heroui/styles";
+
+/* ---------------------------------------------------------------
+   IMI-LAN application layer.
+   HeroUI v3 already provides semantic tokens (--accent, --surface,
+   --muted, --border, ...). We only add the derived "soft" variants
+   used by our status chips and a few font/alias tokens.
+   --------------------------------------------------------------- */
+:root {
+  --font-sans: "Inter", "SF Pro Display", -apple-system, BlinkMacSystemFont,
+               "PingFang SC", "Microsoft YaHei", "Segoe UI", system-ui, sans-serif;
+  --font-mono: "SF Mono", "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+
+  /* Rounded-corner scale used by dashboard.css / viewer.css.
+     Without these aliases every `var(--r-*)` radius resolved to 0 and the
+     whole UI rendered with square corners. */
+  --r-sm: calc(var(--radius) * .5);      /* 4px  */
+  --r-md: calc(var(--radius) * .75);     /* 6px  */
+  --r-lg: var(--radius);                 /* 8px  */
+  --r-xl: calc(var(--radius) * 1.5);     /* 12px */
+  --r-2xl: calc(var(--radius) * 2);      /* 16px */
+}
+
+html, body, #root { height: 100%; margin: 0; }
+body {
+  font-family: var(--font-sans);
+  background: var(--background);
+  color: var(--foreground);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* soft variants — mirror the design mockup (design/heroui/index.html) */
+[data-theme="light"] {
+  --accent-soft: color-mix(in oklab, var(--accent) 12%, transparent);
+  --accent-soft-fg: color-mix(in oklab, var(--accent) 72%, var(--foreground) 28%);
+  --success-soft: color-mix(in oklab, var(--success) 14%, transparent);
+  --success-soft-fg: color-mix(in oklab, var(--success) 78%, var(--foreground) 22%);
+  --warning-soft: color-mix(in oklab, var(--warning) 15%, transparent);
+  --warning-soft-fg: color-mix(in oklab, var(--warning) 80%, var(--foreground) 20%);
+  --danger-soft: color-mix(in oklab, var(--danger) 12%, transparent);
+  --danger-soft-fg: color-mix(in oklab, var(--danger) 78%, var(--foreground) 22%);
+}
+[data-theme="dark"] {
+  --accent-soft: color-mix(in oklab, var(--accent) 12%, transparent);
+  --accent-soft-fg: color-mix(in oklab, var(--accent) 80%, var(--foreground) 20%);
+  --success-soft: color-mix(in oklab, var(--success) 12%, transparent);
+  --success-soft-fg: color-mix(in oklab, var(--success) 82%, var(--foreground) 18%);
+  --warning-soft: color-mix(in oklab, var(--warning) 12%, transparent);
+  --warning-soft-fg: color-mix(in oklab, var(--warning) 82%, var(--foreground) 18%);
+  --danger-soft: color-mix(in oklab, var(--danger) 12%, transparent);
+  --danger-soft-fg: color-mix(in oklab, var(--danger) 82%, var(--foreground) 18%);
+}
+
+/* Re-declare soft tokens for Tailwind v4 utility generation */
+@theme inline {
+  --color-accent-soft: var(--accent-soft);
+  --color-success-soft: var(--success-soft);
+  --color-warning-soft: var(--warning-soft);
+  --color-danger-soft: var(--danger-soft);
+}
+
+/* Toast — matches the legacy #toast behaviour */
+.toast-host {
+  position: fixed;
+  left: 50%;
+  bottom: 28px;
+  transform: translate(-50%, 12px);
+  z-index: 9999;
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: var(--foreground);
+  color: var(--background);
+  font-size: 12.5px;
+  font-weight: 550;
+  box-shadow: var(--overlay-shadow, 0 12px 30px rgba(0,0,0,.35));
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .2s, transform .2s;
+}
+.toast-host.on { opacity: 1; transform: translate(-50%, 0); }
+.toast-host.err { background: var(--danger); color: var(--danger-foreground); }
+.toast-host.inline {
+  position: static;
+  transform: none;
+  display: inline-block;
+  margin-top: 14px;
+  opacity: 0;
+  transition: opacity .2s;
+}
+.toast-host.inline.on { transform: none; opacity: 1; }
+
+/* go2rtc's <video-stream> renders its own raw status overlay; our UI owns that. */
+video-stream .info { display: none !important; }

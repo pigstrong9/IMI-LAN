@@ -223,7 +223,10 @@ imi-lan/
 ├─ .gitignore          排除令牌、日志和构建产物
 ├─ qr-login.js         二维码登录助手（Node，监听 127.0.0.1:19841）
 ├─ bin/                ffmpeg（H.265 转码兜底，GPL 构建，不入库、不要随便携版外发）
-├─ web/                本项目的网页界面
+├─ web-app/            React + HeroUI v3 前端源码
+│  ├─ src/            组件 / 状态层 / 播放器封装
+│  └─ public/         go2rtc 播放器原样副本（不要改）
+├─ web/                本项目的网页界面（web-app 的构建产物，四端共用）
 │  ├─ index.html
 │  ├─ app.js
 │  ├─ style.css
@@ -305,7 +308,7 @@ imi-lan/
 - 打开「添加摄像头」读取设备列表时，会自动把米家 App 里的昵称补到已添加的卡片上；换浏览器/清缓存后也能恢复中文名。
 - 高清/流畅不是固定编号：不同型号的 `subtype` 不同，已在 `web/app.js` 的 `QUALITY_BY_MODEL` 里按型号映射；新增型号时先试 `subtype=2/3`。
 - `bin/ffmpeg.exe` 只在 H.265 转码时用到，自己备份项目时别丢掉；但它是 GPL 构建，**不要把它放进发给别人的便携版目录**。
-- 改完 `web/` 下的文件后，把 `index.html` 里 `?v=` 的日期改一下（或按 Ctrl+Shift+R），否则浏览器可能继续使用旧缓存。
+- `web/` 是 React 前端的构建产物，改界面请改 `web-app/src/` 后跑 `cd web-app && npm run build:release`（详见 [AGENTS.md](AGENTS.md) 的 Web 前端章节），不要直接编辑 `web/app.js`。产物用固定文件名，改完如遇缓存按 Ctrl+Shift+R 强制刷新。
 - PTZ（云台控制）已实现，见上面的[云台控制](#云台控制)；不支持的型号方向盘不会出现。
 
 ## 声明与许可
