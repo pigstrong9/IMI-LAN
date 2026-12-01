@@ -14,8 +14,7 @@ tauri/
 │   │   ├── xiaomi.rs   # 小米云端签名/登录/房间查询
 │   │   ├── yaml_edit.rs# go2rtc.yaml 按块编辑
 │   │   ├── proxy.rs    # 内嵌静态资源 + API/WS 反向代理 + 助手路由
-│   │   ├── window.rs   # 窗口/托盘/外链
-│   │   └── firewall.rs # Windows 防火墙自检/修复
+│   │   └── window.rs   # 窗口/托盘/外链
 │   ├── tauri.conf.json
 │   ├── capabilities/
 │   ├── resources/      # 随包资源(gitignore 了 exe)

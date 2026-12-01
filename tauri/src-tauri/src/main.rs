@@ -1,7 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod engine;
-mod firewall;
 mod helper;
 mod paths;
 mod prefs;
@@ -91,9 +90,6 @@ pub fn run() {
 
             let watchdog = engine.clone();
             tauri::async_runtime::spawn(async move { watchdog.watchdog().await });
-            // 防火墙自检会弹 UAC 并同步等待授权，不能放在 setup 主线程上
-            let fw = handle.clone();
-            tauri::async_runtime::spawn_blocking(move || firewall::ensure(&fw));
             Ok(())
         });
 

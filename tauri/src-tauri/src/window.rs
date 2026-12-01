@@ -11,7 +11,6 @@ use tauri_plugin_shell::ShellExt;
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
 
 use crate::engine::Engine;
-use crate::firewall;
 use crate::ProxyUrl;
 
 /// 注入到页面的窗口桥:网页已有 IMIWin 协议(Electron preload 实现),
@@ -218,7 +217,6 @@ pub fn create_tray(app: &AppHandle, engine: Arc<Engine>) -> tauri::Result<()> {
     } else {
         None
     };
-    let firewall_item = MenuItem::with_id(app, "firewall", "修复网络权限（管理员）", true, None::<&str>)?;
     let release = CheckMenuItem::with_id(
         app, "release", "关窗 10 分钟后释放内存", true,
         prefs.release_window, None::<&str>,
@@ -230,7 +228,6 @@ pub fn create_tray(app: &AppHandle, engine: Arc<Engine>) -> tauri::Result<()> {
     if let Some(a) = &autostart {
         items.push(Box::new(a.clone()));
     }
-    items.push(Box::new(firewall_item));
     items.push(Box::new(release.clone()));
     items.push(Box::new(data_dir));
     items.push(Box::new(PredefinedMenuItem::separator(app)?));
@@ -264,7 +261,6 @@ pub fn create_tray(app: &AppHandle, engine: Arc<Engine>) -> tauri::Result<()> {
                     let enabled = app.autolaunch().is_enabled().unwrap_or(false);
                     let _ = if enabled { app.autolaunch().disable() } else { app.autolaunch().enable() };
                 }
-                "firewall" => firewall::repair_from_tray(app),
                 "datadir" => {
                     let path = crate::paths::data_dir(app).to_string_lossy().to_string();
                     let _ = app.shell().open(&path, None);
