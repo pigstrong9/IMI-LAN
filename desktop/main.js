@@ -34,8 +34,10 @@ function ensureDataDir() {
   try { fs.mkdirSync(DATA_DIR, { recursive: true }); } catch {}
   try {
     if (fs.existsSync(CONFIG)) return;
-    const seed = path.join(ROOT, 'go2rtc.yaml');
-    if (path.resolve(seed) !== path.resolve(CONFIG) && fs.existsSync(seed)) {
+    const seed = ['go2rtc.yaml', 'go2rtc.yaml.example']
+      .map(name => path.join(ROOT, name))
+      .find(file => fs.existsSync(file));
+    if (seed && path.resolve(seed) !== path.resolve(CONFIG)) {
       fs.copyFileSync(seed, CONFIG);
     }
   } catch {}
@@ -230,71 +232,6 @@ function startControl() {
       resolve(true);
     });
   });
-}
-
-// Windows 防火墙规则按 go2rtc.exe 的绝对路径记录，换安装目录后旧规则就失效。
-// 启动时自检：路径对不上才弹一次管理员授权自动重写，平时不打扰。
-function firewallRuleOk() {
-  if (!IS_WIN) return true;
-  try {
-    const out = execFileSync('netsh', [
-      'advfirewall', 'firewall', 'show', 'rule', 'name=IMI LAN go2rtc app', 'verbose',
-    ], { encoding: 'utf8', windowsHide: true });
-    return out.toLowerCase().includes(ENGINE.toLowerCase());
-  } catch {
-    return false;
-  }
-}
-
-function repairFirewall() {
-  const bat = path.join(app.getPath('userData'), 'fix-firewall.bat');
-  const exe = ENGINE.replace(/%/g, '%%').replace(/"/g, '');
-  const text = [
-    '@echo off',
-    'netsh advfirewall firewall delete rule name="IMI LAN go2rtc app" >nul 2>&1',
-    `netsh advfirewall firewall add rule name="IMI LAN go2rtc app" dir=in action=allow program="${exe}" enable=yes profile=any remoteip=localsubnet`,
-  ].join('\r\n');
-  return new Promise(resolve => {
-    if (!IS_WIN) return resolve(true);
-    try {
-      fs.writeFileSync(bat, text, 'utf8');
-      const ps = `Start-Process -FilePath '${bat.replace(/'/g, "''")}' -Verb RunAs -Wait -WindowStyle Hidden`;
-      execFile('powershell', ['-NoProfile', '-Command', ps], { windowsHide: true }, () => {
-        resolve(firewallRuleOk());
-      });
-    } catch {
-      resolve(false);
-    }
-  });
-}
-
-async function ensureFirewall() {
-  if (!app.isPackaged || !IS_WIN) return;
-  if (firewallRuleOk() || prefs.firewallFor === ENGINE) return;
-  prefs.firewallFor = ENGINE;
-  savePrefs();
-  const { response } = await dialog.showMessageBox({
-    type: 'info',
-    title: 'IMI-LAN',
-    message: '需要放行引擎的局域网访问',
-    detail: '没有找到当前安装目录的防火墙规则，摄像头可能显示连接超时。修复需要一次管理员授权。',
-    buttons: ['立即修复', '稍后'],
-    defaultId: 0,
-    cancelId: 1,
-    noLink: true,
-  });
-  if (response !== 0) return;
-  const ok = await repairFirewall();
-  if (!ok) {
-    dialog.showMessageBox({
-      type: 'warning',
-      title: 'IMI-LAN',
-      message: '防火墙规则没有写入成功',
-      detail: '可以从托盘菜单「修复网络权限（管理员）」重试。',
-      buttons: ['知道了'],
-      noLink: true,
-    });
-  }
 }
 
 async function waitEngine(ms) {
@@ -716,15 +653,6 @@ function createTray() {
         }
       },
     }] : []),
-    ...(IS_WIN ? [{
-      label: '修复网络权限（管理员）',
-      click: async () => {
-        const ok = await repairFirewall();
-        if (!ok) {
-          dialog.showErrorBox('修复失败', '请以管理员身份运行程序目录下的「修复网络权限（桌面版）.bat」。');
-        }
-      },
-    }] : []),
     {
       label: '关窗 10 分钟后释放内存',
       type: 'checkbox',
@@ -805,8 +733,6 @@ app.whenReady().then(async () => {
   if (!ctlPort) await startHelper();
   // 每 10 秒兜底检查一次引擎是否还活着（见 watchEngine 注释）
   setInterval(() => { watchEngine().catch(() => {}); }, 10000);
-  // 首次运行/换安装目录后自检防火墙，规则对不上才弹一次管理员授权
-  ensureFirewall().catch(() => {});
   app.on('activate', showWindow);
 });
 

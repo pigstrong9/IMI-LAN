@@ -11,7 +11,10 @@
     "probe": "electron . --probe",
     "pack:portable": "electron-packager . IMI-LAN --platform=win32 --arch=x64 --out=dist --overwrite --icon=assets/icon.ico --asar --ignore=node_modules --ignore=dist --ignore=vendor --ignore=probe.json --ignore=probe.png --ignore=engine.log",
     "pack:win": "electron-builder --win nsis",
-    "pack:mac": "electron-builder --mac"
+    "pack:mac": "electron-builder --mac",
+    "test:branding": "node --test scripts/branding.test.cjs",
+    "test:device-flow": "node --test scripts/device-flow.test.cjs",
+    "test:firewall": "node --test scripts/firewall-removal.test.cjs"
   },
   "devDependencies": {
     "@electron/packager": "^20.3.0",
@@ -49,7 +52,7 @@
         },
         {
           "from": "vendor/go2rtc.yaml",
-          "to": "go2rtc.yaml"
+          "to": "go2rtc.yaml.example"
         },
         {
           "from": "vendor/qr-login.js",
@@ -71,8 +74,9 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "米家监控",
-      "uninstallDisplayName": "IMI-LAN 米家监控"
+      "include": "scripts/installer.nsh",
+      "shortcutName": "IMI-LAN",
+      "uninstallDisplayName": "IMI-LAN"
     },
     "mac": {
       "target": [
@@ -94,7 +98,7 @@
         },
         {
           "from": "vendor/go2rtc.yaml",
-          "to": "go2rtc.yaml"
+          "to": "go2rtc.yaml.example"
         },
         {
           "from": "vendor/qr-login.js",

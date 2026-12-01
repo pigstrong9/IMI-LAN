@@ -65,8 +65,8 @@ Section "Install"
   IfFileExists "$INSTDIR\go2rtc.yaml" +2 0
     CopyFiles /SILENT "$INSTDIR\go2rtc.yaml.example" "$INSTDIR\go2rtc.yaml"
 
-  ; 桌面快捷方式「米家监控」
-  CreateShortcut "$DESKTOP\米家监控.lnk" "$INSTDIR\IMI-LAN.exe"
+  ; 桌面快捷方式「IMI-LAN」
+  CreateShortcut "$DESKTOP\IMI-LAN.lnk" "$INSTDIR\IMI-LAN.exe"
 
   ; 卸载信息（按用户）
   WriteUninstaller "$INSTDIR\Uninstall.exe"
@@ -92,7 +92,7 @@ SectionEnd
 Section "Uninstall"
   ; README 约定：卸载会一并删除配置（go2rtc.yaml 含令牌）与日志
   RMDir /r "$INSTDIR"
-  Delete "$DESKTOP\米家监控.lnk"
+  Delete "$DESKTOP\IMI-LAN.lnk"
   DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}"
   DeleteRegKey HKCU "Software\${PRODUCT}"
 SectionEnd
