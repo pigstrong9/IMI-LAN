@@ -21,6 +21,7 @@ desktop/dist/
 desktop/dist-next/
 desktop/dist-stage/
 desktop/dist-mac/
+desktop/dist-branding/
 desktop/out/
 # 打包中间产物：vendor/go2rtc.yaml 由本机配置生成，可能含真实凭据
 desktop/vendor/
