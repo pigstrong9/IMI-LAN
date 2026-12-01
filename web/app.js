@@ -19,9 +19,9 @@ const state = {
   viewer: null,          // {name, player, recorder, microphone}
   paused: new Set(loadJSON('imi.paused', [])),   // 用户手动暂停的摄像头
   // 画面比例与填充方式固定为「完整 + 16:9」，不再随旧配置或迁移逻辑变化
-  settings: { layout: '1x1', gridLayout: '2x2', scope: 'room', display: 'fill', box: '16:9', fit: 'contain', hideBattery: true, keepAlive: false, bgSleep: true, keepScreen: true, quality: 'sd', theme: 'auto', cameraOrder: [], roomLayouts: {}, ptzFlip: 'none', ptzStep: 1, setTab: 'display', ...loadJSON('imi.settings', {}) },
+  settings: { layout: '1x1', gridLayout: '2x2', scope: 'room', display: 'fill', box: '16:9', fit: 'contain', hideBattery: true, keepAlive: false, bgSleep: true, keepScreen: true, pinCardControls: true, quality: 'sd', theme: 'auto', cameraOrder: [], roomLayouts: {}, ptzFlip: 'none', ptzStep: 1, setTab: 'display', ...loadJSON('imi.settings', {}) },
   streamUrls: {},        // name -> 配置里的流地址（/api/streams 激活后不含 url）
-  roomData: cachedRooms(), // 本地助手 /rooms 返回的米家房间与设备映射（启动时先用上次缓存）
+  roomData: cachedRooms(), // 本地助手 /rooms 返回的厂商房间与设备映射（启动时先用上次缓存）
 };
 
 // 老配置里的 keepAlive:true 是旧默认值，一次性迁到「隐藏即断流」；之后用户手动改的不再覆盖
@@ -418,9 +418,9 @@ function displayCameraName(name) {
   return state.meta[name]?.name || name;
 }
 
-// 米家里改过昵称后，把本地助手 /rooms 返回的云端 name 按 did 合并进 meta。
+// 厂商 App 里改过昵称后，把本地助手 /rooms 返回的云端 name 按 did 合并进 meta。
 // 以前昵称只在「添加摄像头」时写入 localStorage，之后再也不更新，
-// 所以米家改名 / 刷新页面都看不到变化。这里以云端为准同步过来。
+// 所以在厂商 App 里改名 / 刷新页面都看不到变化。这里以云端为准同步过来。
 function applyRoomNames() {
   const devices = state.roomData?.devices;
   if (!Array.isArray(devices)) return;
@@ -575,6 +575,11 @@ function cycleTheme() {
   applyTheme(order[(order.indexOf(themeMode()) + 1) % order.length]);
 }
 
+function applyCardControlPin() {
+  document.body.classList.toggle('pin-card-controls', state.settings.pinCardControls !== false);
+  fitGrid(state.cards.size);
+}
+
 function updateLayoutUI() {
   const layout = state.settings.layout;
   const label = $('#layoutLabel');
@@ -683,6 +688,17 @@ function boxAspect() {
   return 0;
 }
 
+// 与 style.css 里 body.pin-card-controls .grid .card-bottom 的 min-height 保持一致
+const CARD_BAR_H = 42;
+
+function gridCardMetrics(availW, availH, cols, rows, gap, ar, barHeight) {  const mediaAvailH = Math.max(0, availH - gap * (rows - 1) - barHeight * rows);
+  const byWidth = (availW - gap * (cols - 1)) / cols;
+  const byHeight = mediaAvailH / rows * ar;
+  const width = Math.max(200, Math.floor(Math.min(byWidth, byHeight)));
+  const mediaH = Math.ceil((width - 2) / ar);
+  return { width, mediaH, rowH: mediaH + barHeight };
+}
+
 function fitGrid(count) {
   const grid = $('#grid');
   if (document.body.classList.contains('wall')) return;
@@ -701,10 +717,8 @@ function fitGrid(count) {
 
   const rows = spec.limit ? Math.ceil(spec.limit / cols) : Math.max(1, Math.ceil(count / cols));
   const ar = boxAspect(); // 16:9 或 4:3，自适应布局不会走到这里
-  const byWidth = (availW - gap * (cols - 1)) / cols;
-  const byHeight = (availH - gap * (rows - 1)) / rows * ar;
-  const width = Math.max(200, Math.floor(Math.min(byWidth, byHeight)));
-  const rowH = Math.ceil((width - 2) / ar);
+  const barHeight = state.settings.pinCardControls !== false ? CARD_BAR_H : 0;
+  const { width, rowH } = gridCardMetrics(availW, availH, cols, rows, gap, ar, barHeight);
   grid.style.setProperty('--grid-card-w', width + 'px');
   grid.style.setProperty('--grid-row-h', rowH + 'px');
 }
@@ -884,10 +898,9 @@ function renderRooms() {
 
   const allLive = names.filter(cameraOnline).length;
   const scopeAll = state.settings.scope === 'all';
-  // 1×1 只显示一台，侧栏就按它的房间高亮（即使 scope 仍是“全部房间”）
-  const activeName = (singleLayout || !scopeAll) ? (state.settings.single || '') : '';
+  const activeName = scopeAll ? '' : (state.settings.single || '');
   const activeRoom = activeName ? roomLabel(activeName) : '';
-  const showAllActive = scopeAll && !singleLayout;
+  const showAllActive = scopeAll;
 
   const sig = 'room#' + (singleLayout ? 'one#' : 'grid#')
     + [...groups].map(([label, group]) =>
@@ -1298,7 +1311,7 @@ async function refreshStreamsInner() {
       text.innerHTML = '门铃/电池设备已被过滤，或首页布局数量不足。<br>可在「设置」里调整布局或关闭过滤。';
     } else {
       title.textContent = '还没有添加摄像头';
-      text.innerHTML = '使用小米账号登录后，会自动读取米家设备列表。<br>视频只在本机与摄像头之间通过局域网传输。';
+      text.innerHTML = '登录设备账号后，会自动读取已绑定的设备列表。<br>视频只在本机与摄像头之间通过局域网传输。';
     }
   }
 
@@ -1357,7 +1370,7 @@ async function syncRooms(force = false) {
   try {
     const params = new URLSearchParams({ region: state.region });
     params.set('id', state.user);
-    // 手动刷新时带上 force，让助手跳过 10 分钟房间缓存，重读米家的最新昵称
+    // 手动刷新时带上 force，让助手跳过 10 分钟房间缓存，重读厂商云端的最新昵称
     if (force) params.set('force', '1');
     const res = await fetch(QR_ORIGIN + '/rooms?' + params.toString(), {
       cache: 'no-store',
@@ -1372,7 +1385,7 @@ async function syncRooms(force = false) {
     localStorage.setItem('imi.rooms', JSON.stringify(data));
     localStorage.setItem('imi.roomsAt', String(Date.now()));
     roomSyncFailed = false;
-    // 以米家云端为准更新昵称（改名后这里才会真正变化），再统一刷新界面
+    // 以厂商云端为准更新昵称（在厂商 App 里改名后这里才会真正变化），再统一刷新界面
     applyRoomNames();
     refreshCameraNames();
     renderRooms();
@@ -1381,7 +1394,7 @@ async function syncRooms(force = false) {
     // 只报一次，恢复后再失败才重新提醒，避免每 5 分钟刷屏
     if (!roomSyncFailed) {
       roomSyncFailed = true;
-      toast(`读不到米家房间：${e.message}，暂用设备昵称显示`, true);
+      toast(`读不到云端房间：${e.message}，暂用设备昵称显示`, true);
     }
   }
 }
@@ -1730,7 +1743,7 @@ function createCard(name, delay = 0) {
     <div class="card-head">
       <div class="card-title">
         <b>${escapeHTML(roomName)}</b>
-        <span>${escapeHTML(shortModel(model) || '米家摄像头')}</span>
+        <span>${escapeHTML(shortModel(model) || '兼容摄像头')}</span>
       </div>
       <span class="signal" data-role="signal" data-level="0" data-tip="链路质量 · 等待数据"><i></i><i></i><i></i><i></i><i></i></span>
       <span class="badge" data-role="badge">连接中</span>
@@ -1740,6 +1753,9 @@ function createCard(name, delay = 0) {
       <div class="card-mask" data-role="mask">
         <div><div class="spinner"></div>正在建立局域网连接…</div>
       </div>
+      <button class="hero-expand" data-act="open" title="全屏查看" aria-label="全屏查看">${icon('i-expand')}</button>
+    </div>
+    <div class="card-bottom">
       <div class="card-hero-info">
         <b data-role="heroName" title="${escapeHTML(title)}">${escapeHTML(title)}</b>
         <span class="hero-model" data-role="heroModel">${escapeHTML(shortModel(model) || '')}</span>
@@ -1759,14 +1775,7 @@ function createCard(name, delay = 0) {
         <button class="tool" data-act="open" title="全屏">${icon('i-expand')}</button>
         <button class="tool del" data-act="del" title="删除">${icon('i-trash')}</button>
       </div>
-      <button class="hero-expand" data-act="open" title="全屏查看" aria-label="全屏查看">${icon('i-expand')}</button>
       <button class="card-menu-btn" data-act="menu" title="更多操作" aria-label="更多操作">${icon('i-more')}</button>
-    </div>
-    <div class="card-foot">
-      <span class="model">${escapeHTML(shortModel(model) || '')}</span>
-      <span class="spacer"></span>
-      <span class="link" data-role="link"></span>
-      <span class="ip">${escapeHTML(ip || '')}</span>
     </div>
   `;
 
@@ -1779,8 +1788,8 @@ function createCard(name, delay = 0) {
   const badge = $('[data-role="badge"]', card);
   const signal = $('[data-role="signal"]', card);
   const heroSignal = $('[data-role="heroSignal"]', card);
-  const link = $('[data-role="link"]', card);
-  const heroLink = $('[data-role="heroLink"]', card);
+  const link = $('[data-role="heroLink"]', card);
+  const heroLink = link;
 
   let player = null;
   let mountTimer = 0;
@@ -1815,10 +1824,12 @@ function createCard(name, delay = 0) {
 
   function setSignal(level, text) {
     const lv = String(level);
+    const currentIp = state.meta[name]?.ip || ip;
+    const tip = currentIp ? `${text} · IP ${currentIp}` : text;
     for (const el of [signal, heroSignal]) {
       if (!el) continue;
       if (el.dataset.level !== lv) el.dataset.level = lv;
-      if (el.dataset.tip !== text) el.dataset.tip = text;
+      if (el.dataset.tip !== tip) el.dataset.tip = tip;
     }
   }
 
@@ -1891,7 +1902,7 @@ function createCard(name, delay = 0) {
     reload();
   }
 
-  // 持续重连：5s → 10s → 20s → 30s 封顶；401/令牌失效时退到 5 分钟，避免把小米风控拖长
+  // 持续重连：5s → 10s → 20s → 30s 封顶；401/令牌失效时退到 5 分钟，避免把厂商风控拖长
   function scheduleRetry(title = '连接失败') {
     if (suspended || retryTimer || state.pageHidden) return;
     retryCount += 1;
@@ -2009,7 +2020,7 @@ function createCard(name, delay = 0) {
         if (heroLink) heroLink.textContent = value;
       },
     });
-    media.insertBefore(player.el, media.querySelector('.card-tools'));
+    media.insertBefore(player.el, media.querySelector('.card-still'));
     syncMuteButton();
 
   }
@@ -2216,7 +2227,7 @@ function createCard(name, delay = 0) {
 }
 
 async function deleteCamera(name, title = name) {
-  if (!(await askConfirm(`确定删除「${title}」吗？只删除本机配置，不影响米家 App 里的设备。`))) return;
+  if (!(await askConfirm(`确定删除「${title}」吗？只删除本机配置，不影响厂商 App 里的设备。`))) return;
 
   try {
     await api(`/api/streams?src=${encodeURIComponent(name)}`, { method: 'DELETE' });
@@ -2936,7 +2947,7 @@ async function startQrLogin() {
   qrFails = 0;
   img.src = QR_ORIGIN + '/qr/image?sid=' + encodeURIComponent(data.sid);
   img.hidden = false;
-  status.textContent = `请用米家 App 扫码（${mmss(data.expiresIn)}）`;
+  status.textContent = `请用设备厂商 App 扫码（${mmss(data.expiresIn)}）`;
   btn.disabled = false;
   qrTimer = setTimeout(pollQr, 1500);
 }
@@ -2952,7 +2963,7 @@ async function pollQr() {
     qrFails = 0;
     if (st.state === 'waiting') {
       status.className = 'qr-status';
-      status.textContent = `请用米家 App 扫码（${mmss(st.expiresIn)}）`;
+      status.textContent = `请用设备厂商 App 扫码（${mmss(st.expiresIn)}）`;
       qrTimer = setTimeout(pollQr, 1500);
     } else if (st.state === 'scanned') {
       status.className = 'qr-status ok';
@@ -3037,7 +3048,7 @@ async function onQrDone(st) {
   }
 }
 
-function openAdd() {
+function openAddModal() {
   $('#modalLogin').classList.add('open');
   $('#modalLogin').setAttribute('aria-hidden', 'false');
   document.body.style.overflow = 'hidden';
@@ -3046,13 +3057,35 @@ function openAdd() {
   $('#verifyStatus').textContent = '';
   $('#devicesStatus').textContent = '';
   $('#loginRegion').value = state.region;
+}
 
-  if (state.user) {
-    loadDevices(state.user, state.region).catch(() => openLoginStep());
-  } else {
+async function openAdd() {
+  if (!state.user) {
+    openAddModal();
     openLoginStep();
+    focusModal($('#modalLogin'));
+    return;
   }
+
+  let data;
+  try {
+    data = await api(`/api/xiaomi?id=${encodeURIComponent(state.user)}&region=${encodeURIComponent(state.region)}`);
+  } catch (e) {
+    // 令牌失效时不能只弹一条toast：用户得有个重新登录的入口
+    openAddModal();
+    openLoginStep();
+    $('#loginStatus').textContent = '读取设备失败：' + e.message;
+    focusModal($('#modalLogin'));
+    return;
+  }
+  if (!hasAddableDevice(visibleDeviceSources(data.sources || []))) {
+    toast('没有可添加的新设备');
+    return;
+  }
+
+  openAddModal();
   focusModal($('#modalLogin'));
+  await loadDevices(state.user, state.region, data);
 }
 
 function openRelogin() {
@@ -3152,30 +3185,74 @@ async function afterLogin() {
   await loadDevices(state.user, state.region);
 }
 
-async function loadDevices(user, region) {
+function deviceStreamName(source) {
+  try {
+    const did = new URL(source.url).searchParams.get('did');
+    return did ? 'cam_' + did : '';
+  } catch {
+    return '';
+  }
+}
+
+function visibleDeviceSources(sources) {
+  if (!state.settings.hideBattery) return sources;
+  return sources.filter(source => {
+    try {
+      return !isBatteryModel(new URL(source.url).searchParams.get('model'));
+    } catch {
+      return true;
+    }
+  });
+}
+
+function hasAddableDevice(sources) {
+  return sources.some(source => {
+    const name = deviceStreamName(source);
+    // 没有 did 的源每次渲染都会拿到新名字，永远不可能「已添加」
+    if (!name) return true;
+    return !state.meta[name] && !state.streams[name];
+  });
+}
+
+async function loadDevices(user, region, preloadedData) {
   showStep('devices');
-  $('#devicesTip').textContent = `账号 ${user} · ${regionName(region)}，正在读取米家设备…`;
+  $('#devicesTip').textContent = `账号 ${user} · ${regionName(region)}，正在读取设备…`;
   $('#deviceList').innerHTML = '<div class="muted" style="padding:18px;text-align:center">读取中…</div>';
   $('#devicesStatus').textContent = '';
   $('#btnAddSelected').disabled = true;
 
-  let data;
-  try {
-    data = await api(`/api/xiaomi?id=${encodeURIComponent(user)}&region=${encodeURIComponent(region)}`);
-  } catch (e) {
-    if (e.status === 404) {
-      $('#devicesTip').textContent = `账号 ${user} · ${regionName(region)}，没有找到摄像头。`;
-      $('#deviceList').innerHTML = '';
-      $('#devicesStatus').textContent = '该区域下没有可用摄像头，或账号尚未绑定设备。';
-      return;
+  let data = preloadedData;
+  if (!data) {
+    try {
+      data = await api(`/api/xiaomi?id=${encodeURIComponent(user)}&region=${encodeURIComponent(region)}`);
+    } catch (e) {
+      if (e.status === 404) {
+        $('#devicesTip').textContent = `账号 ${user} · ${regionName(region)}，没有找到摄像头。`;
+        $('#deviceList').innerHTML = '';
+        $('#devicesStatus').textContent = '该区域下没有可用摄像头，或账号尚未绑定设备。';
+        return;
+      }
+      throw e;
     }
-    throw e;
   }
 
-  state.devices = data.sources || [];
-  mergeDeviceMeta(state.devices);
-  $('#devicesTip').textContent = `账号 ${maskUser(user)} · ${regionName(region)}，共 ${state.devices.length} 个设备。勾选后添加。`;
-  renderDevices(state.devices);
+  const allDevices = data.sources || [];
+  mergeDeviceMeta(allDevices);
+  const visibleDevices = visibleDeviceSources(allDevices);
+  if (!hasAddableDevice(visibleDevices)) {
+    $('#devicesTip').textContent = `账号 ${maskUser(user)} · ${regionName(region)}，没有可添加的新设备。`;
+    $('#deviceList').innerHTML = '';
+    $('#devicesStatus').textContent = '';
+    closeAdd();
+    await refreshStreams();
+    toast('没有可添加的新设备');
+    return;
+  }
+
+  state.devices = visibleDevices;
+  const hiddenCount = allDevices.length - visibleDevices.length;
+  $('#devicesTip').textContent = `账号 ${maskUser(user)} · ${regionName(region)}，共 ${visibleDevices.length} 个设备${hiddenCount ? `，已隐藏 ${hiddenCount} 个电池设备` : ''}。勾选后添加。`;
+  renderDevices(visibleDevices);
 }
 
 function applyMetaToCard(name) {
@@ -3186,11 +3263,7 @@ function applyMetaToCard(name) {
   const titleEl = $('.card-title b', el);
   if (titleEl) titleEl.textContent = roomLabel(name);
   const subEl = $('.card-title span', el);
-  if (subEl) subEl.textContent = shortModel(meta.model) || '米家摄像头';
-  const modelEl = $('.card-foot .model', el);
-  if (modelEl) modelEl.textContent = meta.model || '';
-  const ipEl = $('.card-foot .ip', el);
-  if (ipEl) ipEl.textContent = meta.ip || '';
+  if (subEl) subEl.textContent = shortModel(meta.model) || '兼容摄像头';
   const heroName = $('[data-role="heroName"]', el);
   if (heroName) {
     heroName.textContent = displayCameraName(name);
@@ -3516,7 +3589,7 @@ async function changeQuality(q) {
 
 const QUALITY_BY_MODEL = {
   'chuangmi.camera.039c01': { hd: 3, sd: 1 },
-  // 029a02（小米摄像头2K）实测：st0/st1 都是 640×360 且是传感器中央裁切的
+  // 029a02（兼容摄像头 2K）实测：st0/st1 都是 640×360 且是传感器中央裁切的
   // 放大视角（裁切区域还会随摄像头内部状态移动，表现为「画面突然放大」），
   // 只有 st2 是 2304×1296 完整视角。流畅/高清都走 st2，代价是低清档不再省带宽。
   'chuangmi.camera.029a02': { hd: 2, sd: 2 },
@@ -3558,6 +3631,7 @@ function openSettings() {
   updateLayoutUI();
   applyTheme(themeMode(), false);
   $('#setHideBattery').checked = state.settings.hideBattery !== false;
+  $('#setPinCardControls').checked = state.settings.pinCardControls !== false;
   $('#setKeepAlive').checked = state.settings.keepAlive !== false;
   $('#setBgSleep').checked = state.settings.bgSleep !== false;
   const keepScreen = $('#setKeepScreen');
@@ -3580,7 +3654,7 @@ function closeSettings() {
 }
 
 async function clearCameras() {
-  if (!(await askConfirm('确定清空所有摄像头吗？只删除本机配置，不会影响米家 App 里的设备。'))) return;
+  if (!(await askConfirm('确定清空所有摄像头吗？只删除本机配置，不会影响厂商 App 里的设备。'))) return;
 
   try {
     for (const name of Object.keys(state.streams)) {
@@ -3640,7 +3714,7 @@ function bindEvents() {
     await refreshStreams();
     for (const card of state.cards.values()) card.reload();
     syncRooms(true);
-    toast('画面已刷新，正在从米家同步最新名称/房间…');
+    toast('画面已刷新，正在从厂商云端同步最新名称/房间…');
   });
 
   $('#btnMuteAll').addEventListener('click', () => {
@@ -3893,6 +3967,11 @@ function bindEvents() {
     state.settings.hideBattery = $('#setHideBattery').checked;
     saveSettings();
     refreshStreams();
+  });
+  $('#setPinCardControls').addEventListener('change', () => {
+    state.settings.pinCardControls = $('#setPinCardControls').checked;
+    saveSettings();
+    applyCardControlPin();
   });
   $('#setBgSleep').addEventListener('change', () => {
     state.settings.bgSleep = $('#setBgSleep').checked;
@@ -4276,6 +4355,7 @@ async function init() {
   if (preview.get('scope') === 'room') state.settings.scope = 'room';
 
   applyTheme(themeMode(), false);
+  applyCardControlPin();
   applyMute(state.muted);
   // 直接问同源网关：只有明确是启用了访问密码的 imi-gateway 才改文案/显示退出。
   // 桌面版没有网关，安卓壳的网关是 no-auth，都不会误判。
