@@ -1,4 +1,4 @@
-// go2rtc 网关内置的米家二维码登录助手（移植自 qr-login.js）。
+// go2rtc 网关内置的设备二维码登录助手（移植自 qr-login.js）。
 //
 // 与 qr-login.js 的行为保持一致：
 //  1. 向 account.xiaomi.com 申请二维码并长轮询扫码结果；
@@ -437,7 +437,7 @@ func (q *qrSession) waitScan(s *qrService) {
 		body, _ := io.ReadAll(res.Body)
 		_ = res.Body.Close()
 		if res.StatusCode != http.StatusOK {
-			// 错误态不能加速轮询：小米连续请求会进 70016 风控
+			// 错误态不能加速轮询：厂商连续请求会进 70016 风控
 			time.Sleep(time.Second)
 			continue
 		}
@@ -932,7 +932,7 @@ func (s *qrService) persistRefreshedToken(user, configToken string, auth *cloudA
 	s.infof("token refreshed for %s", maskUID(user))
 }
 
-// ---------------------------------------------------------------- 小米云端
+// ---------------------------------------------------------------- 厂商云端
 
 type cloudAuth struct {
 	session   *httpSession
@@ -955,7 +955,7 @@ func cloudLogin(user, token string) (*cloudAuth, error) {
 		return nil, err
 	}
 	if strOf(data["code"]) == "70016" {
-		return nil, errors.New("小米账号需要验证，请稍后重试或重新扫码")
+		return nil, errors.New("厂商账号需要验证，请稍后重试或重新扫码")
 	}
 	location := strOf(data["location"])
 	if location == "" {
@@ -963,7 +963,7 @@ func cloudLogin(user, token string) (*cloudAuth, error) {
 	}
 	ssecurity, err := base64.StdEncoding.DecodeString(strOf(data["ssecurity"]))
 	if err != nil || len(ssecurity) == 0 {
-		return nil, errors.New("小米云端未返回 ssecurity")
+		return nil, errors.New("厂商云端未返回 ssecurity")
 	}
 	if res, err = session.requestFollow(location); err != nil {
 		return nil, err
@@ -972,7 +972,7 @@ func cloudLogin(user, token string) (*cloudAuth, error) {
 	_ = res.Body.Close()
 	for _, name := range []string{"userId", "cUserId", "serviceToken"} {
 		if session.realCookie(name) == "" {
-			return nil, errors.New("小米云端登录不完整")
+			return nil, errors.New("厂商云端登录不完整")
 		}
 	}
 	return &cloudAuth{session: session, ssecurity: ssecurity}, nil
@@ -1064,7 +1064,7 @@ func cloudRequest(auth *cloudAuth, region, apiPath string, body any) (map[string
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("小米云端 HTTP %d", res.StatusCode)
+		return nil, fmt.Errorf("厂商云端 HTTP %d", res.StatusCode)
 	}
 	raw, _ := io.ReadAll(io.LimitReader(res.Body, 8<<20))
 	enc, err := base64.StdEncoding.DecodeString(strings.TrimSpace(string(raw)))
@@ -1084,7 +1084,7 @@ func cloudRequest(auth *cloudAuth, region, apiPath string, body any) (map[string
 		if data2.Message != "" {
 			return nil, errors.New(data2.Message)
 		}
-		return nil, fmt.Errorf("小米云端错误 %d", data2.Code)
+		return nil, fmt.Errorf("厂商云端错误 %d", data2.Code)
 	}
 	var result map[string]any
 	if len(data2.Result) > 0 {
@@ -1249,7 +1249,7 @@ func (s *qrService) loadRooms(user, region, key string) (*roomsData, error) {
 		return fail(err)
 	}
 	if auth == nil {
-		return fail(errors.New("小米账号登录失败，请重新扫码"))
+		return fail(errors.New("厂商账号登录失败，请重新扫码"))
 	}
 	s.persistRefreshedToken(user, token, auth, authToken)
 
@@ -1270,7 +1270,7 @@ func (s *qrService) loadRooms(user, region, key string) (*roomsData, error) {
 			return fail(err)
 		}
 		if auth == nil {
-			return fail(errors.New("小米账号登录失败，请重新扫码"))
+			return fail(errors.New("厂商账号登录失败，请重新扫码"))
 		}
 		s.persistRefreshedToken(user, token, auth, authToken)
 		home, err = cloudRequest(auth, region, "/v2/homeroom/gethome", homeBody)

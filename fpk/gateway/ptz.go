@@ -59,7 +59,7 @@ var ptzDirOrder = []string{"left", "right", "up", "down", "left_up", "right_up",
 // 没有云台的型号，其余（包括公开规格查不到 / 离线 / 未登录的新型号）都
 // 开放视频连接里的命令通道。新设备不用等代码更新，画面不动就说明不是云台机。
 var knownFixedModels = map[string]bool{
-	"mijia.camera.v3": true, // 米家智能摄像机 1080P（固定机）
+	"mijia.camera.v3": true, // 智能摄像机 1080P（固定机）
 }
 
 // 门铃统一是 madv.cateye.*，电池设备，没有云台。
@@ -594,7 +594,7 @@ func (s *qrService) ptzAuth(user, region string) (*cloudAuth, error) {
 		return nil, err
 	}
 	if auth == nil {
-		return nil, errors.New("小米账号登录失败，请重新扫码")
+		return nil, errors.New("厂商账号登录失败，请重新扫码")
 	}
 	return auth, nil
 }

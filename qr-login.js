@@ -1,13 +1,13 @@
 #!/usr/bin/env node
-/* 米家二维码登录助手（默认 127.0.0.1:19841）
+/* 设备二维码登录助手（默认 127.0.0.1:19841）
  *
- * 1. 向小米账号页申请二维码并长轮询扫码结果
+ * 1. 向厂商账号页申请二维码并长轮询扫码结果
  * 2. 把扫码那一刻的完整云端凭据（serviceToken/ssecurity/cUserId/passToken）
  *    写回 go2rtc.yaml 的 xiaomi-credentials 段；passToken 另存 xiaomi: 段兜底
  * 3. 重启 go2rtc 让新凭据生效
  *
  * 云端凭据来自扫码那一刻的正版浏览器会话，引擎/助手直接使用，
- * 不再调 account.xiaomi.com 的 serviceLogin——小米对同一 passToken 的
+ * 不再调 account.xiaomi.com 的 serviceLogin——厂商对同一 passToken 的
  * 非浏览器登录会累积风控（70016），半天后 passToken 即失效。
  *
  * 仅使用 Node 内置模块，可由 Electron 以 ELECTRON_RUN_AS_NODE=1 启动。
@@ -75,7 +75,7 @@ const UA = {
   'Accept-Language': 'zh-CN,zh;q=0.9',
 };
 
-// 对 io.mi.com 云端 API 的请求伪装成米家 App 的 UA（借鉴 MijiaLAN）；
+// 对 io.mi.com 云端 API 的请求伪装成设备厂商 App 的 UA（借鉴 MijiaLAN）；
 // account.xiaomi.com 的登录/扫码是网页流程，仍用上面的浏览器 UA。
 const APP_UA = {
   'User-Agent': `${rnd(18, 'abcdefghijklmnopqrstuvwxyz')}-${rnd(13, 'ABCDE')} APP/com.xiaomi.mihome APPV/10.5.201`,
@@ -139,7 +139,7 @@ function storeCookies(session, res) {
   }
 }
 
-// 小米用 passToken=EXPIRED 这类字面量做「清除」cookie（匿名访问 account
+// 厂商用 passToken=EXPIRED 这类字面量做「清除」cookie（匿名访问 account
 // 时就会下发）。把它当成没有，否则会把毒值当成真 token 存进配置。
 function realCookie(jar, name) {
   const v = jar.get(name) || '';
@@ -445,7 +445,7 @@ function readCredentials() {
 }
 
 /* ------------------------------------------------------------------ */
-/* 米家房间：只读云端查询，结果只回给本机网页                        */
+/* 厂商房间：只读云端查询，结果只回给本机网页                        */
 /* ------------------------------------------------------------------ */
 
 const CLOUD_HOSTS = {
@@ -528,14 +528,14 @@ async function cloudLogin(user, token) {
 
   const res = await requestFollow(session, 'https://account.xiaomi.com/pass/serviceLogin?_json=true&sid=xiaomiio');
   const data = parseJsonp(await res.text());
-  if (data.code === 70016) throw new Error('小米账号需要验证，请稍后重试或重新扫码');
+  if (data.code === 70016) throw new Error('厂商账号需要验证，请稍后重试或重新扫码');
   if (!data.location) throw new Error('登录令牌已失效，请重新扫码');
-  if (!data.ssecurity) throw new Error('小米云端未返回 ssecurity');
+  if (!data.ssecurity) throw new Error('厂商云端未返回 ssecurity');
   const ssecurity = Buffer.from(String(data.ssecurity), 'base64');
 
   await requestFollow(session, data.location);
   for (const name of ['userId', 'cUserId', 'serviceToken']) {
-    if (!session.cookies.get(name)) throw new Error('小米云端登录不完整');
+    if (!session.cookies.get(name)) throw new Error('厂商云端登录不完整');
   }
   return { session, ssecurity };
 }
@@ -568,16 +568,16 @@ async function cloudRequest(auth, region, apiPath, body) {
     body: form.toString(),
     signal: AbortSignal.timeout(20000),
   });
-  if (!res.ok) throw new Error(`小米云端 HTTP ${res.status}`);
+  if (!res.ok) throw new Error(`厂商云端 HTTP ${res.status}`);
   const raw = Buffer.from((await res.text()).trim(), 'base64');
   const plain = rc4(signedNonce, raw).toString('utf8');
   const data = JSON.parse(plain);
-  if (data.code !== 0) throw new Error(data.message || `小米云端错误 ${data.code}`);
+  if (data.code !== 0) throw new Error(data.message || `厂商云端错误 ${data.code}`);
   return data.result;
 }
 
 // 同一账号的云端登录、同一账号+区域的房间查询各只跑一次。
-// 小米对同一个 passToken 的短时重复登录会触发风控，所以这里必须串行。
+// 厂商对同一个 passToken 的短时重复登录会触发风控，所以这里必须串行。
 const inflight = new Map();
 
 function once(key, task) {
@@ -633,7 +633,7 @@ function fetchRooms(user, region, force = false) {
   return once(key, () => loadRooms(user, region, force));
 }
 
-// 小米会在登录时轮换 passToken。go2rtc 只在内存里用新 token，
+// 厂商会在登录时轮换 passToken。go2rtc 只在内存里用新 token，
 // 这里把轮换后的值写回配置，避免引擎重启后又拿旧 token 要求重新扫码。
 // authToken 是创建该会话时使用的 token；和配置不一致时说明配置已被引擎更新，
 // 绝不能把旧会话里的 token 写回去。返回是否真的写入了新 token。
@@ -686,7 +686,7 @@ function persistRefreshedToken(user, configToken, auth, authToken) {
 
 async function loadRooms(user, region, force = false) {
   const key = `${user}|${region}`;
-  // force：用户手动刷新时跳过房间缓存，重读米家的设备名 / 房间名。
+  // force：用户手动刷新时跳过房间缓存，重读厂商云端的设备名 / 房间名。
   // 有完整凭据时 getAuth 直接用 serviceToken 构造会话、不会再次云端登录，
   // 因此这里强制刷新不会额外消耗风控额度。
   if (!force && roomsCache.data && roomsCache.key === key && Date.now() - roomsCache.at < ROOMS_TTL) {
@@ -768,7 +768,7 @@ async function loadRooms(user, region, force = false) {
     const data = {
       ok: true,
       rooms,
-      // 带上 name：米家里改过的摄像头昵称靠它同步到前端（前端按 did 匹配后更新卡片标题）
+      // 带上 name：厂商 App 里改过的摄像头昵称靠它同步到前端（前端按 did 匹配后更新卡片标题）
       devices: devices.map(({ did, name, room, online }) => ({ did, name, room, online })),
       total: {
         online: devices.filter(d => d.online).length,
@@ -856,7 +856,7 @@ class QRSession {
     // 把整条 location 链走到头：sts 那一跳会签发 serviceToken（Cookie）
     // 和 ssecurity（Extension-Pragma 头）。以前一拿到 passToken 就停，
     // 漏掉了 serviceToken/ssecurity，引擎启动时只能再用 passToken 静默
-    // 登录一次——这正是触发小米风控（70016）的主因。
+    // 登录一次——这正是触发厂商风控（70016）的主因。
     let loc = data.location;
     let ssecurity = '';
     for (let i = 0; i < 12 && loc; i++) {
@@ -888,7 +888,7 @@ class QRSession {
     // 兜底：链上没给 ssecurity 时，用刚扫到的 passToken 走一次完整
     // serviceLogin（userId+passToken 形态，与引擎 LoginWithToken 相同；
     // 扫码授权后立即可用）。code=0 的响应带 ssecurity，location 链带
-    // 回 serviceToken。绝不能用 serviceToken-only 形态——小米会直接
+    // 回 serviceToken。绝不能用 serviceToken-only 形态——厂商会直接
     // 70016（serviceLogin 需要 passToken 做主凭据）。
     if (cred.passToken && !cred.ssecurity) {
       try {
@@ -1126,7 +1126,7 @@ server.on('error', err => {
   process.exit(0);
 });
 
-// 不做 token 保活：小米对同一 passToken 的短时重复登录会触发风控（code 70016，
+// 不做 token 保活：厂商对同一 passToken 的短时重复登录会触发风控（code 70016，
 // 见 cloudLogin 注释），而 serviceLogin 流程拿不到轮换后的新 token，保活登录
 // 只会消耗风控额度却保不住 token。token 失效时提示用户重新扫码即可。
 

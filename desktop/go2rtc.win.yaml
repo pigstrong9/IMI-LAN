@@ -15,7 +15,7 @@ webrtc:
 log:
   level: info
 
-# 登录令牌：扫码或密码登录成功后，由 qr-login.js 写入「小米账号 ID -> passToken」
+# 登录令牌：扫码或密码登录成功后，由 qr-login.js 写入「设备账号 ID -> passToken」
 # 这一行必须独占一行、后面不接任何值，qr-login.js 才能识别并写进来
 xiaomi:
 

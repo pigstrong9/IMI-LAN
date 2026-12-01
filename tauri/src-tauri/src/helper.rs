@@ -165,7 +165,7 @@ impl Helper {
                                 polls, status, text.len(), parsed.is_some(),
                                 text.contains("location"), text.contains("userId")));
                             if let Some(data) = parsed {
-                                // JS 版用 String(data.userId) —— 米家可能返回数字，as_str() 会漏掉
+                                // JS 版用 String(data.userId) —— 厂商云端可能返回数字，as_str() 会漏掉
                                 let uid = data.get("userId").and_then(|v| match v {
                                     serde_json::Value::String(s) => Some(s.clone()),
                                     serde_json::Value::Number(n) => Some(n.to_string()),

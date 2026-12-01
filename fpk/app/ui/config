@@ -2,7 +2,7 @@
     ".url": {
         "imi-lan.Application": {
             "title": "IMI-LAN",
-            "desc": "米家摄像头局域网直连",
+            "desc": "智能摄像头局域网直连",
             "icon": "images/icon_{0}.png",
             "type": "url",
             "protocol": "http",

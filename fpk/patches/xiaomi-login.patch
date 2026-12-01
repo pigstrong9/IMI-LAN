@@ -60,7 +60,7 @@
 +
 +	// 优先使用扫码时保存的完整凭据（serviceToken+ssecurity）：
 +	// 启动和运行期间都不再请求 account.xiaomi.com——每次 serviceLogin
-+	// 都会让小米风控累积一次，通常半天后 passToken 就被要求二次验证
++	// 都会让厂商风控累积一次，通常半天后 passToken 就被要求二次验证
 +	// （code 70016），导致登录彻底失效。
 +	if cred := creds[userID]; cred != nil && cred["serviceToken"] != "" && cred["ssecurity"] != "" {
 +		ssec, err := base64.StdEncoding.DecodeString(cred["ssecurity"])
@@ -73,11 +73,11 @@
 +		if err := cloud.LoginWithToken(userID, passToken); err != nil {
 +			return nil, err
 +		}
-+		// LoginWithToken 拿不到 serviceToken = 小米返回 70016（需要二次
++		// LoginWithToken 拿不到 serviceToken = 厂商返回 70016（需要二次
 +		// 验证），location 跳到的是登录页而不是 sts。此时必须重新扫码，
 +		// 继续静默重试只会加重风控。
 +		if !cloud.HasServiceToken() {
-+			return nil, errors.New("xiaomi: 登录已失效（小米要求二次验证），请重新扫码")
++			return nil, errors.New("xiaomi: 登录已失效（厂商要求二次验证），请重新扫码")
 +		}
 +		if _, newToken := cloud.UserToken(); newToken != "" && newToken != tokens[userID] {
 +			if err := app.PatchConfig([]string{"xiaomi", userID}, newToken); err == nil {
@@ -109,7 +109,7 @@
 +}
 +
 +// HasServiceToken 登录流程（finishAuth）结束后 serviceToken 是否已拿到。
-+// 为空说明小米返回 70016 要求二次验证，此时必须重新扫码。
++// 为空说明厂商返回 70016 要求二次验证，此时必须重新扫码。
 +func (c *Cloud) HasServiceToken() bool {
 +	for _, kv := range strings.Split(c.cookies, "; ") {
 +		if strings.HasPrefix(kv, "serviceToken=") && len(kv) > len("serviceToken=") {

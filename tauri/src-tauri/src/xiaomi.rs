@@ -1,4 +1,4 @@
-//! 小米云端协议:登录、请求签名、房间/设备查询。
+//! 厂商云端协议:登录、请求签名、房间/设备查询。
 //! 逐段对照 qr-login.js 实现(含 RC4 1024 字节丢弃与风控规避顺序)。
 
 use std::collections::HashMap;
@@ -106,7 +106,7 @@ pub(crate) fn http() -> reqwest::Client {
         .expect("reqwest client")
 }
 
-/// 米家长轮询:服务端会挂起 30 秒以上才返回,必须比它更长的超时,
+/// 厂商长轮询:服务端会挂起 30 秒以上才返回,必须比它更长的超时,
 /// 否则每次都在收到扫码结果前 TimedOut,还会因频繁重连触发 403。
 pub(crate) fn http_long_poll() -> reqwest::Client {
     reqwest::Client::builder()
@@ -254,10 +254,10 @@ async fn cloud_request(auth: &Auth, region: &str, api_path: &str, body: Value) -
         .body(form)
         .send()
         .await
-        .map_err(|e| format!("小米云端请求失败: {}", e))?;
+        .map_err(|e| format!("厂商云端请求失败: {}", e))?;
     let status = resp.status().as_u16();
     if !(200..300).contains(&status) {
-        return Err(format!("小米云端 HTTP {}", status));
+        return Err(format!("厂商云端 HTTP {}", status));
     }
     let text = resp.text().await.map_err(|e| e.to_string())?;
     let raw = b64_decode(text.trim()).ok_or("云端响应不是 base64")?;
@@ -266,7 +266,7 @@ async fn cloud_request(auth: &Auth, region: &str, api_path: &str, body: Value) -
     let code = data.get("code").and_then(|v| v.as_i64()).unwrap_or(-1);
     if code != 0 {
         return Err(data.get("message").and_then(|v| v.as_str()).unwrap_or("").to_string()
-            .pipe(|m| if m.is_empty() { format!("小米云端错误 {}", code) } else { m }));
+            .pipe(|m| if m.is_empty() { format!("厂商云端错误 {}", code) } else { m }));
     }
     Ok(data.get("result").cloned().unwrap_or(Value::Null))
 }
@@ -287,15 +287,15 @@ pub(crate) async fn cloud_login(user: &str, token: &str) -> Result<Auth, String>
     let data = parse_jsonp(&text).ok_or("登录响应解析失败")?;
     let code = data.get("code").and_then(|v| v.as_i64()).unwrap_or(0);
     if code == 70016 {
-        return Err("小米账号需要验证,请稍后重试或重新扫码".into());
+        return Err("厂商账号需要验证,请稍后重试或重新扫码".into());
     }
     let location = data.get("location").and_then(|v| v.as_str()).ok_or("登录令牌已失效,请重新扫码")?.to_string();
-    let ssec = data.get("ssecurity").and_then(|v| v.as_str()).ok_or("小米云端未返回 ssecurity")?;
+    let ssec = data.get("ssecurity").and_then(|v| v.as_str()).ok_or("厂商云端未返回 ssecurity")?;
     let ssecurity = b64_decode(ssec).ok_or("ssecurity 解码失败")?;
     let _ = request_follow(&client, &mut jar, &location, UA, 6).await;
     for key in ["userId", "cUserId", "serviceToken"] {
         if real_cookie(&jar, key).is_empty() {
-            return Err("小米云端登录不完整".into());
+            return Err("厂商云端登录不完整".into());
         }
     }
     Ok(Auth { cookies: jar, ssecurity })
@@ -407,7 +407,7 @@ impl Xiaomi {
         let home = match cloud_request(&auth, region, "/v2/homeroom/gethome", home_body).await {
             Ok(v) => v,
             Err(e) => {
-                // 401/426 都是 serviceToken 失效:小米对过期 token 返回 426 SERVICETOKEN_EXPIRED
+                // 401/426 都是 serviceToken 失效:厂商对过期 token 返回 426 SERVICETOKEN_EXPIRED
                 if !e.contains("HTTP 401") && !e.contains("HTTP 426") { return Err(self.fail(&key, &e)); }
                 if direct {
                     // 有完整凭据:用 passToken 自动续期一次,续不上才要求重扫

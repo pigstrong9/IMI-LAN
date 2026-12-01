@@ -24,7 +24,7 @@ index 984c73e..3aa6ff2 100644
  	}
  }
  
-+// Conns 返回当前已连上的底层连接。命令类接口（如小米云台）需要拿到具体的
++// Conns 返回当前已连上的底层连接。命令类接口（如厂商云台）需要拿到具体的
 +// 协议实现，这里不做类型判断，交给调用方断言。
 +func (s *Stream) Conns() []core.Producer {
 +	conns := make([]core.Producer, 0, len(s.producers))
@@ -149,7 +149,7 @@ index 957c9d7..29a599f 100644
 +	return nil, errNoXiaomiCamera
 +}
 +
-+// apiCommand 把一条原始 MISS 命令发给「正在播放」的小米摄像机，例如云台：
++// apiCommand 把一条原始 MISS 命令发给「正在播放」的厂商摄像机，例如云台：
 +//
 +//	POST /api/xiaomi/command?src=camera1&cmd=0x112&data={"operation":1}
 +//
@@ -205,7 +205,7 @@ index 957c9d7..29a599f 100644
 +// 没写 model= 的流——默认按云台机处理。这样新设备不用改代码，代价是
 +// 固定机上按了可能没反应（界面会提示一次，不会一直刷）。
 +var ptzFixedModels = map[string]bool{
-+	"mijia.camera.v3": true, // 米家智能摄像机 1080P（固定机）
++	"mijia.camera.v3": true, // 智能摄像机 1080P（固定机）
 +}
 +
 +var (

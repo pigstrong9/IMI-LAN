@@ -40,9 +40,8 @@
 
 Windows 用户直接下载 [Releases](https://github.com/pigstrong9/IMI-LAN/releases) 里的 `IMI-LAN-Setup-1.0.2-win-x64.exe`，双击安装即可：**不需要克隆仓库、不需要自己编译 go2rtc，也不需要安装 Node.js**。
 
-- 默认装到 `%LOCALAPPDATA%\Programs\IMI-LAN`（当前用户目录，无需管理员权限），安装后桌面出现「米家监控」快捷方式。
+- 默认装到 `%LOCALAPPDATA%\Programs\IMI-LAN`（当前用户目录，无需管理员权限），安装后桌面出现「IMI-LAN」快捷方式。
 - 首次启动：点「添加摄像头」→「二维码登录」→ 用米家 App 扫码 → 勾选要显示的摄像头。
-- 若防火墙拦截，右键安装目录里的 `修复网络权限（桌面版）.bat` → 以管理员身份运行，然后从托盘菜单「重启引擎」。
 - 安装包不含任何账号信息，安装时生成空白 `go2rtc.yaml`；令牌只在扫码后写入本机。按许可证要求未附带 GPL 构建的 `bin/ffmpeg.exe`，H.265 依赖浏览器 / 系统原生解码。
 - fnOS（飞牛）用户请在同一个 Release 下载 `imi-lan_1.0.2_x86.fpk`；`SHA256SUMS.txt` 用于校验。
 - macOS 用户下载 `IMI-LAN-1.0.2-mac-universal.dmg`（Intel / Apple Silicon 通用），首次打开需右键 →「打开」绕过 Gatekeeper；配置存在 `~/Library/Application Support/IMI-LAN/`。
@@ -65,7 +64,7 @@ Windows 用户直接下载 [Releases](https://github.com/pigstrong9/IMI-LAN/rele
 
 ## 第一次使用（源码版）
 
-> 从 Release 安装包装的用户：双击桌面「米家监控」即可，首次只需在应用内扫码登录，不需要执行下面这些步骤。
+> 从 Release 安装包装的用户：双击桌面「IMI-LAN」即可，首次只需在应用内扫码登录，不需要执行下面这些步骤。
 
 1. 双击 `启动监控.bat`。
 2. 会打开一个独立窗口（Chrome/Edge 的应用模式）。
@@ -91,7 +90,7 @@ Windows 用户直接下载 [Releases](https://github.com/pigstrong9/IMI-LAN/rele
 
 ## 桌面版（Electron）
 
-Windows 桌面版从 [Releases](https://github.com/pigstrong9/IMI-LAN/releases) 下载 `IMI-LAN-Setup-1.0.2-win-x64.exe` 安装，装好即有桌面快捷方式「米家监控」。仓库里的 `desktop/` 是它的 Electron 源码，`desktop/dist/` 只是本地构建产物（不入库）。
+Windows 桌面版从 [Releases](https://github.com/pigstrong9/IMI-LAN/releases) 下载 `IMI-LAN-Setup-1.0.2-win-x64.exe` 安装，装好即有桌面快捷方式「IMI-LAN」。仓库里的 `desktop/` 是它的 Electron 源码，`desktop/dist/` 只是本地构建产物（不入库）。
 
 - 独立窗口、托盘、单实例；关闭窗口会隐藏到托盘，托盘右键菜单退出
 - 自动启动并看护 go2rtc；自己启动的引擎异常退出会自动拉起
@@ -101,11 +100,10 @@ Windows 桌面版从 [Releases](https://github.com/pigstrong9/IMI-LAN/releases) 
 
 首次使用（让桌面版自己管理引擎）：
 
-1. 在安装目录右键运行 `修复网络权限（桌面版）.bat`（会弹 UAC；只给安装目录里的 `go2rtc.exe` 加入站规则，不影响原来的规则）
-2. 如果之前跑过源码版（Edge / `启动监控.bat`）的引擎或二维码助手，先在任务管理器结束相关进程（源码版可直接运行 `停止监控.bat`，会同时清理 1985 和 19841 的助手），避免两个助手同时写 `go2rtc.yaml`
-3. 双击桌面「米家监控」；之后可以在托盘菜单「重启引擎」
+1. 如果之前跑过源码版（Edge / `启动监控.bat`）的引擎或二维码助手，先在任务管理器结束相关进程（源码版可直接运行 `停止监控.bat`，会同时清理 1985 和 19841 的助手），避免两个助手同时写 `go2rtc.yaml`
+2. 双击桌面「IMI-LAN」；之后可以在托盘菜单「重启引擎」
 
-如果启动时检测到 19840 已有引擎，桌面版会直接复用，不会再启动第二个；这时不需要做第 1 步。
+如果启动时检测到 19840 已有引擎，桌面版会直接复用，不会再启动第二个。
 
 说明：
 
@@ -266,7 +264,7 @@ imi-lan/
 - 确认摄像头在米家 App 里在线，且电脑和摄像头在同一个局域网/网段。
 - 摄像头 IP 可能变了：点「设置 → 重新导入摄像头」，重新读取设备。
 - 有些摄像头休眠后需要几秒唤醒，等 10–30 秒；门铃等电池设备首次连接会更慢。
-- 如果 Windows 弹出防火墙提示，请允许 `go2rtc.exe` 访问「专用网络」；如果从没弹过提示：安装包用户右键安装目录里的 `修复网络权限（桌面版）.bat`、源码版用户右键根目录的 `修复网络权限.bat`，以管理员身份运行。
+- 当前版本只监听 `127.0.0.1`，正常不需要手动添加入站规则。如果 Windows 弹出防火墙提示，请允许 `go2rtc.exe` 访问「专用网络」；只有确认确实是防火墙拦截时，才考虑手动运行安装目录里的 `修复网络权限（桌面版）.bat`（源码版使用根目录的 `修复网络权限.bat`）。
 - 使用 Mesh 路由器（如 TP-Link Deco）时，个别摄像头会被“Mesh Technology / 客户端漫游”代理，导致局域网 UDP 握手失败；可在路由器里对该摄像头关闭该选项后重启摄像头。
 - 需要看引擎细节时打开 http://127.0.0.1:19840/api/log 。
 
