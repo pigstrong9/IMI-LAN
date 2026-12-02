@@ -4,6 +4,7 @@ import VideoStreamElement, { pickPlayerMode } from '../player/VideoStreamElement
 import { IS_TAURI, HAS_SHELL } from '../lib/platform.js';
 import { IconMute, IconVolume, IconShot, IconExpand, IconCamera, IconPause, IconPlay, IconTrash, IconZoom, IconPtz, IconMore } from './Icons.jsx';
 import { snapshot } from '../lib/utils.js';
+import { signalTip } from '../lib/signal.js';
 import { getStill, rememberStill } from '../lib/stills.js';
 import { useApp } from '../state/AppContext.jsx';
 import { usePtzProbe } from '../state/useAppEngine.js';
@@ -42,10 +43,7 @@ function ScenePlaceholder({ variant, name }) {
 }
 
 function Signal({ level = 0, ip = '', rate = null }) {
-  const parts = [`链路质量 ${level}/5`];
-  if (rate != null) parts.push(`${rate.toFixed(2)} Mbps`);
-  if (ip) parts.push(`IP ${ip}`);
-  const tip = parts.join(' · ');
+  const tip = signalTip(level, ip, rate);
   return (
     <span className="signal" title={tip}>
       {[1, 2, 3, 4, 5].map((i) => (
@@ -55,7 +53,7 @@ function Signal({ level = 0, ip = '', rate = null }) {
   );
 }
 
-export default function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, onQuality, onOpenPtz, demo = false }) {
+function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, onQuality, onOpenPtz, demo = false }) {
   const { toast, state, dispatch } = useApp();
   const playerRef = useRef(null);
   const [status, setStatus] = useState('connecting'); // connecting | live | err | timeout
@@ -313,7 +311,7 @@ export default function CameraCard({ camera, compact = false, onOpen, onStateCha
             {paused ? <IconPlay size={14} /> : <IconPause size={14} />}
           </button>
           <button type="button" className="quality-tool" title="切换画质" aria-label="切换画质"
-            onClick={() => onQuality?.(quality === 'hd' ? 'sd' : 'hd')}>
+            onClick={() => onQuality?.(camera, quality === 'hd' ? 'sd' : 'hd')}>
             {quality === 'hd' ? '高清' : '流畅'}
           </button>
           <button type="button" title={muted ? '开启声音' : '静音'} aria-label={muted ? '开启声音' : '静音'} onClick={toggleMute}>
@@ -362,3 +360,7 @@ export default function CameraCard({ camera, compact = false, onOpen, onStateCha
     </article>
   );
 }
+
+// Memoized so a parent re-render doesn't redraw the whole grid; context
+// updates (muted/paused/meta) still reach each card through useApp().
+export default React.memo(CameraCard);

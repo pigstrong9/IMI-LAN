@@ -686,14 +686,14 @@ async function runProbe() {
     await new Promise(resolve => win.webContents.once('did-finish-load', resolve));
   }
   await sleep(25000);
-  const cards = await win.webContents.executeJavaScript(`(() => Array.from(document.querySelectorAll('.card')).map(c => {
+  const cards = await win.webContents.executeJavaScript(`(() => Array.from(document.querySelectorAll('.camera-card')).map(c => {
     const el = c.querySelector('video-stream');
     const v = el && el.video;
     return {
       name: c.dataset.name,
       title: c.querySelector('.card-title b')?.textContent,
-      badge: c.querySelector('.badge')?.textContent,
-      link: c.querySelector('.link')?.textContent,
+      badge: c.querySelector('.state-pill, .live-pill')?.textContent,
+      ip: c.querySelector('.card-ip')?.textContent,
       mode: el && el.querySelector('.mode')?.textContent,
       w: v && v.videoWidth,
       h: v && v.videoHeight,

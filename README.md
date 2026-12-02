@@ -43,9 +43,9 @@ Windows 用户直接下载 [Releases](https://github.com/pigstrong9/IMI-LAN/rele
 - 默认装到 `%LOCALAPPDATA%\Programs\IMI-LAN`（当前用户目录，无需管理员权限），安装后桌面出现「IMI-LAN」快捷方式。
 - 首次启动：点「添加摄像头」→「二维码登录」→ 用米家 App 扫码 → 勾选要显示的摄像头。
 - 安装包不含任何账号信息，安装时生成空白 `go2rtc.yaml`；令牌只在扫码后写入本机。按许可证要求未附带 GPL 构建的 `bin/ffmpeg.exe`，H.265 依赖浏览器 / 系统原生解码。
-- fnOS（飞牛）用户请在同一个 Release 下载 `imi-lan_1.0.2_x86.fpk`；`SHA256SUMS.txt` 用于校验。
-- macOS 用户下载 `IMI-LAN-1.0.2-mac-universal.dmg`（Intel / Apple Silicon 通用），首次打开需右键 →「打开」绕过 Gatekeeper；配置存在 `~/Library/Application Support/IMI-LAN/`。
-- 安卓手机 / 平板可侧载 `imi-lan_1.0.2_arm64_debug.apk`（arm64 真机；模拟器用 `x86_64`），无需电脑或飞牛，安装时允许「未知来源」即可；构建与限制见 [android/README.md](android/README.md)。
+- fnOS（飞牛）用户请在同一个 Release 下载 `imi-lan_<版本>_x86.fpk`；`SHA256SUMS.txt` 用于校验。
+- macOS 用户下载 `IMI-LAN-<版本>-mac-arm64.dmg`（仅 Apple Silicon M 系列），首次打开需右键 →「打开」绕过 Gatekeeper；配置存在 `~/Library/Application Support/IMI-LAN/`。
+- 安卓手机 / 平板可侧载 `imi-lan_<版本>_arm64_release.apk`（仅 arm64-v8a），无需电脑或飞牛，安装时允许「未知来源」即可；构建与限制见 [android/README.md](android/README.md)。
 - exe 未签名，Windows SmartScreen 可能提示「更多信息 → 仍要运行」。
 
 > 下面「从源码运行」「第一次使用（源码版）」等章节面向开发者和想自行构建的人。普通用户到这一步就可以开始用了。
@@ -114,7 +114,7 @@ Windows 桌面版从 [Releases](https://github.com/pigstrong9/IMI-LAN/releases) 
 
 ### macOS（DMG）
 
-macOS 版由 `.github/workflows/build-dmg.yml` 在 GitHub Actions 上构建（Intel / Apple Silicon 通用二进制），首次打开会被 Gatekeeper 拦截，需右键 →「打开」。
+macOS 版由 `.github/workflows/build-dmg.yml` 在 GitHub Actions 上构建（仅 Apple Silicon arm64，darwin/arm64 单架构引擎），首次打开会被 Gatekeeper 拦截，需右键 →「打开」。
 
 - 可写配置在 `~/Library/Application Support/IMI-LAN/go2rtc.yaml`，首次启动从应用包内复制；升级或覆盖安装不会丢登录令牌和摄像头
 - 日志在 `~/Library/Logs/IMI-LAN/`（`engine.log`、`qr-login.log`）

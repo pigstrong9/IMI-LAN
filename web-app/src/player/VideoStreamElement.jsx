@@ -35,8 +35,6 @@ function ensureRegistered() {
       reject(new Error('failed to load video-stream.js'));
     };
     document.head.appendChild(script);
-  }).catch((e) => {
-    console.error('[VideoStreamElement]', e);
   });
   return loadPromise;
 }
@@ -118,7 +116,15 @@ const VideoStreamElement = forwardRef(function VideoStreamElement(
     const setup = async () => {
       // Element must be upgraded before we create it, otherwise `src` would be
       // a plain DOM attribute and connectedCallback would never open a stream.
-      await ensureRegistered();
+      try {
+        await ensureRegistered();
+      } catch (e) {
+        // Without the upgrade the card would sit on "连接中" forever: no
+        // <video>, configure() never runs, and no error event ever fires.
+        console.error('[VideoStreamElement]', e);
+        if (!cancelled) cb.current.onError?.('player-ready-failed');
+        return;
+      }
       if (cancelled) return;
 
       const el = document.createElement('video-stream');
@@ -164,10 +170,10 @@ const VideoStreamElement = forwardRef(function VideoStreamElement(
         c.onConfigure?.(v);
         v.playsInline = true;
         v.autoplay = true;
-      v.style.objectFit = c.contain ? 'contain' : 'cover';
-      // Transparent so the connecting-state placeholder behind the player
-      // remains visible until real frames arrive (legacy used opaque #05080b).
-      v.style.background = 'transparent';
+        v.style.objectFit = c.contain ? 'contain' : 'cover';
+        // Transparent so the connecting-state placeholder behind the player
+        // remains visible until real frames arrive (legacy used opaque #05080b).
+        v.style.background = 'transparent';
         if (c.holdWhileViewer && c.viewerOpen) {
           try { v.pause(); } catch { /* noop */ }
         }

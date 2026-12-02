@@ -43,6 +43,11 @@ export function useZoom(enabled, { onExit } = {}) {
   const [scale, setScale] = useState(1);
   const [zoomed, setZoomed] = useState(false);
 
+  // HUD numbers go through one rAF: pointermove/pinch call apply() every
+  // frame and a setState per frame re-rendered every card during gestures.
+  const hudRaf = useRef(0);
+  const hudRef = useRef({ scale: 1, zoomed: false });
+
   const apply = useCallback(() => {
     const s = st.current;
     const atFit = Math.abs(s.scale - 1) < 1e-4;
@@ -64,9 +69,17 @@ export function useZoom(enabled, { onExit } = {}) {
       el.classList.toggle('zoom-pan', enabledRef.current || (!atFit && ctrlDownRef.current));
       el.classList.toggle('zoom-drag', s.dragging);
     }
-    setScale(s.scale);
-    setZoomed(!atFit);
+    hudRef.current = { scale: s.scale, zoomed: !atFit };
+    if (!hudRaf.current) {
+      hudRaf.current = requestAnimationFrame(() => {
+        hudRaf.current = 0;
+        setScale(hudRef.current.scale);
+        setZoomed(hudRef.current.zoomed);
+      });
+    }
   }, []);
+
+  useEffect(() => () => cancelAnimationFrame(hudRaf.current), []);
 
   const clampTxTy = useCallback(() => {
     const el = surfaceRef.current;

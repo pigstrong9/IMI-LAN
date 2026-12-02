@@ -18,7 +18,7 @@ export function roomLabel(state, name) {
   if (device?.room) return device.room;
   const metaRoom = state.meta[name]?.room;
   if (metaRoom) return metaRoom;
-  return fallbackRoomLabel(state, name);
+  return fallbackRoomLabel();
 }
 
 export function cameraOnline(state, name, liveState) {

@@ -25,12 +25,11 @@ export function withSubtype(src, q, model) {
 }
 
 /** Apply a quality tier to a stream via go2rtc PUT /api/streams. */
-export async function applyQuality(name, q, model, src, meta) {
+export async function applyQuality(name, q, model, src) {
   if (!src) throw new Error('missing stream url');
-  const subtype = qualityMap(model)[q] ?? qualityMap(model).hd;
-  const u = new URL(src);
-  u.searchParams.set('subtype', String(subtype));
-  const next = u.toString();
+  const map = qualityMap(model);
+  const subtype = map[q] ?? map.hd;
+  const next = withSubtype(src, q, model);
   const res = await fetch(`/api/streams?name=${encodeURIComponent(name)}&src=${encodeURIComponent(next)}`, { method: 'PUT' });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return { src: next, subtype };

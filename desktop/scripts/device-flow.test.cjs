@@ -132,10 +132,14 @@ test('pinned bottom bar keeps height-limited grids inside the viewport', async (
   assert.ok(metrics.rowH * 2 + 14 <= 500);
 });
 
-test('card bottom bar shows signal with IP in its tooltip', () => {
+test('card bottom bar shows signal with IP in its tooltip', async () => {
+  const { signalTip } = await loadEsm('web-app/src/lib/signal.js');
+  assert.equal(signalTip(4, '192.168.1.9'), '链路质量 4/5 · IP 192.168.1.9');
+  assert.equal(signalTip(3), '链路质量 3/5');
+  assert.equal(signalTip(3, '', 1.234), '链路质量 3/5 · 1.23 Mbps');
+
   const cardSrc = read('web-app/src/components/CameraCard.jsx');
-  assert.match(cardSrc, /const tip = ip \? `链路质量 \$\{level\}\/5 · IP \$\{ip\}` : `链路质量 \$\{level\}\/5`;/);
-  assert.match(cardSrc, /<Signal level=\{signal\} ip=\{camera\.ip\} \/>/);
+  assert.match(cardSrc, /<Signal level=\{signal\} ip=\{camera\.ip\} rate=\{rate\} \/>/);
 });
 
 test('a source without did is still addable', async () => {

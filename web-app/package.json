@@ -1,6 +1,6 @@
 {
   "name": "imi-lan-webapp",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "private": true,
   "type": "module",
   "description": "IMI-LAN React + HeroUI v3 front-end source. Build output goes to ../web/",

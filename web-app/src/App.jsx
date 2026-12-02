@@ -1,11 +1,14 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { Button, Card, Chip } from '@heroui/react';
-import PlayerTest from './player/PlayerTest.jsx';
-import StateTest from './state/StateTest.jsx';
 import Dashboard from './components/Dashboard.jsx';
 import './components/dashboard.css';
 import './components/viewer.css';
 import { AppProvider, useApp } from './state/AppContext.jsx';
+
+// Verification harnesses: lazy + DEV guard so they (and their deps) are tree
+// shaken out of the production bundle instead of only being hidden at runtime.
+const PlayerTest = import.meta.env.DEV ? lazy(() => import('./player/PlayerTest.jsx')) : null;
+const StateTest = import.meta.env.DEV ? lazy(() => import('./state/StateTest.jsx')) : null;
 
 function ToastHost() {
   const { toastState } = useApp();
@@ -46,10 +49,15 @@ function Skeleton() {
 export default function App() {
   // Verification harnesses are dev-only; production always boots the dashboard.
   const test = import.meta.env.DEV ? new URLSearchParams(location.search).get('test') : null;
+  const harness = test === 'player' && PlayerTest
+    ? <Suspense fallback={null}><PlayerTest /></Suspense>
+    : test === 'state' && StateTest
+      ? <Suspense fallback={null}><StateTest /></Suspense>
+      : null;
   return (
     <AppProvider>
       <ToastHost />
-      {test === 'player' ? <PlayerTest /> : test === 'state' ? <StateTest /> : test === 'skeleton' ? <Skeleton /> : <Dashboard />}
+      {harness || (test === 'skeleton' ? <Skeleton /> : <Dashboard />)}
     </AppProvider>
   );
 }

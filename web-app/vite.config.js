@@ -25,6 +25,9 @@ export default defineConfig(({ mode }) => {
       }] : []),
     ],
     build: {
+      // Single entry today — but a future styled async chunk would also map to
+      // style.css below and silently overwrite it. Pin the invariant.
+      cssCodeSplit: false,
       // Release builds land in a temp dir; scripts/publish-web.mjs validates and
       // swaps it into ../web atomically so a failed build never wipes four-end assets.
       outDir: isRelease ? resolve(__dirname, '.release-web') : resolve(__dirname, 'dist'),

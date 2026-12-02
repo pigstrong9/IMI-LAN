@@ -5,6 +5,7 @@ import { useFocusTrap } from '../state/useAppFeatures.js';
 import { QR_ORIGIN, wakeHelper, PREFER_SD } from '../lib/platform.js';
 import { prepareDeviceRows } from '../lib/devices.js';
 import { withSubtype } from '../lib/quality.js';
+import { timeoutSignal } from '../lib/utils.js';
 
 const REGIONS = [
   ['cn', '中国大陆'], ['de', '欧洲'], ['i2', '印度'],
@@ -77,7 +78,7 @@ export function SortModal({ cameras, order, onSave, onClose, meta }) {
 /* ---------------- Add camera / login modal ---------------- */
 async function qrApi(path) {
   await wakeHelper();
-  const res = await fetch(QR_ORIGIN + path, { cache: 'no-store' });
+  const res = await fetch(QR_ORIGIN + path, { cache: 'no-store', signal: timeoutSignal(15000) });
   if (!res.ok) {
     let body = ''; try { body = await res.text(); } catch {}
     throw new Error(body || `HTTP ${res.status}`);
@@ -141,7 +142,7 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
     while (Date.now() < end) {
       if (!mountedRef.current || seq !== seqRef.current) return false;
       try {
-        const res = await fetch('/api', { cache: 'no-store' });
+        const res = await fetch('/api', { cache: 'no-store', signal: timeoutSignal(8000) });
         if (res.ok) return true;
       } catch { /* starting */ }
       await sleep(1000);
@@ -178,7 +179,7 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
       if (!uid) throw new Error('没有读到账号信息');
       rememberUser(uid);
 
-      const res = await fetch(`/api/xiaomi?id=${encodeURIComponent(uid)}&region=${encodeURIComponent(activeRegion)}`, { cache: 'no-store' });
+      const res = await fetch(`/api/xiaomi?id=${encodeURIComponent(uid)}&region=${encodeURIComponent(activeRegion)}`, { cache: 'no-store', signal: timeoutSignal(20000) });
       if (!mountedRef.current || seq !== seqRef.current) return;
       if (res.status === 404) throw new Error('该区域下没有可用摄像头');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -278,6 +279,7 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
       method: 'POST',
       cache: 'no-store',
       body: new URLSearchParams(params),
+      signal: timeoutSignal(20000),
     });
     if (res.status === 401) {
       const data = await res.json().catch(() => null);

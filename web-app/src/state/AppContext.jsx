@@ -8,13 +8,14 @@ import { nextTheme, registerShellThemeHooks, resolvedDark, syncShellChrome } fro
 
 const AppContext = createContext(null);
 
-migrateLegacySettings();
-
 function loadString(key, fallback = '') {
   try { return localStorage.getItem(key) || fallback; } catch { return fallback; }
 }
 
 function initialState() {
+  // Legacy migration runs at provider init, not at module import, so merely
+  // importing this module stays side-effect-free (test/SSR friendly).
+  migrateLegacySettings();
   return {
     engine: null,
     engineOK: false,

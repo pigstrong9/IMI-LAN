@@ -44,12 +44,15 @@ export function useAppEngine(onStreams) {
 
   useEffect(() => {
     let alive = true;
+    // Every engine fetch carries a timeout: a hung request must never hold the
+    // `running` mutex below forever, or all 2s polling silently dies.
+    const get = (url, ms = 8000) => fetch(url, { cache: 'no-store', signal: timeoutSignal(ms) });
 
     // Restore account ID from go2rtc when localStorage was cleared (legacy restoreUser).
     const restoreUser = async () => {
       if (stateRef.current.user) return stateRef.current.user;
       try {
-        const res = await fetch('/api/xiaomi', { cache: 'no-store' });
+        const res = await get('/api/xiaomi');
         if (!res.ok) return '';
         const users = await res.json().catch(() => []);
         if (!alive || !Array.isArray(users) || !users.length) return '';
@@ -92,7 +95,7 @@ export function useAppEngine(onStreams) {
     // Engine identity + version
     const checkEngine = async () => {
       try {
-        const res = await fetch('/api', { cache: 'no-store' });
+        const res = await get('/api', 5000);
         if (!res.ok) throw new Error('engine down');
         const info = await res.json();
         if (!alive) return;
@@ -105,7 +108,7 @@ export function useAppEngine(onStreams) {
     // Stream config text -> DID map (for nickname lookup + quality mapping)
     const loadConfig = async () => {
       try {
-        const text = await fetch('/api/config', { cache: 'no-store' }).then((r) => r.text());
+        const text = await get('/api/config').then((r) => r.text());
         const urls = {};
         let inStreams = false, current = '';
         for (const line of String(text).split(/\r?\n/)) {
@@ -178,7 +181,7 @@ export function useAppEngine(onStreams) {
       await checkEngine();
       await loadConfig();
       let data;
-      try { data = await fetch('/api/streams', { cache: 'no-store' }).then((r) => r.json()); }
+      try { data = await get('/api/streams').then((r) => r.json()); }
       catch { return; }
       if (!alive) return;
       dispatch({ type: 'streams', streams: data || {} });
@@ -215,6 +218,11 @@ export function useAppEngine(onStreams) {
         const ema = prev.ema ? prev.ema * 0.6 + rate * 0.4 : rate;
         samples.current.set(name, { bytes, at: now, ema });
         window.dispatchEvent(new CustomEvent('imi-signal', { detail: { name, level: levelForRate(ema), rate: ema } }));
+      }
+      // Drop bitrate samples for streams that no longer exist, so repeated
+      // add/remove cycles don't grow the map without bound.
+      for (const k of samples.current.keys()) {
+        if (!Object.prototype.hasOwnProperty.call(data || {}, k)) samples.current.delete(k);
       }
     };
 

@@ -57,6 +57,7 @@ export default function Dashboard() {
   const [updateInfo, setUpdateInfo] = useState(null);
   const [updateBannerOpen, setUpdateBannerOpen] = useState(false);
   const stageBodyRef = useRef(null);
+  const prevRowsRef = useRef(new Map());
 
   const onStreams = useCallback((data) => {
     const names = Object.keys(data || {});
@@ -67,11 +68,22 @@ export default function Dashboard() {
       .map((name) => ({ name, ...streamMeta(data[name]?.producers?.[0], stateRef.current.meta[name]) }))
       // Hide doorbells / battery devices like the legacy cameraList() filter.
       .filter((row) => !hideBattery || !isBatteryModel(row.model));
-    setCameras(rows.map((row, i) => ({
-      ...row,
-      variant: SCENES[i % SCENES.length],
-      online: true,
-    })));
+    const prev = prevRowsRef.current;
+    const next = new Map();
+    setCameras(rows.map((row, i) => {
+      const merged = { ...row, variant: SCENES[i % SCENES.length], online: true };
+      // Reuse the previous row object when nothing visible changed, so the 2s
+      // poll doesn't invalidate memoized cards for no reason.
+      const old = prev.get(row.name);
+      const value = old && old.did === merged.did && old.model === merged.model
+        && old.ip === merged.ip && old.mac === merged.mac && old.src === merged.src
+        && old.variant === merged.variant
+        ? old
+        : merged;
+      next.set(row.name, value);
+      return value;
+    }));
+    prevRowsRef.current = next;
   }, [state.settings.cameraOrder, state.settings.hideBattery]);
   useAppEngine(onStreams);
 
@@ -121,13 +133,25 @@ export default function Dashboard() {
     setLiveStates((cur) => (cur[name] === status ? cur : { ...cur, [name]: status }));
   }, []);
 
-  const camerasWithState = useMemo(() => cameras.map((cam) => {
-    const live = liveStates[cam.name];
-    return {
-      ...cam,
-      online: live ? (live === 'live' || live === 'connecting') : cameraOnline(state, cam.name, null),
-    };
-  }), [cameras, liveStates, state]);
+  const prevCamsRef = useRef([]);
+  const camerasWithState = useMemo(() => {
+    const prevArr = prevCamsRef.current;
+    const nextArr = cameras.map((cam, i) => {
+      const live = liveStates[cam.name];
+      const online = live ? (live === 'live' || live === 'connecting') : cameraOnline(state, cam.name, null);
+      // Keep the previous row object while nothing visible changed — `state`
+      // changes every 2s poll and would otherwise rebuild every row (and
+      // invalidate memoized cards). `cameras` rows are content-stable (see
+      // onStreams), so comparing that reference covers ip/mac/src/did/model;
+      // only `online` is computed here.
+      const old = prevArr[i]?.name === cam.name ? prevArr[i] : null;
+      return old && old.online === online && old.srcRef === cam
+        ? old
+        : { ...cam, online, srcRef: cam };
+    });
+    prevCamsRef.current = nextArr;
+    return nextArr;
+  }, [cameras, liveStates, state]);
 
   const roomKey = state.settings.scope === 'room' && state.settings.single
     ? roomLabel(state, state.settings.single)
@@ -198,26 +222,29 @@ export default function Dashboard() {
         || '';
       if (!src || !src.startsWith('xiaomi:')) continue;
       try {
-        const r = await applyQuality(cam.name, q, cam.model || state.meta[cam.name]?.model, src, state.meta[cam.name]);
+        const r = await applyQuality(cam.name, q, cam.model || state.meta[cam.name]?.model, src);
         dispatch({ type: 'meta', patch: { [cam.name]: { ...(state.meta[cam.name] || {}), src: r.src, quality: q, model: cam.model } }, persist: true });
       } catch { /* keep old quality for this camera */ }
     }
     toast(q === 'hd' ? '已切换高清' : '已切换流畅');
   }, [cameras, dispatch, state.meta, state.streamUrls, state.streams, toast]);
 
+  // Read through stateRef so the identity stays stable across 2s polls
+  // (this prop reaches memoized cards; per-poll identity would defeat it).
   const changeCameraQuality = useCallback(async (cam, q) => {
     if (!cam?.name) return;
-    const meta = state.meta[cam.name] || {};
-    const src = state.streamUrls[cam.name] || meta.src || state.streams[cam.name]?.producers?.[0]?.url || '';
+    const cur = stateRef.current;
+    const meta = cur.meta[cam.name] || {};
+    const src = cur.streamUrls[cam.name] || meta.src || cur.streams[cam.name]?.producers?.[0]?.url || '';
     if (!src.startsWith('xiaomi:')) { toast('该摄像头暂不支持切换画质', true); return; }
     try {
-      const r = await applyQuality(cam.name, q, cam.model || meta.model, src, meta);
+      const r = await applyQuality(cam.name, q, cam.model || meta.model, src);
       dispatch({ type: 'meta', patch: { [cam.name]: { ...meta, src: r.src, quality: q, model: cam.model } }, persist: true });
       toast(q === 'hd' ? '已切换高清' : '已切换流畅');
     } catch (e) {
       toast('切换失败：' + (e.message || '未知错误'), true);
     }
-  }, [state.meta, state.streamUrls, state.streams, dispatch, toast]);
+  }, [stateRef, dispatch, toast]);
 
   // Clear all streams (real: DELETE each).
   const doClear = useCallback(async () => {
@@ -376,6 +403,25 @@ export default function Dashboard() {
     ? (scopedCameras.length ? scopedCameras : cameras)
     : (visible.length ? visible : cameras);
 
+  // Stable open callbacks: the list is read through a ref so the identity
+  // stays constant across 2s polls (keeps memoized cards from re-rendering).
+  const viewerListRef = useRef(viewerList);
+  viewerListRef.current = viewerList;
+  const openViewer = useCallback((cam, source = 'button') => {
+    const idx = viewerListRef.current.findIndex((c) => c.name === cam.name);
+    if (idx < 0) return;
+    setViewerPtz(false);
+    setViewerChromeHidden(source === 'surface');
+    setViewerIndex(idx);
+  }, []);
+  const openViewerPtz = useCallback((cam) => {
+    const idx = viewerListRef.current.findIndex((c) => c.name === cam.name);
+    if (idx < 0) return;
+    setViewerPtz(true);
+    setViewerChromeHidden(false);
+    setViewerIndex(idx);
+  }, []);
+
   return (
     <div className={`app-shell${wall ? ' wall' : ''}${state.settings.pinCardControls === false ? ' no-pin' : ''}`}>
       <AppHeader
@@ -403,24 +449,12 @@ export default function Dashboard() {
               cameras={visible}
               layout={state.settings.layout}
               wall={wall}
-              onOpen={(cam, source = 'button') => {
-                const idx = viewerList.findIndex((c) => c.name === cam.name);
-                if (idx < 0) return;
-                setViewerPtz(false);
-                setViewerChromeHidden(source === 'surface');
-                setViewerIndex(idx);
-              }}
-              onOpenPtz={(cam) => {
-                const idx = viewerList.findIndex((c) => c.name === cam.name);
-                if (idx < 0) return;
-                setViewerPtz(true);
-                setViewerChromeHidden(false);
-                setViewerIndex(idx);
-              }}
+              onOpen={openViewer}
+              onOpenPtz={openViewerPtz}
               onAdd={openAdd}
               onCardState={onCardState}
               onDelete={askDeleteCamera}
-              onQuality={(cam, q) => changeCameraQuality(cam, q)}
+              onQuality={changeCameraQuality}
             />
           </div>
           <StatusBar onlineCount={onlineCount} totalCount={camerasWithState.length} streamCount={camerasWithState.length} />
@@ -430,7 +464,7 @@ export default function Dashboard() {
       {viewerIndex !== null && viewerList[viewerIndex] && (
         <Viewer cameras={viewerList} initialIndex={viewerIndex} initialPtzOpen={viewerPtz}
           initialChromeHidden={viewerChromeHidden}
-          onClose={() => setViewerIndex(null)} onQuality={(cam, q) => changeCameraQuality(cam, q)} />
+          onClose={() => setViewerIndex(null)} onQuality={changeCameraQuality} />
       )}
       {showSettings && (
         <SettingsDrawer

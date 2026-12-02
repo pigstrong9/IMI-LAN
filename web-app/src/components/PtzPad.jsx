@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp } from '../state/AppContext.jsx';
 import { streamDid } from '../state/useAppEngine.js';
-import { haptic } from '../lib/utils.js';
+import { haptic, timeoutSignal } from '../lib/utils.js';
 
 // Ported verbatim from web/app.js PTZ constants.
 const PTZ_HOLD_MAX = 15000;
@@ -75,7 +75,8 @@ export default function PtzPad({ cameraName, spec, onCollapse }) {
       const did = streamDid(s, cameraName);
       if (did) q.set('did', did);
       if (s.user) q.set('id', s.user);
-      return fetch('/ptz?' + q.toString(), { cache: 'no-store', keepalive: true }).catch(() => {});
+      // Bounded: a hung move must never queue a stop forever (motor safety).
+      return fetch('/ptz?' + q.toString(), { cache: 'no-store', keepalive: true, signal: timeoutSignal(4000) }).catch(() => {});
     };
     const prev = movePromiseRef.current || Promise.resolve();
     movePromiseRef.current = null;
@@ -122,7 +123,7 @@ export default function PtzPad({ cameraName, spec, onCollapse }) {
     if (s.user) q.set('id', s.user);
     inFlightRef.current += 1;
     setBusy(true);
-    const task = fetch('/ptz?' + q.toString(), { cache: 'no-store' })
+    const task = fetch('/ptz?' + q.toString(), { cache: 'no-store', signal: timeoutSignal(8000) })
       .then(async (res) => {
         const data = await res.json().catch(() => null);
         if (!res.ok || !data?.ok) throw new Error(data?.error || `HTTP ${res.status}`);
@@ -159,10 +160,11 @@ export default function PtzPad({ cameraName, spec, onCollapse }) {
   };
 
   const begin = (dir, pointerId, btn) => {
-    if (activeRef.current && activeRef.current !== dir) {
-      // Finger slid to another direction: stop the old one before starting new.
-      if (timers.current.stop) { clearTimeout(timers.current.stop); timers.current.stop = 0; }
-    }
+    // A stop scheduled by the previous release may still be pending (release()
+    // clears activeRef first, so a conditional check would miss that window);
+    // the new move command supersedes it — legacy ptzBind cleared this
+    // unconditionally, otherwise rapid re-taps got cut short by the stale stop.
+    if (timers.current.stop) { clearTimeout(timers.current.stop); timers.current.stop = 0; }
     clearTimers();
     activeRef.current = dir;
     setActive(dir);

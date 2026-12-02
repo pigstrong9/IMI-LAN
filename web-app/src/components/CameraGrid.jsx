@@ -27,7 +27,9 @@ export default function CameraGrid({ cameras, layout, wall = false, onOpen, onOp
       if (!W || !H) return;
       const gap = wall ? 6 : 14;
       const rowCount = gridRows(spec, cameras.length);
-      const { width } = gridCardMetrics(W, H, cols, rowCount, gap, ar, wall ? 0 : CARD_BAR_H);
+      // no-pin floats the card bar over the video (absolute), so reserve nothing.
+      const barH = (wall || state.settings.pinCardControls === false) ? 0 : CARD_BAR_H;
+      const { width } = gridCardMetrics(W, H, cols, rowCount, gap, ar, barH);
       setFitW(width);
     };
     calc();
@@ -35,7 +37,7 @@ export default function CameraGrid({ cameras, layout, wall = false, onOpen, onOp
     ro?.observe(host);
     window.addEventListener('resize', calc);
     return () => { ro?.disconnect(); window.removeEventListener('resize', calc); };
-  }, [fit, ar, cols, spec, cameras.length, wall]);
+  }, [fit, ar, cols, spec, cameras.length, wall, state.settings.pinCardControls]);
 
   if (!cameras.length) {
     return (
@@ -70,7 +72,7 @@ export default function CameraGrid({ cameras, layout, wall = false, onOpen, onOp
           onOpenPtz={onOpenPtz}
           onStateChange={onCardState}
           onDelete={onDelete}
-          onQuality={(q) => onQuality?.(cam, q)}
+          onQuality={onQuality}
           demo={demo}
         />
       ))}

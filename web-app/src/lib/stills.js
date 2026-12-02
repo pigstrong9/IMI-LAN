@@ -10,7 +10,9 @@ export function rememberStill(name, video) {
   const scale = Math.min(1, 480 / video.videoWidth);
   canvas.width = Math.round(video.videoWidth * scale);
   canvas.height = Math.round(video.videoHeight * scale);
-  canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height);
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
   try {
     store.set(name, canvas.toDataURL('image/jpeg', 0.6));
     if (store.size > MAX) store.delete(store.keys().next().value);
