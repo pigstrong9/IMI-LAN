@@ -16,8 +16,9 @@ import { IconMute, IconVolume, IconShot, IconCamera } from './Icons.jsx';
 export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = false, initialChromeHidden = false, onClose, onQuality, demo = false }) {
   const { state, toast, dispatch } = useApp();
   const [index, setIndex] = useState(initialIndex);
-  // Double-click entry starts immersive (hidden chrome); a single click reveals
-  // it and it never hides again. PTZ entry keeps chrome so the pad is visible.
+  // Double-click entry starts immersive (hidden chrome); single taps toggle
+  // chrome (2026-12-01 tablet feedback: 单击切换显隐). PTZ entry keeps chrome
+  // so the pad is visible.
   const [chromeVisible, setChromeVisible] = useState(!initialChromeHidden || !!initialPtzOpen);
   const muted = state.muted;
   const [live, setLive] = useState(demo);

@@ -116,8 +116,6 @@ async function resetMock(rooms = true) {
 async function s_mount() {
   await resetMock(true);
   await seed();
-  const engine = await js(`document.querySelector('.app-header')?.textContent || ''`);
-  record('挂载 / 引擎状态', engine.includes('引擎已连接'), engine.match(/GO2RTC[^0-9]*[0-9.]+-verify/)?.[0] || '');
   record('设备过滤 / 卡片数量', (await cards()) === 2, `cards=${await cards()} (cateye filtered)`);
   record('房间分组', JSON.stringify(await roomLabels()) === JSON.stringify(['', '客厅', '主卧']), JSON.stringify(await roomLabels()));
   const firstMeta = await js(`document.querySelector('.camera-card .card-title span')?.textContent || ''`);
@@ -125,6 +123,13 @@ async function s_mount() {
   const actionOpacity = await js(`getComputedStyle(document.querySelector('.card-actions button')).opacity`);
   record('小窗按钮常显', actionOpacity === '1', `opacity=${actionOpacity}`);
   await session.screenshot(resolve(SHOTS, '01-dashboard.png'));
+  // 引擎状态/版本在 78f4ff1 后移到 设置 → 其他，顶栏只留品牌/布局/添加。
+  await openSettings();
+  await clickTab('其他');
+  await sleep(300);
+  const drawer = await js(`document.querySelector('[data-testid="settings-drawer"]')?.textContent || ''`);
+  record('挂载 / 引擎状态', drawer.includes('已连接') && /GO2RTC[^0-9]*1\.9\.15-verify/.test(drawer), (drawer.match(/GO2RTC[^|]{0,24}/) || [''])[0]);
+  await closeDialog();
 }
 
 async function s_layout_header() {
@@ -245,6 +250,8 @@ async function s_add_camera() {
   await resetMock(true);
   await api('/__mock/streams/clear');
   await seed();
+  // 隐藏已登录账号：否则 openAdd 预检直接进入设备选择，走不到扫码/密码登录。
+  await api('/__mock/user?enabled=0');
   const seq = await maxSeq();
   await clickText('button', '添加摄像头');
   await session.waitFor(`!!document.querySelector('.login-card')`);
@@ -287,7 +294,13 @@ async function s_delete_camera() {
   await resetMock(true);
   await seed();
   const seq = await maxSeq();
-  await js(`document.querySelector('.camera-card [aria-label="删除摄像头"]')?.click()`);
+  // 非紧凑卡片有直达删除按钮；2x2 紧凑卡片收进「···」菜单（78f4ff1）。
+  const direct = await js(`(() => { const el=document.querySelector('.camera-card [aria-label="删除摄像头"]'); if(!el) return false; el.click(); return true; })()`);
+  if (!direct) {
+    await js(`document.querySelector('.camera-card [aria-label="更多操作"]')?.click()`);
+    await session.waitFor(`document.querySelectorAll('[role="menuitem"]').length > 0`);
+    await clickText('[role="menuitem"]', '删除摄像头');
+  }
   await session.waitFor(`!!document.querySelector('[role="alertdialog"]')`);
   await clickText('[role="alertdialog"] button', '确定');
   await sleep(900);
@@ -339,10 +352,21 @@ async function s_ptz() {
   await resetMock(true);
   await seed();
   await sleep(1200);
-  const cardBtn = await js(`!!document.querySelector('.camera-card [aria-label="云台控制"]')`);
-  record('小窗云台按钮', cardBtn === true);
-  if (!cardBtn) return;
-  await js(`document.querySelector('.camera-card [aria-label="云台控制"]')?.click()`);
+  // 紧凑卡片（非 1x1）的云台入口在「···」菜单里（78f4ff1）。
+  let opened = await js(`(() => {
+    const direct=document.querySelector('.camera-card [aria-label="云台控制"]');
+    if (direct) { direct.click(); return true; }
+    const more=document.querySelector('.camera-card [aria-label="更多操作"]');
+    if (!more) return false;
+    more.click();
+    return 'menu';
+  })()`);
+  if (opened === 'menu') {
+    await session.waitFor(`document.querySelectorAll('[role="menuitem"]').length > 0`);
+    opened = await clickText('[role="menuitem"]', '云台控制');
+  }
+  record('小窗云台按钮', opened === true);
+  if (opened !== true) return;
   const pad = await session.waitFor(`!!document.querySelector('.ptz-pad')`, 4000);
   record('全屏打开云台方向盘', pad === true);
   if (!pad) return;
@@ -488,8 +512,9 @@ async function s_viewer() {
   await sleep(400);
   await js(`document.querySelector('.viewer-stage')?.click()`);
   await sleep(400);
-  const stillVisible = await js(`!!document.querySelector('.viewer-top') && !!document.querySelector('.viewer')`);
-  record('控制栏显示后单击不隐藏', stillVisible === true);
+  // 2026-12-01 平板反馈定案：单击切换显隐 —— 显示后再单击应收起。
+  const hiddenAgain = await js(`!document.querySelector('.viewer-top')`);
+  record('控制栏显示后单击再隐藏', hiddenAgain === true);
   await sleep(400);
   await key('ArrowRight');
   await sleep(500);
@@ -523,8 +548,12 @@ async function s_clear() {
   await sleep(900);
   const dels = (await logSince(seq)).filter((e) => e.method === 'DELETE' && e.path === '/api/streams');
   record('清空发出 DELETE', dels.length >= 2, JSON.stringify(dels.map((d) => d.query)));
-  const metaKeys = await js(`Object.keys(JSON.parse(localStorage.getItem('imi.meta')||'{}')).length`);
-  record('清空同时清理 meta', metaKeys === 0, `metaKeys=${metaKeys}`);
+  // 断言「被清空的摄像头」的 meta 必须消失。mock 里还留着一路被 UI 过滤的
+  // 门铃流（cam_2001，清空只删可见摄像头，与 legacy 一致），它的中文名缓存
+  // 会被 imi-refresh 触发的 syncDeviceMeta 正常回填 —— 那是恢复链路的行为。
+  const metaLeft = await js(`Object.keys(JSON.parse(localStorage.getItem('imi.meta')||'{}'))`);
+  const cleared = !metaLeft.includes('cam_1001') && !metaLeft.includes('cam_1002');
+  record('清空同时清理 meta', cleared, `metaKeys=${JSON.stringify(metaLeft)}`);
   await sleep(2600);
   record('清空后显示空状态', await js(`document.body.textContent.includes('还没有添加摄像头')`));
   await closeDialog();
@@ -562,6 +591,21 @@ async function s_dead_controls() {
   await resetMock(true);
   await seed();
   await openSettings();
+  // 复制类按钮只靠 toast 反馈，而连续两个相同 toast（复制失败）在 DOM 签名里
+  // 无法区分 —— 记录 clipboard/execCommand 调用次数，真实复制即算有反馈。
+  await js(`(() => {
+    let n = 0;
+    try {
+      const el = navigator.clipboard;
+      const orig = el && el.writeText ? el.writeText.bind(el) : null;
+      if (orig) el.writeText = (...a) => { n += 1; return orig(...a); };
+    } catch { /* noop */ }
+    try {
+      const orig = document.execCommand.bind(document);
+      document.execCommand = (...a) => { n += 1; return orig(...a); };
+    } catch { /* noop */ }
+    window.__copySpy = () => n;
+  })()`);
   const dead = [];
   const signature = async () => JSON.stringify(await js(`(() => {
     const grid=document.querySelector('.camera-grid');
@@ -592,6 +636,7 @@ async function s_dead_controls() {
       const beforeSig = await signature();
       const beforeNet = session.requests.length;
       const beforeLog = await maxSeq();
+      const beforeCopies = await js(`window.__copySpy()`);
       const clicked = await js(`(() => {
         const d=document.querySelector('[data-testid="settings-drawer"]');
         const el=[...d.querySelectorAll('button:not([role="tab"]),[role="switch"]')].find(e =>
@@ -605,7 +650,8 @@ async function s_dead_controls() {
       const afterSig = await signature();
       const afterNet = session.requests.length;
       const afterLog = await maxSeq();
-      if (beforeSig === afterSig && beforeNet === afterNet && beforeLog === afterLog) {
+      const afterCopies = await js(`window.__copySpy()`);
+      if (beforeSig === afterSig && beforeNet === afterNet && beforeLog === afterLog && beforeCopies === afterCopies) {
         dead.push({ tab, text: dsc.text, aria: dsc.aria, tag: dsc.tag });
       }
       // Close any nested dialog/sort that a control opened.

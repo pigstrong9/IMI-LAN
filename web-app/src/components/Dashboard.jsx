@@ -248,6 +248,8 @@ export default function Dashboard() {
 
   // Clear all streams (real: DELETE each).
   const doClear = useCallback(async () => {
+    // Drop any in-flight poll result so it can't resurrect what we delete.
+    window.dispatchEvent(new Event('imi-streams-cleared'));
     for (const cam of cameras) {
       try { await fetch(`/api/streams?src=${encodeURIComponent(cam.name)}`, { method: 'DELETE' }); } catch {}
     }
@@ -341,6 +343,8 @@ export default function Dashboard() {
   const askConfirm = (message, action) => { setConfirm(message); setConfirmAction(() => action); };
 
   const doDeleteCamera = useCallback(async (cam) => {
+    // Drop any in-flight poll result so it can't resurrect this stream's meta.
+    window.dispatchEvent(new Event('imi-streams-cleared'));
     try { await fetch(`/api/streams?src=${encodeURIComponent(cam.name)}`, { method: 'DELETE' }); } catch { /* engine down */ }
     const meta = { ...state.meta };
     delete meta[cam.name];

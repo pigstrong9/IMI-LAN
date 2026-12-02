@@ -44,6 +44,12 @@ export function useAppEngine(onStreams) {
 
   useEffect(() => {
     let alive = true;
+    let clearEpoch = 0;
+    // A clear-all/delete wipes meta synchronously; an in-flight poll that
+    // fetched the stream list BEFORE the DELETEs landed must not resurrect
+    // them afterwards (dispatch 'imi-streams-cleared' when wiping streams).
+    const onStreamsCleared = () => { clearEpoch += 1; };
+    window.addEventListener('imi-streams-cleared', onStreamsCleared);
     // Every engine fetch carries a timeout: a hung request must never hold the
     // `running` mutex below forever, or all 2s polling silently dies.
     const get = (url, ms = 8000) => fetch(url, { cache: 'no-store', signal: timeoutSignal(ms) });
@@ -178,12 +184,13 @@ export function useAppEngine(onStreams) {
     };
 
     const refreshInner = async () => {
+      const epoch0 = clearEpoch;
       await checkEngine();
       await loadConfig();
       let data;
       try { data = await get('/api/streams').then((r) => r.json()); }
       catch { return; }
-      if (!alive) return;
+      if (!alive || epoch0 !== clearEpoch) return;
       dispatch({ type: 'streams', streams: data || {} });
 
       const names = Object.keys(data || {});
@@ -200,6 +207,7 @@ export function useAppEngine(onStreams) {
         if (!freshRooms) lastRoomsAt.current = now0 - 45000; // retry sooner on failure
       }
       syncNicknames(names, freshRooms);
+      if (!alive || epoch0 !== clearEpoch) return;
       onStreams?.(data || {});
 
       // Bitrate EMA from producer bytes_recv (same algorithm as legacy)
@@ -262,6 +270,7 @@ export function useAppEngine(onStreams) {
       alive = false;
       clearInterval(t);
       window.removeEventListener('imi-refresh', onRefresh);
+      window.removeEventListener('imi-streams-cleared', onStreamsCleared);
     };
   }, [dispatch, stateRef, onStreams]);
 }

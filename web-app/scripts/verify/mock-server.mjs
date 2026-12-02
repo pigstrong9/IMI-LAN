@@ -43,6 +43,7 @@ const state = {
   rooms: true,
   roomMode: 'default',
   gateway: false,
+  user: true, // false: GET /api/xiaomi without id returns [] (reaches the login step)
   log: [],
 };
 let logSeq = 0;
@@ -52,6 +53,7 @@ function reset() {
   state.rooms = true;
   state.roomMode = 'default';
   state.gateway = false;
+  state.user = true;
   state.log = [];
   logSeq = 0;
 }
@@ -105,6 +107,7 @@ function startWeb() {
           return send(res, 200, 'application/json', JSON.stringify({ enabled: state.rooms, mode: state.roomMode }));
         }
         if (p === '/__mock/gateway') { state.gateway = url.searchParams.get('enabled') !== '0'; return send(res, 200, 'application/json', JSON.stringify({ gateway: state.gateway })); }
+        if (p === '/__mock/user') { state.user = url.searchParams.get('enabled') !== '0'; return send(res, 200, 'application/json', JSON.stringify({ enabled: state.user })); }
         if (p === '/__mock/streams/clear') { state.streams = {}; return send(res, 200, 'application/json', '{"ok":true}'); }
         if (p === '/__mock/log') return send(res, 200, 'application/json', JSON.stringify(state.log));
         if (p === '/__mock/clear') { state.log = []; return send(res, 200, 'application/json', '{"ok":true}'); }
@@ -134,7 +137,7 @@ function startWeb() {
         logRequest('engine', req, url);
         if (req.method === 'GET') {
           const id = url.searchParams.get('id');
-          if (!id) return send(res, 200, 'application/json', JSON.stringify(['verify-user']));
+          if (!id) return send(res, 200, 'application/json', JSON.stringify(state.user ? ['verify-user'] : []));
           return send(res, 200, 'application/json', JSON.stringify({ sources: SOURCES }));
         }
         let body = '';
