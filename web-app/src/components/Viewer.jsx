@@ -1,13 +1,42 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import VideoStreamElement, { pickPlayerMode } from '../player/VideoStreamElement.jsx';
 import PtzPad from './PtzPad.jsx';
 import { IS_TAURI, HAS_SHELL, setNativeFullscreen, exitWebFullscreen, requestWebFullscreen } from '../lib/platform.js';
 import { snapshot, download, safeFile, stamp } from '../lib/utils.js';
-import { getStill } from '../lib/stills.js';
+import { getStill, rememberStill } from '../lib/stills.js';
+import { getCardVideo } from '../lib/liveVideos.js';
 import { useApp } from '../state/AppContext.jsx';
 import { usePtzProbe } from '../state/useAppEngine.js';
 import { useZoom } from '../state/useZoom.js';
 import { IconMute, IconVolume, IconShot, IconCamera } from './Icons.jsx';
+
+function isCardVideoLive(v) {
+  return !!(v && v.isConnected && v.readyState >= 2 && v.videoWidth > 0 && !v.paused && !v.ended);
+}
+
+function acquireCardStream(cardVideo, { muted, allowCapture }) {
+  if (!isCardVideoLive(cardVideo)) return null;
+  // 1) WebRTC MediaStream: zero-copy share directly with 0ms switch latency.
+  if (typeof MediaStream !== 'undefined' && cardVideo.srcObject instanceof MediaStream) {
+    const ms = cardVideo.srcObject;
+    const hasVideo = ms.getVideoTracks().some((t) => t.readyState === 'live');
+    const audioOk = muted || ms.getAudioTracks().some((t) => t.readyState === 'live');
+    if (hasVideo && audioOk) return { stream: ms, owned: false, cardVideo };
+    return null;
+  }
+  // 2) MSE <video> on desktop Chromium/Electron: captureStream() delivers live
+  //    frames immediately without opening a new WebSocket or waiting for a keyframe.
+  if (allowCapture && typeof cardVideo.captureStream === 'function') {
+    try {
+      const ms = cardVideo.captureStream();
+      const hasVideo = ms.getVideoTracks().some((t) => t.readyState === 'live');
+      const audioOk = muted || ms.getAudioTracks().some((t) => t.readyState === 'live');
+      if (hasVideo && audioOk) return { stream: ms, owned: true, cardVideo };
+      ms.getTracks().forEach((t) => t.stop());
+    } catch { /* fall back to own player */ }
+  }
+  return null;
+}
 
 /**
  * Fullscreen single-camera viewer.
@@ -21,6 +50,8 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
   // so the pad is visible.
   const [chromeVisible, setChromeVisible] = useState(!initialChromeHidden || !!initialPtzOpen);
   const muted = state.muted;
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
   const [live, setLive] = useState(demo);
   const [slow, setSlow] = useState(false);
   const [ptzOpen, setPtzOpen] = useState(!!initialPtzOpen);
@@ -41,8 +72,10 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
     zoomSurfaceRef.current = node;
   }, [zoomSurfaceRef]);
   const playerRef = useRef(null);
+  const mirrorVideoRef = useRef(null);
   const recorderRef = useRef(null);
   const tapRef = useRef(0);
+  const [fallbackFor, setFallbackFor] = useState('');
 
   const safeIndex = cameras.length ? Math.min(Math.max(0, index), cameras.length - 1) : 0;
   const camera = cameras[safeIndex];
@@ -50,6 +83,23 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
   const ptzSpec = usePtzProbe(camera?.name);
   const ptzOk = !!ptzSpec?.spec?.supported && Array.isArray(ptzSpec.spec.dirs) && ptzSpec.spec.dirs.length > 0;
   const quality = state.meta[camera?.name]?.quality || state.settings.quality || 'sd';
+  const contain = state.settings.display === 'fit';
+
+  const mirrorKey = `${camera?.name || ''}|${muted ? 'm' : 'a'}|${quality}`;
+  const mirrorFallback = fallbackFor === mirrorKey;
+  const sourceCardVideo = (!demo && !mirrorFallback && camera) ? getCardVideo(camera.name) : null;
+  const canTryMirror = !!(
+    isCardVideoLive(sourceCardVideo)
+    && (
+      (typeof MediaStream !== 'undefined' && sourceCardVideo.srcObject instanceof MediaStream)
+      || (!HAS_SHELL && typeof sourceCardVideo.captureStream === 'function')
+    )
+  );
+
+  const getActiveVideo = useCallback(
+    () => (canTryMirror ? mirrorVideoRef.current : playerRef.current?.video) || null,
+    [canTryMirror],
+  );
 
   const stopRecorder = useCallback(() => {
     const rec = recorderRef.current;
@@ -67,29 +117,126 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
     }
   }, [cameras.length, index, onClose]);
 
-  // Reset live indicator and stop any active recording when switching cameras or unmounting.
-  useEffect(() => {
+  // Reset live indicator synchronously before paint (and before mirror's markLive)
+  // whenever the active camera changes, and stop any active recording on switch/unmount.
+  useLayoutEffect(() => {
     setLive(demo);
     return () => { stopRecorder(); };
   }, [camera?.name, demo, stopRecorder]);
 
+  // Instant mirror of the already-playing background card stream (0ms switch).
+  useLayoutEffect(() => {
+    if (!canTryMirror || !camera?.name) return undefined;
+    const v = mirrorVideoRef.current;
+    const cardVideo = getCardVideo(camera.name);
+    const acquired = v ? acquireCardStream(cardVideo, { muted, allowCapture: !HAS_SHELL }) : null;
+    if (!v || !acquired) {
+      setFallbackFor(mirrorKey);
+      return undefined;
+    }
+
+    let active = true;
+    let prevCardMuted = null;
+    // Prevent double-echo audio when unmuted:
+    // - WebRTC shared stream: mute background card while Viewer outputs audio.
+    // - MSE captureStream: muting cardVideo silences captured audio in Chromium,
+    //   so keep cardVideo unmuted and mute mirrorVideo.
+    if (!muted) {
+      if (!acquired.owned) {
+        prevCardMuted = cardVideo.muted;
+        cardVideo.muted = true;
+        v.muted = false;
+      } else {
+        v.muted = true;
+      }
+    } else {
+      v.muted = true;
+    }
+
+    const fallback = () => {
+      if (!active) return;
+      active = false;
+      setLive(false);
+      setFallbackFor(mirrorKey);
+    };
+
+    const markLive = () => {
+      if (!active) return;
+      clearTimeout(watchdog);
+      setLive(true);
+      try { rememberStill(camera.name, cardVideo); } catch { /* noop */ }
+    };
+
+    const watchdog = setTimeout(() => {
+      if (active && (v.readyState < 2 || !v.videoWidth)) fallback();
+    }, 600);
+
+    const vTracks = acquired.stream.getVideoTracks();
+    vTracks.forEach((t) => t.addEventListener('ended', fallback));
+    cardVideo.addEventListener('emptied', fallback);
+    cardVideo.addEventListener('error', fallback);
+    v.addEventListener('loadeddata', markLive);
+    v.addEventListener('playing', markLive);
+
+    v.srcObject = acquired.stream;
+    v.play().catch(() => {});
+    if (v.readyState >= 2 && v.videoWidth > 0) markLive();
+
+    return () => {
+      active = false;
+      clearTimeout(watchdog);
+      try { rememberStill(camera.name, v); } catch { /* noop */ }
+      vTracks.forEach((t) => t.removeEventListener('ended', fallback));
+      cardVideo.removeEventListener('emptied', fallback);
+      cardVideo.removeEventListener('error', fallback);
+      v.removeEventListener('loadeddata', markLive);
+      v.removeEventListener('playing', markLive);
+      if (prevCardMuted !== null && cardVideo.isConnected) {
+        cardVideo.muted = mutedRef.current;
+      }
+      v.srcObject = null;
+      if (acquired.owned) {
+        acquired.stream.getTracks().forEach((t) => t.stop());
+      }
+    };
+  }, [canTryMirror, camera?.name, muted, mirrorKey]);
+
+  const primeSwitch = useCallback((nextIndex) => {
+    const curV = getActiveVideo();
+    if (camera?.name && curV) {
+      try { rememberStill(camera.name, curV); } catch { /* noop */ }
+    }
+    const nextCam = cameras[nextIndex];
+    if (nextCam?.name) {
+      const nextCard = getCardVideo(nextCam.name);
+      if (isCardVideoLive(nextCard)) {
+        try { rememberStill(nextCam.name, nextCard); } catch { /* noop */ }
+      }
+    }
+  }, [camera?.name, cameras, getActiveVideo]);
+
   const selectIndex = useCallback((nextIndex) => {
+    primeSwitch(nextIndex);
     stopRecorder();
+    setLive(demo);
     setIndex(nextIndex);
     setPtzOpen(false);
     setZoomOn(false);
     zoomReset();
-  }, [stopRecorder, zoomReset]);
+  }, [primeSwitch, stopRecorder, demo, zoomReset]);
 
   const step = useCallback((dir) => {
     const n = cameras.length;
     if (!n) return;
+    const nextIndex = (safeIndex + dir + n) % n;
+    primeSwitch(nextIndex);
     stopRecorder();
-    setIndex((i) => (Math.min(Math.max(0, i), n - 1) + dir + n) % n);
+    setLive(demo);
+    setIndex(nextIndex);
     setPtzOpen(false);
     setZoomOn(false);
     zoomReset();
-  }, [cameras.length, stopRecorder, zoomReset]);
+  }, [cameras.length, safeIndex, primeSwitch, stopRecorder, demo, zoomReset]);
 
   // Global shortcuts: ←→ step, space mute, f fullscreen, 1-9 direct, Esc close
   useEffect(() => {
@@ -115,11 +262,13 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
     return () => window.removeEventListener('keydown', onKey);
   }, [step, selectIndex, cameras.length, onClose, dispatch, muted]);
 
-  // Keep the <video> in sync when mute is toggled from the grid/header.
+  // Keep the fallback <video> in sync when mute is toggled from the grid/header.
+  // (In mirror mode, useLayoutEffect manages muting to prevent double-echo audio.)
   useEffect(() => {
+    if (canTryMirror) return;
     const v = playerRef.current?.video;
     if (v) v.muted = muted;
-  }, [muted, live]);
+  }, [muted, live, canTryMirror]);
 
   // Legacy viewerSlow: after 12s without a picture, say so instead of spinning.
   useEffect(() => {
@@ -160,20 +309,23 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
   useEffect(() => () => clearTimeout(showTimer.current), []);
 
   const doSnapshot = () => {
-    const v = playerRef.current?.video;
+    const v = getActiveVideo();
     if (!v) { toast('画面还没准备好', true); return; }
     snapshot(v, displayName, toast);
   };
 
   const toggleRecord = () => {
-    const v = playerRef.current?.video;
-    if (!v?.captureStream) { toast('当前浏览器不支持录制', true); return; }
+    const v = getActiveVideo();
+    const canCapture = !!(v && ((typeof MediaStream !== 'undefined' && v.srcObject instanceof MediaStream) || v.captureStream));
+    if (!canCapture) { toast('当前浏览器不支持录制', true); return; }
     if (recorderRef.current && recorderRef.current.state !== 'inactive') {
       recorderRef.current.stop();
       return;
     }
     try {
-      const stream = v.captureStream();
+      const stream = (typeof MediaStream !== 'undefined' && v.srcObject instanceof MediaStream)
+        ? v.srcObject
+        : v.captureStream();
       const hasAudio = stream.getAudioTracks().length > 0;
       const types = hasAudio
         ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
@@ -198,7 +350,7 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
   };
 
   const doPip = async () => {
-    const v = playerRef.current?.video;
+    const v = getActiveVideo();
     if (!v) { toast('画面还没准备好', true); return; }
     try {
       if (document.pictureInPictureElement) await document.exitPictureInPicture();
@@ -214,18 +366,39 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
         onClick={handleSurfaceClick}
       >
         <div ref={zoomTargetRef} className="viewer-zoom-surface">
-          {!live && camera && getStill(camera.name) && <img className="viewer-still" src={getStill(camera.name)} alt="" />}
-          {!demo && camera && (
+          {!live && camera && getStill(camera.name) && (
+            <img className="viewer-still" src={getStill(camera.name)} alt="" style={{ objectFit: contain ? 'contain' : 'cover' }} />
+          )}
+          {!demo && camera && canTryMirror && (
+            <video
+              key={camera.name}
+              ref={mirrorVideoRef}
+              className="viewer-mirror"
+              autoPlay
+              playsInline
+              muted
+              style={{ objectFit: contain ? 'contain' : 'cover' }}
+            />
+          )}
+          {!demo && camera && !canTryMirror && (
             <VideoStreamElement
+              key={camera.name}
               ref={playerRef}
               className="player-host"
               name={camera.name}
               mode={pickPlayerMode({ isTauri: IS_TAURI, hasShell: HAS_SHELL })}
+              media={muted ? 'video' : 'video,audio'}
               muted={muted}
               visibilityCheck={state.settings.keepAlive === false}
-              contain={state.settings.display === 'fit'}
+              contain={contain}
               onStatus={() => setLive(false)}
-              onReady={() => setLive(true)}
+              onReady={() => {
+                setLive(true);
+                const v = playerRef.current?.video;
+                if (camera?.name && v) {
+                  try { rememberStill(camera.name, v); } catch { /* noop */ }
+                }
+              }}
             />
           )}
           {demo && <div className="viewer-scene-empty"><IconCamera size={40} /><span>{displayName}</span></div>}

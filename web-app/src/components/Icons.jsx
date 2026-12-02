@@ -18,7 +18,14 @@ function Svg({ children, size = 18, ...rest }) {
   );
 }
 
-export const IconIris = (p) => <Svg {...p}><circle cx="12" cy="12" r="8.2" /><circle cx="12" cy="12" r="2.2" fill="currentColor" stroke="none" /><path d="M12 3.8v3.2M12 17v3.2M3.8 12h3.2M17 12h3.2" /></Svg>;
+// Brand mark matching desktop/assets/icon.png & Android ic_launcher_foreground.xml
+export const IconIris = ({ size = 36, ...rest }) => (
+  <svg viewBox="0 0 64 64" width={size} height={size} aria-hidden="true" {...rest}>
+    <rect width="64" height="64" fill="#0b0f14" />
+    <circle cx="32" cy="32" r="17" fill="none" stroke="#38d39f" strokeWidth="9" />
+    <circle cx="32" cy="32" r="3.8" fill="#22b8cf" />
+  </svg>
+);
 export const IconCamera = (p) => <Svg {...p}><rect x="3" y="6" width="13" height="12" rx="2" /><path d="M16 10l5-3v10l-5-3" /><circle cx="9.5" cy="12" r="2" /></Svg>;
 export const IconBed = (p) => <Svg {...p}><path d="M3 18v-6.5h18V18M3 11.5V7M21 11.5V7M3 18v2M21 18v2" /><path d="M6 11.5V9.5h5v2M11 11.5V9.5h5v2" /></Svg>;
 export const IconSofa = (p) => <Svg {...p}><path d="M5 11V8.5A1.5 1.5 0 0 1 6.5 7h11A1.5 1.5 0 0 1 19 8.5V11" /><path d="M3.5 11.5A1.5 1.5 0 0 1 5 10a1.5 1.5 0 0 1 1.5 1.5V14h11v-2.5A1.5 1.5 0 0 1 19 10a1.5 1.5 0 0 1 1.5 1.5V18h-17v-6.5Z" /><path d="M5 18v1.5M19 18v1.5" /></Svg>;

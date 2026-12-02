@@ -188,11 +188,8 @@ const VideoStreamElement = forwardRef(function VideoStreamElement(
         return true;
       };
 
-      // <video> is created by connectedCallback -> oninit(); poll until available.
-      const wait = setInterval(() => {
-        if (!alive() || configure()) clearInterval(wait);
-      }, 30);
-      const waitCap = setTimeout(() => clearInterval(wait), 3000);
+      let wait = 0;
+      let waitCap = 0;
 
       apiRef.current = {
         el,
@@ -209,8 +206,15 @@ const VideoStreamElement = forwardRef(function VideoStreamElement(
         },
       };
 
-      // Attach so connectedCallback runs and creates <video>.
+      // Attach so connectedCallback runs and creates <video>. Configure
+      // immediately when available; fall back to polling only if delayed.
       host.appendChild(el);
+      if (!configure()) {
+        wait = setInterval(() => {
+          if (!alive() || configure()) { clearInterval(wait); wait = 0; }
+        }, 30);
+        waitCap = setTimeout(() => { clearInterval(wait); wait = 0; }, 3000);
+      }
       const setSrc = () => { if (alive()) el.src = '/api/ws?src=' + encodeURIComponent(name); };
       queueMicrotask(setSrc);
     };

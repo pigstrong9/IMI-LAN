@@ -6,6 +6,7 @@ import { IconMute, IconVolume, IconShot, IconExpand, IconCamera, IconPause, Icon
 import { snapshot } from '../lib/utils.js';
 import { signalTip } from '../lib/signal.js';
 import { getStill, rememberStill } from '../lib/stills.js';
+import { registerCardVideo, unregisterCardVideo } from '../lib/liveVideos.js';
 import { useApp } from '../state/AppContext.jsx';
 import { usePtzProbe } from '../state/useAppEngine.js';
 import { useZoom } from '../state/useZoom.js';
@@ -127,7 +128,8 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
     setSlow(false);
     setErrorText(String(text));
     setReady(false);
-  }, []);
+    unregisterCardVideo(camera.name, playerRef.current?.video);
+  }, [camera.name]);
 
   const handleMode = useCallback((text) => {
     const m = String(text || '').toUpperCase();
@@ -139,7 +141,11 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
     setSlow(false);
     setStatus('live');
     setErrorText('');
-    try { rememberStill(camera.name, playerRef.current?.video); } catch { /* noop */ }
+    const v = playerRef.current?.video;
+    if (v) {
+      registerCardVideo(camera.name, v);
+      try { rememberStill(camera.name, v); } catch { /* noop */ }
+    }
   }, [camera.name]);
 
   const handleError = useCallback(() => {
@@ -147,7 +153,17 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
     setSlow(false);
     setErrorText('播放器加载失败');
     setReady(false);
-  }, []);
+    unregisterCardVideo(camera.name, playerRef.current?.video);
+  }, [camera.name]);
+
+  // Save the latest frame and unregister the live video handle on unmount.
+  useEffect(() => () => {
+    const v = playerRef.current?.video;
+    if (v) {
+      try { rememberStill(camera.name, v); } catch { /* noop */ }
+    }
+    unregisterCardVideo(camera.name, v);
+  }, [camera.name]);
 
   // Pausing unmounts the player; resuming must start from "connecting", not
   // keep the previous LIVE badge.
@@ -155,11 +171,12 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
   useEffect(() => {
     if (prevPaused.current === paused) return;
     prevPaused.current = paused;
+    unregisterCardVideo(camera.name);
     setReady(false);
     setStatus('connecting');
     setErrorText('');
     if (!paused) setAttempt((n) => n + 1);
-  }, [paused]);
+  }, [paused, camera.name]);
 
   // Report live state up so the sidebar/status bar reflect reality.
   useEffect(() => {
@@ -220,12 +237,13 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
     if (v) v.muted = muted;
     if (prevMuted.current !== muted) {
       prevMuted.current = muted;
+      unregisterCardVideo(camera.name);
       if (!paused) {
         setReady(false);
         setStatus('connecting');
       }
     }
-  }, [muted, ready, paused]);
+  }, [muted, ready, paused, camera.name]);
 
   const badge = paused
     ? <span className="state-pill">已暂停</span>

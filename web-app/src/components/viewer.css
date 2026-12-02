@@ -252,6 +252,7 @@
 @media (pointer: coarse) and (min-width: 641px) {
   .app-header { height: 48px; padding: 0 12px; gap: 8px; }
   .brand-logo { width: 30px; height: 30px; }
+  .update-toast { top: 56px; }
   .app-body { grid-template-columns: 152px minmax(0, 1fr); }
   .sidebar { padding: 10px 8px; gap: 10px; }
   .side-label { margin-bottom: 6px; }
@@ -286,19 +287,24 @@
 .app-shell.wall .app-body { grid-template-columns: 1fr; }
 .app-shell.wall .stage { padding: 6px; gap: 0; }
 .app-shell.wall .camera-grid { gap: 6px; }
+.app-shell.wall .camera-card { border-radius: 0; }
 .app-shell.wall .camera-card:hover { transform: none; }
 
-/* Update notification */
+/* Update notification — positioned below the 62px header so it never overlaps
+   Electron's frameless drag strip or the header action buttons. */
 .update-toast {
-  position: fixed; z-index: 2500; top: 16px; left: 50%; transform: translateX(-50%);
+  position: fixed; z-index: 2500; top: 72px; left: 50%; transform: translateX(-50%);
+  max-width: calc(100vw - 24px);
   display: flex; align-items: center; gap: 12px;
   padding: 10px 14px; border-radius: var(--r-lg);
   background: var(--accent); color: var(--accent-foreground);
   box-shadow: 0 10px 30px rgba(0,0,0,.3); font-size: 12px;
+  -webkit-app-region: no-drag;
 }
-.update-toast button { border: 1px solid currentColor; border-radius: var(--r-md); background: transparent; color: inherit; padding: 3px 8px; font-size: 11px; cursor: pointer; }
+.update-toast button { border: 1px solid currentColor; border-radius: var(--r-md); background: transparent; color: inherit; padding: 3px 8px; font-size: 11px; cursor: pointer; -webkit-app-region: no-drag; }
 
 .viewer-still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; z-index: 1; }
+.viewer-mirror { position: absolute; inset: 0; width: 100%; height: 100%; display: block; background: transparent; z-index: 1; }
 
 /* viewer slow hint */
 .viewer-slow { position: absolute; left: 50%; bottom: 18%; transform: translateX(-50%); z-index: 5; padding: 7px 14px; border-radius: 999px; background: rgba(0,0,0,.62); color: #fff; font-size: 11.5px; }

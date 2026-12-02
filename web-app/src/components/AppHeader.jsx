@@ -27,7 +27,7 @@ export default function AppHeader({ onAdd, onLayoutChange }) {
   return (
     <header className="app-header">
       <div className="brand">
-        <span className="brand-logo"><IconIris size={21} /></span>
+        <span className="brand-logo"><IconIris size={36} /></span>
         <span className="brand-text"><b>IMI-LAN</b><em>局域网直连</em></span>
       </div>
 

@@ -59,6 +59,25 @@ export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, o
   const drawerRef = React.useRef(null);
   useFocusTrap(true, drawerRef, onClose);
 
+  // Merge display (fill/fit) + box (auto/16:9/4:3) into a single 4-way choice
+  // while keeping the existing storage fields intact.
+  const box = s.box || '16:9';
+  const fillMode = (s.display || 'fill') === 'fill'
+    ? 'fill'
+    : (box === 'auto' ? 'fit-auto' : box === '4:3' ? 'fit-4:3' : 'fit-16:9');
+  const setFillMode = (v) => {
+    if (v === 'fill') patch({ display: 'fill' });
+    else if (v === 'fit-auto') patch({ display: 'fit', box: 'auto' });
+    else if (v === 'fit-4:3') patch({ display: 'fit', box: '4:3' });
+    else patch({ display: 'fit', box: '16:9' });
+  };
+  const fillHint = {
+    fill: '铺满：填满窗口不留黑边，边缘可能裁切',
+    'fit-auto': '完整：保留整幅画面不裁切，随窗口自适应',
+    'fit-16:9': '16:9：保留整幅画面，按 16:9 比例居中显示',
+    'fit-4:3': '4:3：保留整幅画面，按 4:3 比例居中显示',
+  }[fillMode];
+
   return (
     <div className="modal-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose?.(); }}>
       <div ref={drawerRef} className="settings-drawer" role="dialog" aria-modal="true" aria-label="设置" data-testid="settings-drawer">
@@ -97,13 +116,15 @@ export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, o
               </div>
             </Section>
             <Section title="画面填充">
-              <Seg label="填充方式" value={s.display || 'fill'}
-                options={[['fill', '铺满'], ['fit', '完整']]}
-                onChange={(v) => patch({ display: v })} />
-              <Seg label="窗口比例" value={s.box || '16:9'}
-                options={[['auto', '自适应'], ['16:9', '16:9'], ['4:3', '4:3']]}
-                onChange={(v) => patch({ box: v })} />
-              <p className="set-hint">铺满会裁切；完整保留整幅画面并居中，「窗口比例」仅在完整模式下生效。</p>
+              <Seg label="画面填充" value={fillMode}
+                options={[
+                  ['fill', '铺满'],
+                  ['fit-auto', '完整'],
+                  ['fit-16:9', '16:9'],
+                  ['fit-4:3', '4:3'],
+                ]}
+                onChange={setFillMode} />
+              <p className="set-hint">{fillHint}</p>
             </Section>
             <Section>
               <div className="settings-row"><span>小窗口常显标题和工具栏</span>
