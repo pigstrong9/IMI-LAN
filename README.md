@@ -225,7 +225,7 @@ imi-lan/
 ├─ bin/                ffmpeg（H.265 转码兜底，GPL 构建，不入库、不要随便携版外发）
 ├─ web-app/            React + HeroUI v3 前端源码
 │  ├─ src/            组件 / 状态层 / 播放器封装
-│  └─ public/         go2rtc 播放器原样副本（不要改）
+│  └─ public/         已打本项目补丁的 go2rtc 播放器（勿用上游原版覆盖）
 ├─ web/                本项目的网页界面（web-app 的构建产物，四端共用）
 │  ├─ index.html
 │  ├─ app.js
@@ -306,9 +306,9 @@ imi-lan/
 - 卡片右下角会显示当前播放方式：`RTC`（WebRTC，延迟最低）或 `MSE`（兼容性兜底）。WebRTC 协商失败时会自动退回 MSE。
 - 首页布局、门铃过滤保存在浏览器 localStorage（`imi.settings`），手动暂停的摄像头保存在 `imi.paused`；换浏览器或清缓存后会恢复默认「2×2 + 完整 + 16:9 + 隐藏门铃」。画面比例与填充方式已固定，不再写入设置项。
 - 打开「添加摄像头」读取设备列表时，会自动把米家 App 里的昵称补到已添加的卡片上；换浏览器/清缓存后也能恢复中文名。
-- 高清/流畅不是固定编号：不同型号的 `subtype` 不同，已在 `web/app.js` 的 `QUALITY_BY_MODEL` 里按型号映射；新增型号时先试 `subtype=2/3`。
+- 高清/流畅不是固定编号：不同型号的 `subtype` 不同，已在 `web-app/src/lib/quality.js` 的 `QUALITY_BY_MODEL` 里按型号映射；新增型号时先试 `subtype=2/3`。
 - `bin/ffmpeg.exe` 只在 H.265 转码时用到，自己备份项目时别丢掉；但它是 GPL 构建，**不要把它放进发给别人的便携版目录**。
-- `web/` 是 React 前端的构建产物，改界面请改 `web-app/src/` 后跑 `cd web-app && npm run build:release`（详见 [AGENTS.md](AGENTS.md) 的 Web 前端章节），不要直接编辑 `web/app.js`。产物用固定文件名，改完如遇缓存按 Ctrl+Shift+R 强制刷新。
+- `web/` 是 React 前端的构建产物，改界面请改 `web-app/src/` 后跑 `cd web-app && npm run build:release`，不要直接编辑 `web/app.js`。产物用固定文件名，改完如遇缓存按 Ctrl+Shift+R 强制刷新。
 - PTZ（云台控制）已实现，见上面的[云台控制](#云台控制)；不支持的型号方向盘不会出现。
 
 ## 声明与许可

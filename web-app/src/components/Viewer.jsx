@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Button, Chip } from '@heroui/react';
 import VideoStreamElement, { pickPlayerMode } from '../player/VideoStreamElement.jsx';
 import PtzPad from './PtzPad.jsx';
 import { IS_TAURI, HAS_SHELL, setNativeFullscreen, exitWebFullscreen, requestWebFullscreen } from '../lib/platform.js';
@@ -8,8 +7,7 @@ import { getStill } from '../lib/stills.js';
 import { useApp } from '../state/AppContext.jsx';
 import { usePtzProbe } from '../state/useAppEngine.js';
 import { useZoom } from '../state/useZoom.js';
-import { SCENE_BG } from './CameraCard.jsx';
-import { IconMute, IconShot, IconExpand, IconCamera } from './Icons.jsx';
+import { IconMute, IconVolume, IconShot, IconCamera } from './Icons.jsx';
 
 /**
  * Fullscreen single-camera viewer.
@@ -22,51 +20,90 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
   // it and it never hides again. PTZ entry keeps chrome so the pad is visible.
   const [chromeVisible, setChromeVisible] = useState(!initialChromeHidden || !!initialPtzOpen);
   const muted = state.muted;
-  const [mode, setMode] = useState('');
-  const [live, setLive] = useState(true);
+  const [live, setLive] = useState(demo);
   const [slow, setSlow] = useState(false);
   const [ptzOpen, setPtzOpen] = useState(!!initialPtzOpen);
   const [zoomOn, setZoomOn] = useState(false);
-  const { surfaceRef: zoomRef, zoomed, hud: zoomHud, reset: zoomReset } = useZoom(zoomOn);
+  const {
+    surfaceRef: zoomSurfaceRef,
+    targetRef: zoomTargetRef,
+    zoomed,
+    scale: zoomScale,
+    hudVisible: zoomHudVisible,
+    zoomBy,
+    reset: zoomReset,
+  } = useZoom(zoomOn, { onExit: () => setZoomOn(false) });
   const [recording, setRecording] = useState(false);
   const stageRef = useRef(null);
+  const bindStage = useCallback((node) => {
+    stageRef.current = node;
+    zoomSurfaceRef.current = node;
+  }, [zoomSurfaceRef]);
   const playerRef = useRef(null);
   const recorderRef = useRef(null);
   const tapRef = useRef(0);
-  const surfaceRef = useRef(null);
 
-  const camera = cameras[index];
+  const safeIndex = cameras.length ? Math.min(Math.max(0, index), cameras.length - 1) : 0;
+  const camera = cameras[safeIndex];
   const displayName = state.meta[camera?.name]?.name || camera?.name || '摄像头';
-  const variant = camera?.variant || 'living';
   const ptzSpec = usePtzProbe(camera?.name);
   const ptzOk = !!ptzSpec?.spec?.supported && Array.isArray(ptzSpec.spec.dirs) && ptzSpec.spec.dirs.length > 0;
   const quality = state.meta[camera?.name]?.quality || state.settings.quality || 'sd';
 
-  const step = useCallback((dir) => {
-    setIndex((i) => {
-      const n = cameras.length;
-      if (!n) return i;
-      return (i + dir + n) % n;
-    });
+  const stopRecorder = useCallback(() => {
+    const rec = recorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      try { rec.stop(); } catch { /* noop */ }
+    }
+  }, []);
+
+  // Clamp index or close if the camera list shrinks while viewer is open.
+  useEffect(() => {
+    if (!cameras.length) {
+      onClose?.();
+    } else if (index >= cameras.length) {
+      setIndex(cameras.length - 1);
+    }
+  }, [cameras.length, index, onClose]);
+
+  // Reset live indicator and stop any active recording when switching cameras or unmounting.
+  useEffect(() => {
+    setLive(demo);
+    return () => { stopRecorder(); };
+  }, [camera?.name, demo, stopRecorder]);
+
+  const selectIndex = useCallback((nextIndex) => {
+    stopRecorder();
+    setIndex(nextIndex);
     setPtzOpen(false);
     setZoomOn(false);
     zoomReset();
-  }, [cameras.length, zoomReset]);
+  }, [stopRecorder, zoomReset]);
+
+  const step = useCallback((dir) => {
+    const n = cameras.length;
+    if (!n) return;
+    stopRecorder();
+    setIndex((i) => (Math.min(Math.max(0, i), n - 1) + dir + n) % n);
+    setPtzOpen(false);
+    setZoomOn(false);
+    zoomReset();
+  }, [cameras.length, stopRecorder, zoomReset]);
 
   // Global shortcuts: ←→ step, space mute, f fullscreen, 1-9 direct, Esc close
   useEffect(() => {
     const onKey = (ev) => {
       const tag = document.activeElement?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      if (ev.key === 'ArrowLeft') { ev.preventDefault(); step(-1); }
-      else if (ev.key === 'ArrowRight') { ev.preventDefault(); step(1); }
+      if (ev.key === 'ArrowLeft' || ev.key === 'ArrowUp') { ev.preventDefault(); step(-1); }
+      else if (ev.key === 'ArrowRight' || ev.key === 'ArrowDown') { ev.preventDefault(); step(1); }
       else if (ev.key === ' ') { ev.preventDefault(); dispatch({ type: 'muted', value: !muted }); }
       else if (ev.key === 'f' || ev.key === 'F') {
         ev.preventDefault();
         if (document.fullscreenElement) exitWebFullscreen();
         else requestWebFullscreen(stageRef.current);
       } else if (/^[1-9]$/.test(ev.key) && Number(ev.key) <= cameras.length) {
-        ev.preventDefault(); setIndex(Number(ev.key) - 1); setPtzOpen(false);
+        ev.preventDefault(); selectIndex(Number(ev.key) - 1);
       } else if (ev.key === 'Escape') {
         ev.preventDefault();
         if (document.fullscreenElement) exitWebFullscreen();
@@ -75,7 +112,7 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [step, cameras.length, onClose, dispatch, muted]);
+  }, [step, selectIndex, cameras.length, onClose, dispatch, muted]);
 
   // Keep the <video> in sync when mute is toggled from the grid/header.
   useEffect(() => {
@@ -97,22 +134,27 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
     return () => { setNativeFullscreen(false); if (document.fullscreenElement) exitWebFullscreen(); };
   }, []);
 
-  // Single click reveals the chrome (once shown it stays); double-tap exits.
+  // Single tap toggles chrome visibility; double-tap exits fullscreen (or resets zoom).
+  // Guard the first 350ms after mount so a trailing tap from opening via double-tap
+  // cannot immediately reveal the toolbar.
+  const mountedAtRef = useRef(Date.now());
   const showTimer = useRef(0);
-  const handleSurfaceClick = () => {
+  const handleSurfaceClick = (e) => {
+    if (e?.target?.closest?.('.zoom-hud')) return;
     const now = Date.now();
+    if (now - mountedAtRef.current < 350) return;
     if (now - tapRef.current < 320) {
       tapRef.current = 0;
       clearTimeout(showTimer.current);
-      if (zoomed) { zoomReset(); return; }
+      if (zoomed || zoomOn) { zoomReset(); setZoomOn(false); return; }
       onClose?.();
       return;
     }
     tapRef.current = now;
-    if (!chromeVisible) {
-      clearTimeout(showTimer.current);
-      showTimer.current = setTimeout(() => setChromeVisible(true), 260);
-    }
+    clearTimeout(showTimer.current);
+    showTimer.current = setTimeout(() => {
+      setChromeVisible((v) => !v);
+    }, 260);
   };
   useEffect(() => () => clearTimeout(showTimer.current), []);
 
@@ -163,19 +205,14 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
     } catch (e) { toast('画中画不可用：' + e.message, true); }
   };
 
-  const handleMode = useCallback((text) => {
-    const m = String(text || '').toUpperCase();
-    setMode(m === 'LOADING' ? '' : m);
-  }, []);
-
   return (
     <div className="viewer" role="dialog" aria-modal="true" aria-label={`查看 ${displayName}`} data-testid="viewer">
       <div
-        ref={stageRef}
+        ref={bindStage}
         className="viewer-stage"
         onClick={handleSurfaceClick}
       >
-        <div ref={zoomRef} className="viewer-zoom-surface">
+        <div ref={zoomTargetRef} className="viewer-zoom-surface">
           {!live && camera && getStill(camera.name) && <img className="viewer-still" src={getStill(camera.name)} alt="" />}
           {!demo && camera && (
             <VideoStreamElement
@@ -185,15 +222,20 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
               mode={pickPlayerMode({ isTauri: IS_TAURI, hasShell: HAS_SHELL })}
               muted={muted}
               visibilityCheck={state.settings.keepAlive === false}
-              contain={state.settings.fit === 'contain'}
-              onMode={handleMode}
+              contain={state.settings.display === 'fit'}
               onStatus={() => setLive(false)}
               onReady={() => setLive(true)}
             />
           )}
           {demo && <div className="viewer-scene-empty"><IconCamera size={40} /><span>{displayName}</span></div>}
         </div>
-        {zoomHud && <div className="zoom-hud">{zoomHud}</div>}
+        {zoomHudVisible && (
+          <div className="zoom-hud" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+            <button type="button" aria-label="缩小" onClick={() => zoomBy(1 / 1.25)}>−</button>
+            <button type="button" aria-label="复位" className={!zoomed ? 'at-fit' : ''} onClick={() => { zoomReset(); setZoomOn(false); }}>{Math.round(zoomScale * 100)}%</button>
+            <button type="button" aria-label="放大" onClick={() => zoomBy(1.25)}>+</button>
+          </div>
+        )}
         {slow && !live && <div className="viewer-slow">连接较慢，正在重试…</div>}
       </div>
 
@@ -206,7 +248,9 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
               <span className="model-chip">{camera?.model || camera?.name}</span>
             </div>
             <div className="viewer-actions">
-              <button type="button" title={muted ? '开启声音' : '静音'} aria-label={muted ? '开启声音' : '静音'} onClick={() => dispatch({ type: 'muted', value: !muted })}><IconMute size={17} /></button>
+              <button type="button" title={muted ? '开启声音' : '静音'} aria-label={muted ? '开启声音' : '静音'} className={!muted ? 'on' : ''} onClick={() => dispatch({ type: 'muted', value: !muted })}>
+                {muted ? <IconMute size={17} /> : <IconVolume size={17} />}
+              </button>
               <button type="button" title="截图" aria-label="截图" onClick={doSnapshot}><IconShot size={17} /></button>
               <button type="button" title={recording ? '停止录制' : '录制'} aria-label="录制" className={recording ? 'on' : ''} onClick={toggleRecord}>
                 <span className="rec-dot" />
@@ -235,7 +279,7 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
           <div className="viewer-bottom">
             <div className="filmstrip">
               {cameras.map((cam, i) => (
-                <button key={cam.name} type="button" className={i === index ? 'on' : ''} onClick={() => { setIndex(i); setPtzOpen(false); }}>
+                <button key={cam.name} type="button" className={i === safeIndex ? 'on' : ''} onClick={() => selectIndex(i)}>
                   {cam.online !== false && <i className="dot" />}{state.meta[cam.name]?.name || cam.name}
                 </button>
               ))}

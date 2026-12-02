@@ -1,9 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { useApp } from '../state/AppContext.jsx';
 import { IconLock } from './Icons.jsx';
 
 export default function StatusBar({ onlineCount = 0, totalCount = 0, streamCount = 0 }) {
-  const { state } = useApp();
   const [now, setNow] = useState(() => new Date());
 
   useEffect(() => {

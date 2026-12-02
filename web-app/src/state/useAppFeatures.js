@@ -8,9 +8,10 @@ const HIDDEN_GRACE_MS = 4000;
 
 /** Background sleep + page visibility + silent update check. */
 export function useAppFeatures({ onBgSleep, onBgWake }) {
-  const { state, dispatch } = useApp();
+  const { dispatch } = useApp();
   const idleTimer = useRef(0);
   const graceTimer = useRef(0);
+  const sleptRef = useRef(false);
 
   useEffect(() => {
     const clear = () => { clearTimeout(idleTimer.current); clearTimeout(graceTimer.current); };
@@ -21,9 +22,13 @@ export function useAppFeatures({ onBgSleep, onBgWake }) {
       clear();
       if (hidden) {
         graceTimer.current = setTimeout(() => {
-          idleTimer.current = setTimeout(() => onBgSleep?.(), BACKGROUND_IDLE_MS - HIDDEN_GRACE_MS);
+          idleTimer.current = setTimeout(() => {
+            sleptRef.current = true;
+            onBgSleep?.();
+          }, BACKGROUND_IDLE_MS - HIDDEN_GRACE_MS);
         }, HIDDEN_GRACE_MS);
-      } else {
+      } else if (sleptRef.current) {
+        sleptRef.current = false;
         onBgWake?.();
       }
     };
@@ -76,29 +81,47 @@ export function useSwipeSwitch({ enabled, onStep, containerRef }) {
   }, [enabled, onStep, containerRef]);
 }
 
-/** Wall mode (full-grid fullscreen) with Esc-to-exit. */
+/** Wall mode (full-grid fullscreen) with Esc-to-exit and native fullscreen sync. */
 export function useWallMode() {
   const [wall, setWall] = useState(false);
+  const enteredFsRef = useRef(false);
   const enter = useCallback(() => {
     setWall(true);
     try { window.IMIShell?.setFullscreen?.(true); } catch {}
-    document.documentElement.requestFullscreen?.().catch(() => {});
+    document.documentElement.requestFullscreen?.().then(() => {
+      enteredFsRef.current = true;
+    }).catch(() => {});
   }, []);
   const exit = useCallback(() => {
+    enteredFsRef.current = false;
     setWall(false);
     try { window.IMIShell?.setFullscreen?.(false); } catch {}
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   }, []);
   useEffect(() => {
     const onKey = (e) => { if (wall && e.key === 'Escape') { e.preventDefault(); exit(); } };
+    const onFsChange = () => {
+      if (wall && enteredFsRef.current && !document.fullscreenElement) {
+        enteredFsRef.current = false;
+        setWall(false);
+        try { window.IMIShell?.setFullscreen?.(false); } catch {}
+      }
+    };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      document.removeEventListener('fullscreenchange', onFsChange);
+    };
   }, [wall, exit]);
   return { wall, enter, exit, toggle: () => (wall ? exit() : enter()) };
 }
 
 /** Focus trap for modal dialogs (Tab cycles within, Esc closes). */
 export function useFocusTrap(active, ref, onEscape) {
+  const onEscapeRef = useRef(onEscape);
+  onEscapeRef.current = onEscape;
+
   useEffect(() => {
     if (!active || !ref.current) return undefined;
     const prev = document.activeElement;
@@ -106,7 +129,7 @@ export function useFocusTrap(active, ref, onEscape) {
     const focusables = () => Array.from(modal.querySelectorAll('button:not([disabled]),input:not([disabled]),select,textarea,[tabindex]:not([tabindex="-1"])')).filter((el) => el.offsetParent !== null);
     focusables()[0]?.focus();
     const onKey = (e) => {
-      if (e.key === 'Escape') { e.preventDefault(); onEscape?.(); return; }
+      if (e.key === 'Escape') { e.preventDefault(); onEscapeRef.current?.(); return; }
       if (e.key !== 'Tab') return;
       const f = focusables();
       if (!f.length) return;
@@ -116,5 +139,5 @@ export function useFocusTrap(active, ref, onEscape) {
     };
     modal.addEventListener('keydown', onKey);
     return () => { modal.removeEventListener('keydown', onKey); prev?.focus?.(); };
-  }, [active, ref, onEscape]);
+  }, [active, ref]);
 }

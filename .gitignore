@@ -63,8 +63,9 @@ __pycache__/
 # WorkBuddy 本地工作记录（不入库）
 .workbuddy/
 
-# 代理操作手册:仅本地,不上传
+# 代理操作手册与本机设备调试 skill：仅本地，不上传
 AGENTS.md
+.zcode/skills/adb-device-connect/
 
 # React 前端（web-app）依赖与预览产物；正式产物在 web/ 需入库
 web-app/node_modules/

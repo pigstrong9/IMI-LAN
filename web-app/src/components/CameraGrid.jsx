@@ -3,9 +3,9 @@ import { Button } from '@heroui/react';
 import CameraCard from './CameraCard.jsx';
 import { IconCamera } from './Icons.jsx';
 import { useApp } from '../state/AppContext.jsx';
-import { gridRows, layoutSpec } from '../lib/layout.js';
+import { CARD_BAR_H, gridCardMetrics, gridRows, layoutSpec } from '../lib/layout.js';
 
-export default function CameraGrid({ cameras, layout, onOpen, onOpenPtz, onAdd, onCardState, onDelete, onQuality, demo = false }) {
+export default function CameraGrid({ cameras, layout, wall = false, onOpen, onOpenPtz, onAdd, onCardState, onDelete, onQuality, demo = false }) {
   const { state } = useApp();
   const spec = layoutSpec(layout);
   const cols = spec.cols;
@@ -25,12 +25,9 @@ export default function CameraGrid({ cameras, layout, onOpen, onOpenPtz, onAdd, 
       const W = host.clientWidth;
       const H = host.clientHeight;
       if (!W || !H) return;
-      const gap = 14;
-      const bar = 42;
+      const gap = wall ? 6 : 14;
       const rowCount = gridRows(spec, cameras.length);
-      const mediaH = (H - gap * (rowCount - 1) - bar * rowCount) / rowCount;
-      const byWidth = (W - gap * (cols - 1)) / cols;
-      const width = Math.max(160, Math.floor(Math.min(byWidth, mediaH * ar)));
+      const { width } = gridCardMetrics(W, H, cols, rowCount, gap, ar, wall ? 0 : CARD_BAR_H);
       setFitW(width);
     };
     calc();
@@ -38,7 +35,7 @@ export default function CameraGrid({ cameras, layout, onOpen, onOpenPtz, onAdd, 
     ro?.observe(host);
     window.addEventListener('resize', calc);
     return () => { ro?.disconnect(); window.removeEventListener('resize', calc); };
-  }, [fit, ar, cols, spec, cameras.length]);
+  }, [fit, ar, cols, spec, cameras.length, wall]);
 
   if (!cameras.length) {
     return (
@@ -68,6 +65,7 @@ export default function CameraGrid({ cameras, layout, onOpen, onOpenPtz, onAdd, 
         <CameraCard
           key={cam.name}
           camera={cam}
+          compact={layout !== '1x1'}
           onOpen={onOpen}
           onOpenPtz={onOpenPtz}
           onStateChange={onCardState}

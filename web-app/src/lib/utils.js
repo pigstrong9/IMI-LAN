@@ -1,13 +1,5 @@
 // Small utilities — ported verbatim from web/app.js.
 
-export function escapeHTML(value) {
-  return String(value ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;');
-}
-
 export function pad(n) { return String(n).padStart(2, '0'); }
 
 export function stamp() {

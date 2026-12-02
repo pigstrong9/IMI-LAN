@@ -15,8 +15,7 @@
       var sw = Math.round(screen.width || 0), sh = Math.round(screen.height || 0);
       var shortSide = Math.min(sw, sh);
       if (!touch || sw < 700 || shortSide < 540) return 'width=device-width, initial-scale=1.0, viewport-fit=cover';
-      var layout = Math.round(sw / 1.3);
-      if (sw >= 1100) layout = Math.max(1024, layout);
+      var layout = Math.round(sw / 1.1);
       layout = Math.min(Math.max(layout, 480), sw);
       return 'width=' + layout + ', viewport-fit=cover';
     }
@@ -48,8 +47,8 @@
     if (dark) document.documentElement.classList.add('dark');
   } catch {}
   </script>
-  <script type="module" crossorigin src="./app.js?v=1796128511671"></script>
-  <link rel="stylesheet" crossorigin href="./style.css?v=1796128511671">
+  <script type="module" crossorigin src="./app.js?v=1796139543609"></script>
+  <link rel="stylesheet" crossorigin href="./style.css?v=1796139543609">
 </head>
 <body>
   <div id="root"></div>

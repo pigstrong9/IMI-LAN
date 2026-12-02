@@ -1,25 +1,28 @@
-import React from 'react';
-import { Button, Dropdown, Chip } from '@heroui/react';
+import React, { useEffect, useState } from 'react';
+import { Button, Dropdown } from '@heroui/react';
 import { useApp } from '../state/AppContext.jsx';
 import { IMI_WIN } from '../lib/platform.js';
-import { IconIris, IconPlus, IconSettings, IconSun, IconMoon, IconAuto, IconChevron, IconMute, IconVolume, LAYOUT_ICONS } from './Icons.jsx';
-import { LAYOUT_LABELS, LAYOUT_KEYS } from '../lib/layout.js';
+import { IconChevron, IconIris, IconPlus, LAYOUT_ICONS } from './Icons.jsx';
+import { LAYOUT_KEYS, LAYOUT_LABELS } from '../lib/layout.js';
 
-export default function AppHeader({ onAdd, onSettings, onLayoutChange }) {
-  const { state, dispatch, themeMode, cycleTheme } = useApp();
-  const MuteIcon = state.muted ? IconMute : IconVolume;
+export default function AppHeader({ onAdd, onLayoutChange }) {
+  const { state, dispatch } = useApp();
+  const [maximized, setMaximized] = useState(false);
   const layout = state.settings.layout;
   const LayoutIcon = LAYOUT_ICONS[layout] || LAYOUT_ICONS['2x2'];
-  const ThemeIcon = themeMode === 'auto' ? IconAuto : themeMode === 'light' ? IconSun : IconMoon;
+
+  useEffect(() => {
+    if (!IMI_WIN) return undefined;
+    let alive = true;
+    IMI_WIN.isMaximized?.().then((v) => { if (alive) setMaximized(!!v); }).catch(() => {});
+    const off = IMI_WIN.onMaximized?.((v) => setMaximized(!!v));
+    return () => { alive = false; off?.(); };
+  }, []);
 
   const setLayout = (next) => {
-    // `layout` controls how many windows are visible; keep the old
-    // `gridLayout` key in sync so older settings stay consistent.
     dispatch({ type: 'settings', patch: { layout: next, gridLayout: next } });
     onLayoutChange?.(next);
   };
-
-  const engineOK = state.engineOK;
 
   return (
     <header className="app-header">
@@ -28,23 +31,7 @@ export default function AppHeader({ onAdd, onSettings, onLayoutChange }) {
         <span className="brand-text"><b>IMI-LAN</b><em>局域网直连</em></span>
       </div>
 
-      <span className="header-divider" />
-
-      <Chip color={engineOK ? 'success' : 'warning'} size="sm">
-        {engineOK ? '引擎已连接' : '正在连接引擎…'}
-      </Chip>
-      <Chip color="default" size="sm">GO2RTC {state.engine || '—'}</Chip>
-
       <span className="header-spacer" />
-
-      <Button isIconOnly variant={state.muted ? 'ghost' : 'primary'} size="sm"
-        aria-label={state.muted ? '全部静音' : '开启声音'} title={state.muted ? '全部静音（点击开启声音）' : '开启声音（点击静音）'}
-        onPress={() => dispatch({ type: 'muted', value: !state.muted })}>
-        <MuteIcon size={18} />
-      </Button>
-      <Button isIconOnly variant="ghost" size="sm" aria-label="切换主题" title="切换主题" onPress={cycleTheme}>
-        <ThemeIcon size={18} />
-      </Button>
 
       <Dropdown>
         <Button variant="outline" size="sm" aria-label="窗口数量">
@@ -65,14 +52,31 @@ export default function AppHeader({ onAdd, onSettings, onLayoutChange }) {
         <IconPlus size={16} />添加摄像头
       </Button>
 
-      <Button isIconOnly variant="ghost" size="sm" aria-label="设置" title="设置" onPress={() => onSettings?.()}>
-        <IconSettings size={18} />
-      </Button>
-
       {IMI_WIN && (
-        <span className="win-controls" aria-hidden="true">
-          <button type="button" title="最小化" onClick={() => IMI_WIN.minimize()}>─</button>
-          <button type="button" title="关闭" onClick={() => IMI_WIN.close()}>✕</button>
+        <span className="win-controls">
+          <button type="button" aria-label="最小化" title="最小化" onClick={() => IMI_WIN.minimize()}>
+            <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.3"><path d="M2 6h8" /></svg>
+          </button>
+          <button
+            type="button"
+            aria-label={maximized ? '向下还原' : '最大化'}
+            title={maximized ? '向下还原' : '最大化'}
+            onClick={() => IMI_WIN.maximize?.()}
+          >
+            {maximized ? (
+              <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.2">
+                <rect x="2" y="4" width="6" height="6" rx="0.8" />
+                <path d="M4 4V2.8A.8.8 0 0 1 4.8 2H9.2a.8.8 0 0 1 .8.8V7.2a.8.8 0 0 1-.8.8H8" />
+              </svg>
+            ) : (
+              <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.2">
+                <rect x="2" y="2" width="8" height="8" rx="0.8" />
+              </svg>
+            )}
+          </button>
+          <button type="button" className="win-close" aria-label="关闭" title="关闭" onClick={() => IMI_WIN.close()}>
+            <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" /></svg>
+          </button>
         </span>
       )}
     </header>

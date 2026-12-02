@@ -3,42 +3,13 @@ import { Button } from '@heroui/react';
 import { useApp } from '../state/AppContext.jsx';
 import { useFocusTrap } from '../state/useAppFeatures.js';
 import { QR_ORIGIN, wakeHelper, PREFER_SD } from '../lib/platform.js';
-import { isBatteryModel } from '../lib/utils.js';
+import { prepareDeviceRows } from '../lib/devices.js';
 import { withSubtype } from '../lib/quality.js';
 
 const REGIONS = [
   ['cn', '中国大陆'], ['de', '欧洲'], ['i2', '印度'],
   ['ru', '俄罗斯'], ['sg', '新加坡'], ['us', '美国'],
 ];
-
-function parseInfo(info) {
-  const m = String(info || '').match(/ip:\s*([^,]+),\s*mac:\s*(.+)/i);
-  return { ip: m ? m[1].trim() : '', mac: m ? m[2].trim() : '' };
-}
-
-function sourceFields(source) {
-  const url = source?.url || '';
-  let did = '', model = '', host = '';
-  try {
-    const u = new URL(url);
-    did = u.searchParams.get('did') || '';
-    model = u.searchParams.get('model') || '';
-    host = u.hostname || '';
-  } catch { /* malformed */ }
-  if (!host) {
-    const m = url.match(/@([^/?]+)/);
-    if (m) host = m[1];
-  }
-  const { ip, mac } = parseInfo(source?.info);
-  const streamName = did ? `cam_${did}` : `cam_${Math.abs(hash(url)).toString(36)}`;
-  return { url, did, model, ip: ip || host, mac, streamName };
-}
-
-function hash(text) {
-  let h = 0;
-  for (let i = 0; i < text.length; i += 1) h = (h * 31 + text.charCodeAt(i)) | 0;
-  return h;
-}
 
 /* ---------------- Confirm dialog ---------------- */
 export function ConfirmDialog({ message, onConfirm, onCancel }) {
@@ -114,9 +85,16 @@ async function qrApi(path) {
   return res.json();
 }
 
-export function AddCameraModal({ onClose, onDone }) {
-  const { toast, state, dispatch } = useApp();
-  const [step, setStep] = useState('login'); // login | picker
+export function AddCameraModal({ onClose, onDone, initialStep = 'login', initialSources = null }) {
+  const { toast, state, stateRef, dispatch } = useApp();
+  const initialRows = initialStep === 'picker' && Array.isArray(initialSources)
+    ? prepareDeviceRows(initialSources, {
+      hideBattery: state.settings.hideBattery !== false,
+      meta: state.meta,
+      streams: state.streams,
+    })
+    : [];
+  const [step, setStep] = useState(initialStep); // login | picker
   const [tab, setTab] = useState('qr');
   const [region, setRegion] = useState(state.region || 'cn');
   const [qr, setQr] = useState({ src: '', status: '正在获取二维码…', error: false, ok: false });
@@ -125,19 +103,29 @@ export function AddCameraModal({ onClose, onDone }) {
   const [challenge, setChallenge] = useState(null);
   const [challengeCode, setChallengeCode] = useState('');
   const [busy, setBusy] = useState(false);
-  const [devices, setDevices] = useState([]);
-  const [selected, setSelected] = useState(() => new Set());
+  const [devices, setDevices] = useState(initialRows);
+  const [selected, setSelected] = useState(() => new Set(initialRows.filter((row) => !row.added).map((row) => row.streamName)));
   const [search, setSearch] = useState('');
-  const [pickStatus, setPickStatus] = useState('');
+  const [pickStatus, setPickStatus] = useState(() => (
+    initialStep === 'picker'
+      ? (initialRows.length
+        ? (initialRows.some((row) => !row.added) ? `共 ${initialRows.length} 个设备，勾选后添加` : '没有可添加的新设备')
+        : '这个账号下没有摄像头')
+      : ''
+  ));
   const [pickBusy, setPickBusy] = useState(false);
   const seqRef = useRef(0);
   const timerRef = useRef(0);
   const sidRef = useRef('');
+  const regionRef = useRef(region);
+  regionRef.current = region;
+  const mountedRef = useRef(true);
   const ref = useRef(null);
   useFocusTrap(true, ref, onClose);
 
   const clearTimer = () => { clearTimeout(timerRef.current); timerRef.current = 0; };
   const rememberRegion = (value) => {
+    regionRef.current = value;
     setRegion(value);
     try { localStorage.setItem('imi.region', value); } catch { /* noop */ }
     dispatch({ type: 'patch', patch: { region: value } });
@@ -148,9 +136,10 @@ export function AddCameraModal({ onClose, onDone }) {
     dispatch({ type: 'patch', patch: { user: value } });
   };
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const waitEngine = async (timeout = 30000) => {
+  const waitEngine = async (seq, timeout = 30000) => {
     const end = Date.now() + timeout;
     while (Date.now() < end) {
+      if (!mountedRef.current || seq !== seqRef.current) return false;
       try {
         const res = await fetch('/api', { cache: 'no-store' });
         if (res.ok) return true;
@@ -162,16 +151,21 @@ export function AddCameraModal({ onClose, onDone }) {
 
   const beginPicker = async (preferredUser = '') => {
     clearTimer();
-    seqRef.current += 1;
+    const seq = ++seqRef.current;
+    const activeRegion = regionRef.current || 'cn';
     setStep('picker');
     setPickBusy(true);
     setDevices([]);
     setSelected(new Set());
     setSearch('');
     setPickStatus('登录成功，正在读取设备…');
-    rememberRegion(region);
+    rememberRegion(activeRegion);
     try {
-      if (!(await waitEngine())) throw new Error('引擎未恢复');
+      if (!(await waitEngine(seq))) {
+        if (!mountedRef.current || seq !== seqRef.current) return;
+        throw new Error('引擎未恢复');
+      }
+      if (!mountedRef.current || seq !== seqRef.current) return;
       let uid = preferredUser || '';
       if (!uid) {
         const usersRes = await fetch('/api/xiaomi', { cache: 'no-store' });
@@ -179,40 +173,49 @@ export function AddCameraModal({ onClose, onDone }) {
         const prev = (() => { try { return localStorage.getItem('imi.user') || ''; } catch { return ''; } })();
         if (Array.isArray(users)) uid = users.find((u) => u !== prev) || users[0] || '';
       }
+      if (!mountedRef.current || seq !== seqRef.current) return;
       uid = uid || (() => { try { return localStorage.getItem('imi.user') || ''; } catch { return ''; } })();
       if (!uid) throw new Error('没有读到账号信息');
       rememberUser(uid);
 
-      const res = await fetch(`/api/xiaomi?id=${encodeURIComponent(uid)}&region=${encodeURIComponent(region)}`, { cache: 'no-store' });
+      const res = await fetch(`/api/xiaomi?id=${encodeURIComponent(uid)}&region=${encodeURIComponent(activeRegion)}`, { cache: 'no-store' });
+      if (!mountedRef.current || seq !== seqRef.current) return;
       if (res.status === 404) throw new Error('该区域下没有可用摄像头');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json().catch(() => null);
-      const sources = Array.isArray(data?.sources) ? data.sources : [];
-      const hideBattery = state.settings.hideBattery !== false;
-      const rows = sources
-        .map((source) => ({ title: source?.name || '未命名摄像头', ...sourceFields(source) }))
-        .filter((row) => row.streamName)
-        .filter((row) => !hideBattery || !isBatteryModel(row.model))
-        .map((row) => ({ ...row, added: !!state.meta[row.streamName] || !!state.streams[row.streamName] }));
+      if (!mountedRef.current || seq !== seqRef.current) return;
+      const curState = stateRef.current;
+      const rows = prepareDeviceRows(data?.sources, {
+        hideBattery: curState.settings.hideBattery !== false,
+        meta: curState.meta,
+        streams: curState.streams,
+      });
+
+      if (rows.length > 0 && rows.every((row) => row.added)) {
+        toast('没有可添加的新设备');
+        onClose?.();
+        return;
+      }
 
       setDevices(rows);
       setSelected(new Set(rows.filter((row) => !row.added).map((row) => row.streamName)));
       setPickStatus(rows.length
-        ? (rows.some((row) => !row.added) ? `共 ${rows.length} 个设备，勾选后添加` : '没有可添加的新设备')
+        ? `共 ${rows.length} 个设备，勾选后添加`
         : '这个账号下没有摄像头');
     } catch (e) {
+      if (!mountedRef.current || seq !== seqRef.current) return;
       setPickStatus('读取设备失败：' + (e.message || '未知错误'));
     } finally {
-      setPickBusy(false);
+      if (mountedRef.current && seq === seqRef.current) setPickBusy(false);
     }
   };
 
   const poll = async (seq) => {
     timerRef.current = 0;
-    if (!sidRef.current || seq !== seqRef.current) return;
+    if (!mountedRef.current || !sidRef.current || seq !== seqRef.current) return;
     try {
       const st = await qrApi('/qr/status?sid=' + encodeURIComponent(sidRef.current));
-      if (seq !== seqRef.current) return;
+      if (!mountedRef.current || seq !== seqRef.current) return;
       const stateMap = {
         waiting: '请用设备厂商 App 扫码',
         scanned: '已扫码，请在手机上确认…',
@@ -230,7 +233,7 @@ export function AddCameraModal({ onClose, onDone }) {
       if (st.state === 'expired' || st.state === 'error' || st.state === 'unknown' || st.state === 'canceled') return;
       timerRef.current = setTimeout(() => poll(seq), st.state === 'scanned' ? 1000 : 1500);
     } catch {
-      if (seq !== seqRef.current) return;
+      if (!mountedRef.current || seq !== seqRef.current) return;
       setQr((q) => ({ ...q, status: '连接二维码服务失败，请刷新重试', error: true }));
     }
   };
@@ -241,17 +244,32 @@ export function AddCameraModal({ onClose, onDone }) {
     setQr({ src: '', status: '正在获取二维码…', error: false, ok: false });
     try {
       const data = await qrApi('/qr/new');
-      if (seq !== seqRef.current) { qrApi('/qr/cancel?sid=' + encodeURIComponent(data.sid)).catch(() => {}); return; }
+      if (!mountedRef.current || seq !== seqRef.current) {
+        fetch(QR_ORIGIN + '/qr/cancel?sid=' + encodeURIComponent(data.sid), { cache: 'no-store' }).catch(() => {});
+        return;
+      }
       sidRef.current = data.sid;
       setQr((q) => ({ ...q, src: QR_ORIGIN + '/qr/image?sid=' + encodeURIComponent(data.sid), status: '请用设备厂商 App 扫码' }));
       timerRef.current = setTimeout(() => poll(seq), 1500);
     } catch {
-      if (seq !== seqRef.current) return;
+      if (!mountedRef.current || seq !== seqRef.current) return;
       setQr((q) => ({ ...q, status: '二维码服务未启动，请重新打开应用或换账号密码登录', error: true }));
     }
   };
 
-  useEffect(() => { newQr(); return () => { ++seqRef.current; clearTimer(); if (sidRef.current) qrApi('/qr/cancel?sid=' + encodeURIComponent(sidRef.current)).catch(() => {}); }; }, []);
+  useEffect(() => {
+    mountedRef.current = true;
+    if (initialStep === 'login') newQr();
+    return () => {
+      mountedRef.current = false;
+      ++seqRef.current;
+      clearTimer();
+      const sid = sidRef.current;
+      sidRef.current = '';
+      if (sid) fetch(QR_ORIGIN + '/qr/cancel?sid=' + encodeURIComponent(sid), { cache: 'no-store' }).catch(() => {});
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Password login goes through the patched go2rtc API (same origin), not the
   // QR helper. 401 carries a {captcha|verify_phone|verify_email} challenge.
@@ -331,22 +349,22 @@ export function AddCameraModal({ onClose, onDone }) {
     setPickStatus('正在写入配置…');
     try {
       const metaPatch = {};
-      const uid = localStorage.getItem('imi.user') || '';
+      const uid = stateRef.current.user || (() => { try { return localStorage.getItem('imi.user') || ''; } catch { return ''; } })();
+      const activeRegion = regionRef.current || 'cn';
       for (const d of picked) {
         const src = PREFER_SD ? withSubtype(d.url, 'sd', d.model) : d.url;
         const res = await fetch(`/api/streams?name=${encodeURIComponent(d.streamName)}&src=${encodeURIComponent(src)}`, { method: 'PUT' });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         metaPatch[d.streamName] = {
           name: d.title, model: d.model, ip: d.ip, mac: d.mac, did: d.did,
-          src, user: uid, region, addedAt: Date.now(),
+          src, user: uid, region: activeRegion, addedAt: Date.now(),
           ...(PREFER_SD ? { quality: 'sd' } : {}),
         };
       }
       dispatch({ type: 'meta', patch: metaPatch, persist: true });
-      rememberRegion(region);
+      rememberRegion(activeRegion);
       setPickStatus('已添加，正在连接…');
       onDone?.();
-      toast('已添加摄像头');
     } catch (e) {
       setPickStatus('添加失败：' + (e.message || '未知错误'));
     } finally {

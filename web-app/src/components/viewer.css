@@ -14,13 +14,26 @@
   cursor: pointer;
 }
 .viewer-zoom-surface { position: absolute; inset: 0; transform-origin: center center; touch-action: none; }
-.viewer-zoom-surface.zoom-drag { cursor: grabbing; }
+.card-media.zoom-pan, .viewer-stage.zoom-pan { cursor: grab; }
+.card-media.zoom-drag, .viewer-stage.zoom-drag { cursor: grabbing !important; }
 .zoom-hud {
-  position: absolute; z-index: 4; left: 50%; top: 78px; transform: translateX(-50%);
-  padding: 5px 12px; border-radius: 999px; font-size: 10.5px; font-family: var(--font-mono);
-  color: #fff; background: rgba(0,0,0,.55); border: 1px solid rgba(255,255,255,.14);
-  pointer-events: none;
+  position: absolute; z-index: 6; top: 66px; right: 20px; left: auto; bottom: auto;
+  display: inline-flex; align-items: center; gap: 1px;
+  height: 28px; padding: 2px; border-radius: 999px; font-size: 11px; font-family: var(--font-mono);
+  color: #fff; background: rgba(14,16,20,.72); border: 1px solid rgba(255,255,255,.16);
+  backdrop-filter: blur(8px);
 }
+.zoom-hud.card-zoom-hud {
+  top: 10px; right: 10px; left: auto; bottom: auto;
+  height: 26px; padding: 2px; font-size: 10.5px;
+}
+.zoom-hud button {
+  min-width: 22px; height: 22px; padding: 0 6px; border: 0; border-radius: 999px;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: transparent; color: #fff; font-size: inherit; font-family: inherit; line-height: 1; cursor: pointer;
+}
+.zoom-hud button:hover { background: rgba(255,255,255,.16); }
+.zoom-hud button.at-fit { opacity: .78; }
 .viewer-scene-empty {
   position: absolute;
   inset: 0;
@@ -79,9 +92,8 @@
 }
 .viewer-actions button.on .rec-dot { background: #ff4d4f; border-color: #ff4d4f; }
 .quality-chip {
-  align-self: center; width: 34px; height: 34px; padding: 0; border-radius: 50%;
-  display: grid; place-items: center; font-size: 10px; font-weight: 650;
-  color: rgba(255,255,255,.9); flex: none;
+  align-self: center; font-size: 10.5px; font-weight: 650;
+  color: rgba(255,255,255,.88); flex: none;
 }
 
 .viewer-bottom {
@@ -184,12 +196,13 @@
 .seg { display: inline-flex; gap: 3px; padding: 3px; border-radius: var(--r-lg); background: var(--surface-2); }
 .seg button { min-width: 54px; min-height: 30px; padding: 0 12px; border: 0; border-radius: var(--r-md); background: transparent; color: var(--muted); font-size: 11.5px; font-weight: 550; }
 .seg button.on { background: var(--accent); color: var(--accent-foreground); }
-.layout-tiles { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+.layout-tiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .layout-tiles button { display: grid; place-items: center; gap: 5px; padding: 10px 4px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); color: var(--muted); font-size: 10px; }
 .layout-tiles button.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-soft-fg); }
 .settings-list { display: flex; flex-direction: column; }
 .settings-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 8px 0; border-bottom: 1px solid var(--separator); font-size: 12px; }
 .settings-row b { font-weight: 600; }
+.engine-ok { color: var(--success-soft-fg); font-weight: 600; }
 .settings-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 18px; }
 .link-btn { border: 0; background: transparent; color: var(--accent); font-size: 12px; cursor: pointer; }
 .muted { color: var(--muted); } .small { font-size: 10.5px; }
@@ -230,23 +243,46 @@
   .app-header { padding-left: calc(18px + env(safe-area-inset-left)); padding-right: calc(18px + env(safe-area-inset-right)); }
 }
 @media (pointer: coarse) {
-  .card-actions button { opacity: 1; width: 34px; height: 34px; }
-  .room-item { min-height: 48px; }
-  .seg button { min-height: 38px; }
-  .filmstrip button { min-height: 38px; }
+  .card-actions button, .card-actions .card-more-btn { opacity: 1; width: 28px; height: 28px; }
+  .room-item { min-height: 40px; }
+  .seg button { min-height: 36px; }
+  .filmstrip button { min-height: 36px; }
   .ptz-pad button { min-height: 38px; }
+}
+@media (pointer: coarse) and (min-width: 641px) {
+  .app-header { height: 48px; padding: 0 12px; gap: 8px; }
+  .brand-logo { width: 30px; height: 30px; }
+  .app-body { grid-template-columns: 152px minmax(0, 1fr); }
+  .sidebar { padding: 10px 8px; gap: 10px; }
+  .side-label { margin-bottom: 6px; }
+  .room-item { min-height: 38px; padding: 0 9px; gap: 8px; }
+  .stage { padding: 8px 12px 6px; gap: 6px; }
+  .stage-head h1 { font-size: 14.5px; }
+  .camera-grid { gap: 10px; }
+  .status-bar { height: 26px; font-size: 10px; }
 }
 @media (max-width: 640px) {
   .app-header .brand-text em, .header-divider, .app-header .chip { display: none; }
-  .app-body { grid-template-columns: 1fr; }
-  .sidebar { display: none; }
-  .stage { padding: 12px; }
+  .app-body { display: flex; flex-direction: column-reverse; }
+  .sidebar {
+    flex: none; padding: 8px 10px; border-right: 0; border-top: 1px solid var(--border);
+    gap: 8px; overflow: visible;
+  }
+  .sidebar-section .side-label, .sidebar-actions { display: none; }
+  .room-list { flex-direction: row; overflow-x: auto; gap: 4px; }
+  .room-item { width: auto; min-height: 36px; padding: 0 10px; flex: none; }
+  .sidebar-foot {
+    padding-top: 6px; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px;
+  }
+  .sidebar-icon-row { flex: 1; }
+  .sidebar-icon-btn { width: 100% !important; }
+  .stage { padding: 10px; flex: 1; min-height: 0; }
   .layout-tiles { grid-template-columns: repeat(3, 1fr); }
   .settings-drawer, .modal-card { max-height: 92vh; }
 }
 
-/* Wall mode: full-bleed grid, no chrome */
-.app-shell.wall .app-header, .app-shell.wall .sidebar, .app-shell.wall .stage-head, .app-shell.wall .status-bar { display: none; }
+/* Wall mode: full-bleed grid, pure video feeds without chrome or card bars */
+.app-shell.wall .app-header, .app-shell.wall .sidebar, .app-shell.wall .stage-head, .app-shell.wall .status-bar, .app-shell.wall .card-bar { display: none; }
 .app-shell.wall .app-body { grid-template-columns: 1fr; }
 .app-shell.wall .stage { padding: 6px; gap: 0; }
 .app-shell.wall .camera-grid { gap: 6px; }
@@ -264,9 +300,8 @@
 
 .viewer-still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; z-index: 1; }
 
-/* viewer slow hint + clickable quality chip */
+/* viewer slow hint */
 .viewer-slow { position: absolute; left: 50%; bottom: 18%; transform: translateX(-50%); z-index: 5; padding: 7px 14px; border-radius: 999px; background: rgba(0,0,0,.62); color: #fff; font-size: 11.5px; }
-button.quality-chip { border: 1px solid rgba(255,255,255,.2); background: rgba(255,255,255,.12); border-radius: 50%; cursor: pointer; }
 
 /* add-camera: region + device picker */
 .login-card.picker { width: min(560px, 96vw); }

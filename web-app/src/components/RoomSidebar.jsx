@@ -1,26 +1,26 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo } from 'react';
+import { Button } from '@heroui/react';
 import { useApp } from '../state/AppContext.jsx';
-import { roomIcon } from './Icons.jsx';
+import {
+  IconAuto, IconExpand, IconMoon, IconMute,
+  IconSettings, IconSort, IconSun, IconVolume,
+  roomIcon,
+} from './Icons.jsx';
 import { roomLabel } from '../lib/rooms.js';
-import { formatBytes, storageEstimate } from '../lib/storage.js';
 
-export default function RoomSidebar({ cameras, onSelectRoom }) {
-  const { state } = useApp();
-  const [estimate, setEstimate] = useState(null);
-
-  useEffect(() => {
-    let alive = true;
-    const load = async () => {
-      const next = await storageEstimate();
-      if (alive) setEstimate(next);
-    };
-    load();
-    const t = setInterval(load, 30000);
-    return () => {
-      alive = false;
-      clearInterval(t);
-    };
-  }, []);
+export default function RoomSidebar({
+  cameras,
+  onSelectRoom,
+  showSort = true,
+  onSort,
+  wall = false,
+  onToggleWall,
+  onSettings,
+  hasUpdate = false,
+}) {
+  const { state, dispatch, themeMode, cycleTheme } = useApp();
+  const MuteIcon = state.muted ? IconMute : IconVolume;
+  const ThemeIcon = themeMode === 'auto' ? IconAuto : themeMode === 'light' ? IconSun : IconMoon;
 
   // cameras: [{name, online, ...}] provided by the parent grid controller.
   const groups = useMemo(() => {
@@ -36,11 +36,6 @@ export default function RoomSidebar({ cameras, onSelectRoom }) {
   const scopeAll = state.settings.scope === 'all';
   const activeRoom = scopeAll ? '' : (state.settings.single ? roomLabel(state, state.settings.single) : '');
   const singleLayout = state.settings.layout === '1x1';
-
-  const usage = estimate?.usage || 0;
-  const quota = estimate?.quota || 0;
-  const percent = quota > 0 ? Math.min(100, Math.max(0, Math.round((usage / quota) * 100))) : 0;
-  const free = quota > 0 ? Math.max(0, quota - usage) : 0;
 
   return (
     <aside className="sidebar">
@@ -97,14 +92,54 @@ export default function RoomSidebar({ cameras, onSelectRoom }) {
       </div>
 
       <div className="sidebar-foot">
-        <div className="storage-card" title="应用在本机的缓存占用，不含另存到下载目录的文件">
-          <div className="storage-top">
-            <span>本机存储</span>
-            <b>{quota > 0 ? `${percent}%` : '—'}</b>
-          </div>
-          <div className="bar"><i style={{ width: `${percent}%` }} /></div>
-          <div className="storage-top storage-second"><span>已用</span><b>{formatBytes(usage)}</b></div>
-          <div className="storage-top storage-second"><span>可用</span><b>{quota > 0 ? formatBytes(free) : '—'}</b></div>
+        <div className="sidebar-icon-row">
+          <Button
+            isIconOnly
+            variant={state.muted ? 'ghost' : 'primary'}
+            size="sm"
+            className="sidebar-icon-btn"
+            aria-label={state.muted ? '全部静音' : '开启声音'}
+            title={state.muted ? '全部静音（点击开启声音）' : '开启声音（点击静音）'}
+            onPress={() => dispatch({ type: 'muted', value: !state.muted })}
+          >
+            <MuteIcon size={17} />
+          </Button>
+          <Button
+            isIconOnly
+            variant="ghost"
+            size="sm"
+            className="sidebar-icon-btn"
+            aria-label="切换主题"
+            title="切换主题"
+            onPress={cycleTheme}
+          >
+            <ThemeIcon size={17} />
+          </Button>
+          <Button
+            isIconOnly
+            variant="ghost"
+            size="sm"
+            className="sidebar-icon-btn settings-trigger"
+            aria-label="设置"
+            title={hasUpdate ? '设置（有新版本）' : '设置'}
+            onPress={() => onSettings?.()}
+          >
+            <IconSettings size={17} />
+            {hasUpdate && <i className="update-dot" aria-hidden="true" />}
+          </Button>
+        </div>
+
+        <div className="sidebar-actions">
+          {showSort && (
+            <button type="button" className="sidebar-action" onClick={onSort}>
+              <IconSort size={14} />
+              <span>排序</span>
+            </button>
+          )}
+          <button type="button" className={`sidebar-action${wall ? ' on' : ''}`} onClick={onToggleWall}>
+            <IconExpand size={14} />
+            <span>{wall ? '退出墙模式' : '墙模式'}</span>
+          </button>
         </div>
       </div>
     </aside>

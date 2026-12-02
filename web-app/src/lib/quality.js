@@ -35,11 +35,3 @@ export async function applyQuality(name, q, model, src, meta) {
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return { src: next, subtype };
 }
-
-/** Detect the model from a producer URL (xiaomi://...?model=xxx). */
-export function modelFromUrl(url) {
-  try {
-    const u = new URL(url);
-    return u.searchParams.get('model') || '';
-  } catch { return ''; }
-}

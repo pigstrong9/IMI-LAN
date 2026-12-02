@@ -1,11 +1,12 @@
 // API client — ported verbatim from web/app.js.
+import { timeoutSignal } from './utils.js';
 
 /** Detect fnOS gateway mode (gateway sets service=imi-gateway & auth=true). */
 export async function detectGatewayMode() {
   try {
     const res = await fetch('/__imi/health', {
       cache: 'no-store',
-      signal: AbortSignal.timeout(2500),
+      signal: timeoutSignal(2500),
     });
     if (!res.ok) return false;
     const data = await res.json();

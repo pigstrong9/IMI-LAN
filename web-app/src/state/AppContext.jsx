@@ -10,6 +10,10 @@ const AppContext = createContext(null);
 
 migrateLegacySettings();
 
+function loadString(key, fallback = '') {
+  try { return localStorage.getItem(key) || fallback; } catch { return fallback; }
+}
+
 function initialState() {
   return {
     engine: null,
@@ -17,8 +21,8 @@ function initialState() {
     gateway: false,
     streams: {},
     meta: loadJSON('imi.meta', {}),
-    region: localStorage.getItem('imi.region') || 'cn',
-    user: localStorage.getItem('imi.user') || '',
+    region: loadString('imi.region', 'cn'),
+    user: loadString('imi.user', ''),
     muted: loadJSON('imi.muted', true),
     cards: new Map(),       // name -> card controller (imperative, kept in a Map)
     pageHidden: false,
@@ -68,7 +72,7 @@ function reducer(state, action) {
     }
     case 'muted': {
       const muted = !!action.value;
-      localStorage.setItem('imi.muted', JSON.stringify(muted));
+      try { localStorage.setItem('imi.muted', JSON.stringify(muted)); } catch { /* storage disabled or full */ }
       return { ...state, muted };
     }
     case 'streams':
@@ -114,9 +118,9 @@ export function AppProvider({ children }) {
   useEffect(() => {
     if (typeof matchMedia === 'undefined') return undefined;
     const mq = matchMedia('(prefers-color-scheme: dark)');
-    const handler = (e) => {
+    const handler = () => {
       // Shell-provided value takes priority; see theme.js shellDark.
-      setSystemDark(e.matches);
+      setSystemDark(resolvedDark('auto'));
     };
     mq.addEventListener?.('change', handler);
     return () => mq.removeEventListener?.('change', handler);

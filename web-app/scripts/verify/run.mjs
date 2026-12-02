@@ -30,21 +30,23 @@ if (!existsSync(resolve(APP, '../web/index.html'))) {
   console.error('web/ not built. Run `npm run build:release` (or at least `npm run build`) first.');
   process.exit(1);
 }
-const mock = await startMock();
-if (!mock.helperPort) {
-  await mock.close();
-  console.error('helper port 19841 is busy. Close Electron/dev helper before running verify.');
-  process.exit(1);
-}
-const base = `http://127.0.0.1:${mock.webPort}/`;
-const api = (path) => fetch(`http://127.0.0.1:${mock.webPort}${path}`).then((r) => r.json());
-const session = await launch({
-  port: EDGE_PORT,
-  profileDir: resolve(OUT, 'profile'),
-  url: base,
-  width: 1440,
-  height: 900,
-});
+let mock = null;
+let session = null;
+let exitCode = 1;
+try {
+  mock = await startMock();
+  if (!mock.helperPort) {
+    console.error('helper port 19841 is busy. Close Electron/dev helper before running verify.');
+  } else {
+  const base = `http://127.0.0.1:${mock.webPort}/`;
+  const api = (path) => fetch(`http://127.0.0.1:${mock.webPort}${path}`).then((r) => r.json());
+  session = await launch({
+    port: EDGE_PORT,
+    profileDir: resolve(OUT, 'profile'),
+    url: base,
+    width: 1440,
+    height: 900,
+  });
 
 // ---------- page helpers ----------
 const js = (expr) => session.eval(expr);
@@ -315,8 +317,14 @@ async function s_viewer_quality() {
   await seed({ quality: 'sd' });
   await js(`document.querySelector('.camera-card [aria-label="全屏查看"]')?.click()`);
   await session.waitFor(`!!document.querySelector('.viewer')`);
-  const round = await js(`(() => { const b=document.querySelector('.viewer .quality-chip'); if(!b) return null; const r=b.getBoundingClientRect(); return {w:Math.round(r.width),h:Math.round(r.height),radius:getComputedStyle(b).borderRadius}; })()`);
-  record('查看器画质按钮为圆形', !!round && round.w === round.h && /50%|17px/.test(round.radius), JSON.stringify(round));
+  const shape = await js(`(() => {
+    const b=document.querySelector('.viewer .quality-chip');
+    const peer=document.querySelector('.viewer .viewer-actions button');
+    if(!b || !peer) return null;
+    const r=b.getBoundingClientRect();
+    return { w: Math.round(r.width), h: Math.round(r.height), radius: getComputedStyle(b).borderRadius, peerRadius: getComputedStyle(peer).borderRadius };
+  })()`);
+  record('查看器画质按钮与同行按钮样式一致', !!shape && shape.w === shape.h && shape.radius === shape.peerRadius, JSON.stringify(shape));
   const seq = await maxSeq();
   await js(`document.querySelector('.viewer .quality-chip')?.click()`);
   await sleep(1100);
@@ -690,13 +698,16 @@ const report = [
   '- 外部更新 API（api.github.com）',
 ].join('\n');
 
-writeFileSync(resolve(OUT, 'report.md'), report);
-writeFileSync(resolve(OUT, 'report.json'), JSON.stringify({ results, errors, failedScenarios }, null, 2));
-console.log(`\nreport -> ${resolve(OUT, 'report.md')}`);
-
-await session.close();
-await mock.close();
-try {
-  rmSync(resolve(OUT, 'profile'), { recursive: true, force: true, maxRetries: 5, retryDelay: 400 });
-} catch { /* Edge may still hold the profile on Windows; harmless */ }
-process.exit(passed === results.length ? 0 : 1);
+  writeFileSync(resolve(OUT, 'report.md'), report);
+  writeFileSync(resolve(OUT, 'report.json'), JSON.stringify({ results, errors, failedScenarios }, null, 2));
+  console.log(`\nreport -> ${resolve(OUT, 'report.md')}`);
+  exitCode = passed === results.length ? 0 : 1;
+  }
+} finally {
+  if (session) { try { await session.close(); } catch { /* noop */ } }
+  if (mock) { try { await mock.close(); } catch { /* noop */ } }
+  try {
+    rmSync(resolve(OUT, 'profile'), { recursive: true, force: true, maxRetries: 5, retryDelay: 400 });
+  } catch { /* Edge may still hold the profile on Windows; harmless */ }
+}
+process.exit(exitCode);

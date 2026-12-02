@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Dropdown } from '@heroui/react';
 import VideoStreamElement, { pickPlayerMode } from '../player/VideoStreamElement.jsx';
 import { IS_TAURI, HAS_SHELL } from '../lib/platform.js';
-import { IconMute, IconVolume, IconShot, IconExpand, IconCamera, IconPause, IconPlay, IconTrash, IconZoom, IconPtz } from './Icons.jsx';
+import { IconMute, IconVolume, IconShot, IconExpand, IconCamera, IconPause, IconPlay, IconTrash, IconZoom, IconPtz, IconMore } from './Icons.jsx';
 import { snapshot } from '../lib/utils.js';
-import { rememberStill } from '../lib/stills.js';
+import { getStill, rememberStill } from '../lib/stills.js';
 import { useApp } from '../state/AppContext.jsx';
 import { usePtzProbe } from '../state/useAppEngine.js';
 import { useZoom } from '../state/useZoom.js';
@@ -40,9 +41,13 @@ function ScenePlaceholder({ variant, name }) {
   );
 }
 
-function Signal({ level = 0 }) {
+function Signal({ level = 0, ip = '', rate = null }) {
+  const parts = [`链路质量 ${level}/5`];
+  if (rate != null) parts.push(`${rate.toFixed(2)} Mbps`);
+  if (ip) parts.push(`IP ${ip}`);
+  const tip = parts.join(' · ');
   return (
-    <span className="signal" title={`链路质量 ${level}/5`}>
+    <span className="signal" title={tip}>
       {[1, 2, 3, 4, 5].map((i) => (
         <i key={i} className={i <= level ? 'on' : ''} style={{ height: 4 + i * 1.6 }} />
       ))}
@@ -50,7 +55,7 @@ function Signal({ level = 0 }) {
   );
 }
 
-export default function CameraCard({ camera, onOpen, onStateChange, onDelete, onQuality, onOpenPtz, demo = false }) {
+export default function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, onQuality, onOpenPtz, demo = false }) {
   const { toast, state, dispatch } = useApp();
   const playerRef = useRef(null);
   const [status, setStatus] = useState('connecting'); // connecting | live | err | timeout
@@ -67,23 +72,47 @@ export default function CameraCard({ camera, onOpen, onStateChange, onDelete, on
   const ptzOk = !!ptzSpec?.spec?.supported && Array.isArray(ptzSpec.spec.dirs) && ptzSpec.spec.dirs.length > 0;
 
   const [zoomOn, setZoomOn] = useState(false);
-  const { surfaceRef: zoomSurfaceRef, zoomed: cardZoomed, hud: zoomHud } = useZoom(zoomOn);
+  const {
+    surfaceRef: zoomSurfaceRef,
+    targetRef: zoomTargetRef,
+    zoomed: cardZoomed,
+    scale: zoomScale,
+    hudVisible: zoomHudVisible,
+    zoomBy,
+    reset: zoomReset,
+  } = useZoom(zoomOn, { onExit: () => setZoomOn(false) });
+
+  const toggleZoom = () => {
+    setZoomOn((prev) => {
+      const next = !prev;
+      if (next) toast('缩放模式：滚轮/双指缩放，拖动平移，双击复位并退出（平时可 Ctrl+滚轮缩放、Ctrl+拖动平移）');
+      return next;
+    });
+  };
 
   const variant = camera.variant || 'living';
   const displayName = state.meta[camera.name]?.name || camera.name;
   const togglePause = () => dispatch({ type: 'paused', name: camera.name, add: !paused });
 
-  // Legacy: double-click (desktop) or single tap (touch) opens the viewer.
+  // Double-click (desktop) or double-tap (touch) enters fullscreen with chrome hidden.
+  const lastTapRef = useRef(0);
   const openFromSurface = (e) => {
-    if (zoomOn) return;
-    if (e?.target?.closest?.('button, .card-actions, .paused-mask')) return;
+    if (zoomOn || cardZoomed) return;
+    if (e?.target?.closest?.('button, .card-actions, .paused-mask, .zoom-hud')) return;
+    lastTapRef.current = 0;
     onOpen?.(camera, 'surface');
   };
-  const openOnTap = (e) => {
-    if (zoomOn) return;
-    if (e?.target?.closest?.('button, .card-actions, .paused-mask')) return;
+  const handleTouchTap = (e) => {
+    if (zoomOn || cardZoomed) return;
+    if (e?.target?.closest?.('button, .card-actions, .paused-mask, .zoom-hud')) return;
     if (typeof matchMedia === 'undefined' || !matchMedia('(pointer: coarse)').matches) return;
-    onOpen?.(camera, 'surface');
+    const now = Date.now();
+    if (now - lastTapRef.current < 340) {
+      lastTapRef.current = 0;
+      onOpen?.(camera, 'surface');
+    } else {
+      lastTapRef.current = now;
+    }
   };
 
   const retry = useCallback(() => {
@@ -174,18 +203,6 @@ export default function CameraCard({ camera, onOpen, onStateChange, onDelete, on
     return () => window.removeEventListener('imi-signal', onSignal);
   }, [camera.name]);
 
-  // Live OSD clock (legacy tickClock).
-  const [clock, setClock] = useState('');
-  useEffect(() => {
-    const tick = () => {
-      const d = new Date();
-      setClock(`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}:${String(d.getSeconds()).padStart(2,'0')}`);
-    };
-    tick();
-    const t = setInterval(tick, 1000);
-    return () => clearInterval(t);
-  }, []);
-
   const doSnapshot = () => {
     const video = playerRef.current?.video;
     if (!video) { toast('画面还没准备好', true); return; }
@@ -197,29 +214,47 @@ export default function CameraCard({ camera, onOpen, onStateChange, onDelete, on
   };
 
   // Keep the <video> in sync with global mute (legacy applyMute).
+  // Switching muted changes `media` (video vs video,audio), which recreates
+  // the player; reset ready/status so the badge reflects reconnection.
+  const prevMuted = useRef(muted);
   useEffect(() => {
     const v = playerRef.current?.video;
     if (v) v.muted = muted;
-  }, [muted, ready]);
+    if (prevMuted.current !== muted) {
+      prevMuted.current = muted;
+      if (!paused) {
+        setReady(false);
+        setStatus('connecting');
+      }
+    }
+  }, [muted, ready, paused]);
 
   const badge = paused
     ? <span className="state-pill">已暂停</span>
     : status === 'live'
-    ? <span className="live-pill"><i />LIVE</span>
+    ? (compact ? null : <span className="live-pill"><i />LIVE</span>)
     : status === 'err' || status === 'timeout'
       ? (
         <button type="button" className="state-pill err" title={`${errorText || '连接超时'}，点击重试`} onClick={retry}>
-          {status === 'timeout' ? '连接超时' : '连接失败'}
+          {status === 'timeout' ? '超时' : '失败'}
         </button>
       )
       : slow
-        ? <span className="state-pill wait">连接较慢…</span>
+        ? <span className="state-pill wait">较慢…</span>
         : <span className="state-pill wait">连接中</span>;
+
+  const onMoreAction = (key) => {
+    const act = String(key);
+    if (act === 'ptz') onOpenPtz?.(camera);
+    else if (act === 'shot') doSnapshot();
+    else if (act === 'zoom') toggleZoom();
+    else if (act === 'delete') onDelete?.(camera);
+  };
 
   return (
     <article className={`camera-card${status === 'live' ? ' live' : ''}${paused ? ' paused' : ''}`} data-name={camera.name}>
-      <div className="card-media" onDoubleClick={openFromSurface} onClick={openOnTap}>
-        <div ref={zoomSurfaceRef} className="card-zoom-surface">
+      <div ref={zoomSurfaceRef} className="card-media" onDoubleClick={openFromSurface} onClick={handleTouchTap}>
+        <div ref={zoomTargetRef} className="card-zoom-surface">
           {!demo && !paused && (
             <VideoStreamElement
               ref={playerRef}
@@ -229,7 +264,7 @@ export default function CameraCard({ camera, onOpen, onStateChange, onDelete, on
               media={muted ? 'video' : 'video,audio'}
               muted={muted}
               visibilityCheck={state.settings.keepAlive === false}
-              contain={state.settings.fit === 'contain'}
+              contain={state.settings.display === 'fit'}
               reloadKey={attempt}
               onStatus={handleStatus}
               onMode={handleMode}
@@ -237,7 +272,8 @@ export default function CameraCard({ camera, onOpen, onStateChange, onDelete, on
               onError={handleError}
             />
           )}
-          {!ready && !paused && <ScenePlaceholder variant={variant} name={displayName} />}
+          {!ready && !paused && getStill(camera.name) && <img className="card-still" src={getStill(camera.name)} alt="" />}
+          {!ready && !paused && !getStill(camera.name) && <ScenePlaceholder variant={variant} name={displayName} />}
         </div>
         {paused && (
           <div className="paused-mask">
@@ -245,43 +281,82 @@ export default function CameraCard({ camera, onOpen, onStateChange, onDelete, on
             <span>已暂停</span>
           </div>
         )}
-        {zoomOn && zoomHud && <div className="zoom-hud card-zoom-hud">{zoomHud}</div>}
+        {zoomHudVisible && (
+          <div className="zoom-hud card-zoom-hud" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+            <button type="button" aria-label="缩小" onClick={() => zoomBy(1 / 1.25)}>−</button>
+            <button type="button" aria-label="复位" className={!cardZoomed ? 'at-fit' : ''} onClick={() => { zoomReset(); setZoomOn(false); }}>{Math.round(zoomScale * 100)}%</button>
+            <button type="button" aria-label="放大" onClick={() => zoomBy(1.25)}>+</button>
+          </div>
+        )}
       </div>
 
       <div className="card-bar">
         <div className="card-info">
-          <div className="card-title">
+          <div className="card-title" title={camera.ip ? `${displayName} · IP ${camera.ip}${mode ? ` · ${mode}` : ''}` : displayName}>
+            {compact && status === 'live' && !paused && <i className="card-live-dot" aria-label="在线" />}
             <b>{displayName}</b>
-            <span className="mono">
-              {status === 'err' && errorText
-                ? friendlyError(errorText)
-                : status === 'timeout'
-                  ? '摄像头无响应（局域网超时）'
-                  : `${clock} · ${camera.ip || '局域网'} · ${mode || 'RTC'}`}
-            </span>
+            {status === 'err' && errorText ? (
+              <span className="card-sub err mono">{friendlyError(errorText)}</span>
+            ) : status === 'timeout' ? (
+              <span className="card-sub err mono">局域网超时</span>
+            ) : (
+              <span className="card-ip mono">{camera.ip || ''}</span>
+            )}
           </div>
           {badge}
         </div>
-        <span className="card-meta mono"><Signal level={signal} />{rate != null ? rate.toFixed(2) : '—'} Mbps</span>
+        <span className="card-meta mono">
+          <Signal level={signal} ip={camera.ip} rate={rate} />
+        </span>
         <span className="card-actions">
           <button type="button" title={paused ? '继续播放' : '暂停'} aria-label={paused ? '继续播放' : '暂停'} onClick={togglePause}>
-            {paused ? <IconPlay size={15} /> : <IconPause size={15} />}
+            {paused ? <IconPlay size={14} /> : <IconPause size={14} />}
           </button>
           <button type="button" className="quality-tool" title="切换画质" aria-label="切换画质"
             onClick={() => onQuality?.(quality === 'hd' ? 'sd' : 'hd')}>
             {quality === 'hd' ? '高清' : '流畅'}
           </button>
           <button type="button" title={muted ? '开启声音' : '静音'} aria-label={muted ? '开启声音' : '静音'} onClick={toggleMute}>
-            {muted ? <IconMute size={15} /> : <IconVolume size={15} />}
+            {muted ? <IconMute size={14} /> : <IconVolume size={14} />}
           </button>
-          <button type="button" title="截图" aria-label="截图" onClick={doSnapshot}><IconShot size={15} /></button>
-          <button type="button" title="缩放/平移" aria-label="缩放/平移" aria-pressed={zoomOn}
-            className={zoomOn ? 'on' : ''} onClick={() => setZoomOn((z) => !z)}><IconZoom size={15} /></button>
-          {ptzOk && (
-            <button type="button" title="云台控制" aria-label="云台控制" onClick={() => onOpenPtz?.(camera)}><IconPtz size={15} /></button>
+          {!compact && (
+            <>
+              <button type="button" title="截图" aria-label="截图" onClick={doSnapshot}><IconShot size={14} /></button>
+              <button type="button" title="缩放/平移（平时可 Ctrl+滚轮缩放）" aria-label="缩放/平移" aria-pressed={zoomOn}
+                className={zoomOn ? 'on' : ''} onClick={toggleZoom}><IconZoom size={14} /></button>
+              {ptzOk && (
+                <button type="button" title="云台控制" aria-label="云台控制" onClick={() => onOpenPtz?.(camera)}><IconPtz size={14} /></button>
+              )}
+            </>
           )}
-          <button type="button" title="全屏查看" aria-label="全屏查看" onClick={() => onOpen?.(camera, 'button')}><IconExpand size={15} /></button>
-          <button type="button" title="删除摄像头" aria-label="删除摄像头" onClick={() => onDelete?.(camera)}><IconTrash size={15} /></button>
+          <button type="button" title="全屏查看" aria-label="全屏查看" onClick={() => onOpen?.(camera, 'button')}><IconExpand size={14} /></button>
+          {compact ? (
+            <Dropdown>
+              <Dropdown.Trigger className="card-more-btn" aria-label="更多操作" title="更多操作">
+                <IconMore size={14} />
+              </Dropdown.Trigger>
+              <Dropdown.Popover placement="top end">
+                <Dropdown.Menu aria-label="更多操作" onAction={onMoreAction}>
+                  {ptzOk && (
+                    <Dropdown.Item id="ptz" textValue="云台控制">
+                      <span className="card-menu-item"><IconPtz size={14} />云台控制</span>
+                    </Dropdown.Item>
+                  )}
+                  <Dropdown.Item id="shot" textValue="截图">
+                    <span className="card-menu-item"><IconShot size={14} />截图</span>
+                  </Dropdown.Item>
+                  <Dropdown.Item id="zoom" textValue={zoomOn ? '退出缩放' : '缩放/平移'}>
+                    <span className="card-menu-item"><IconZoom size={14} />{zoomOn ? '退出缩放' : '缩放/平移'}</span>
+                  </Dropdown.Item>
+                  <Dropdown.Item id="delete" textValue="删除摄像头" variant="danger">
+                    <span className="card-menu-item danger"><IconTrash size={14} />删除摄像头</span>
+                  </Dropdown.Item>
+                </Dropdown.Menu>
+              </Dropdown.Popover>
+            </Dropdown>
+          ) : (
+            <button type="button" title="删除摄像头" aria-label="删除摄像头" onClick={() => onDelete?.(camera)}><IconTrash size={14} /></button>
+          )}
         </span>
       </div>
     </article>

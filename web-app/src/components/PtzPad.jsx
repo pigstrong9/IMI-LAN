@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp } from '../state/AppContext.jsx';
+import { streamDid } from '../state/useAppEngine.js';
 import { haptic } from '../lib/utils.js';
 
 // Ported verbatim from web/app.js PTZ constants.
@@ -38,7 +39,7 @@ function flipDir(dir, flip) {
  * configured step length, with a 15s hard cap and immediate stop on blur.
  */
 export default function PtzPad({ cameraName, spec, onCollapse }) {
-  const { state, toast } = useApp();
+  const { state, stateRef, toast } = useApp();
   const dirInfo = spec?.spec || {};
   const supported = Array.isArray(dirInfo.dirs) ? dirInfo.dirs : [];
   const channel = dirInfo.channel || '';
@@ -52,24 +53,34 @@ export default function PtzPad({ cameraName, spec, onCollapse }) {
   const movingRef = useRef(false);
   const movePromiseRef = useRef(Promise.resolve());
   const activeRef = useRef(null);
+  const inFlightRef = useRef(0);
+  const mountedRef = useRef(true);
   const [active, setActive] = useState('');
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
 
   const stepMs = () => PTZ_STEP_DELAY[Math.round(Number(state.settings.ptzStep) || 1)] ?? 0;
 
   const sendStop = useCallback(() => {
     if (!cameraName || channel !== 'miss') return Promise.resolve();
     const send = () => {
+      const s = stateRef.current;
       const q = new URLSearchParams({
-        name: cameraName, move: 'stop', region: state.region || 'cn',
+        name: cameraName, move: 'stop', region: s.region || 'cn',
       });
-      if (state.user) q.set('id', state.user);
+      const did = streamDid(s, cameraName);
+      if (did) q.set('did', did);
+      if (s.user) q.set('id', s.user);
       return fetch('/ptz?' + q.toString(), { cache: 'no-store', keepalive: true }).catch(() => {});
     };
     const prev = movePromiseRef.current || Promise.resolve();
     movePromiseRef.current = null;
     return prev.then(send, send);
-  }, [cameraName, channel, state.region, state.user]);
+  }, [cameraName, channel, stateRef]);
 
   const clearTimers = useCallback(() => {
     clearTimeout(timers.current.press);
@@ -101,11 +112,15 @@ export default function PtzPad({ cameraName, spec, onCollapse }) {
 
   const sendMove = (dir) => {
     if (!cameraName) return;
-    const real = flipDir(dir, state.settings.ptzFlip);
+    const s = stateRef.current;
+    const real = flipDir(dir, s.settings.ptzFlip);
     const q = new URLSearchParams({
-      name: cameraName, move: real, region: state.region || 'cn',
+      name: cameraName, move: real, region: s.region || 'cn',
     });
-    if (state.user) q.set('id', state.user);
+    const did = streamDid(s, cameraName);
+    if (did) q.set('did', did);
+    if (s.user) q.set('id', s.user);
+    inFlightRef.current += 1;
     setBusy(true);
     const task = fetch('/ptz?' + q.toString(), { cache: 'no-store' })
       .then(async (res) => {
@@ -120,7 +135,10 @@ export default function PtzPad({ cameraName, spec, onCollapse }) {
           toast('云台指令失败：' + (e.message || '请重试'), true);
         }
       })
-      .finally(() => setBusy(false));
+      .finally(() => {
+        inFlightRef.current = Math.max(0, inFlightRef.current - 1);
+        if (mountedRef.current && inFlightRef.current === 0) setBusy(false);
+      });
     movePromiseRef.current = task;
   };
 

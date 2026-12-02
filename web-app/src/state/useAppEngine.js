@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from './AppContext.jsx';
+import { QR_ORIGIN, wakeHelper } from '../lib/platform.js';
+import { mergeDeviceMeta } from '../lib/devices.js';
 import { saveMeta } from '../lib/storage.js';
 import { timeoutSignal } from '../lib/utils.js';
 
@@ -35,10 +37,57 @@ export function useAppEngine(onStreams) {
   const { stateRef, dispatch } = useApp();
   const samples = useRef(new Map());
   const lastRoomsAt = useRef(0);
+  const lastMetaSyncAt = useRef(0);
   const forceRooms = useRef(false);
+  const forceMeta = useRef(false);
+  const pendingForce = useRef(false);
 
   useEffect(() => {
     let alive = true;
+
+    // Restore account ID from go2rtc when localStorage was cleared (legacy restoreUser).
+    const restoreUser = async () => {
+      if (stateRef.current.user) return stateRef.current.user;
+      try {
+        const res = await fetch('/api/xiaomi', { cache: 'no-store' });
+        if (!res.ok) return '';
+        const users = await res.json().catch(() => []);
+        if (!alive || !Array.isArray(users) || !users.length) return '';
+        const uid = String(users[0]);
+        try { localStorage.setItem('imi.user', uid); } catch { /* noop */ }
+        dispatch({ type: 'patch', patch: { user: uid } });
+        return uid;
+      } catch {
+        return '';
+      }
+    };
+
+    // Sync device names/IP/model from go2rtc /api/xiaomi (legacy syncDeviceMeta).
+    const syncDeviceMeta = async (streamNames, force = false) => {
+      if (!streamNames.length) return;
+      const missingName = streamNames.some((n) => !stateRef.current.meta[n]?.name);
+      const now = Date.now();
+      if (!force && !missingName) return;
+      if (!force && now - lastMetaSyncAt.current < 30000) return;
+      lastMetaSyncAt.current = now;
+      const uid = await restoreUser();
+      if (!uid || !alive) return;
+      try {
+        const region = stateRef.current.region || 'cn';
+        const res = await fetch(
+          `/api/xiaomi?id=${encodeURIComponent(uid)}&region=${encodeURIComponent(region)}`,
+          { cache: 'no-store', signal: timeoutSignal(15000) },
+        );
+        if (!res.ok || !alive) return;
+        const data = await res.json().catch(() => null);
+        if (!alive || !Array.isArray(data?.sources)) return;
+        const { changed, meta } = mergeDeviceMeta(data.sources, stateRef.current.meta, streamNames);
+        if (changed) {
+          saveMeta(meta);
+          dispatch({ type: 'meta', patch: meta, persist: false });
+        }
+      } catch { /* engine/cloud temporarily unavailable */ }
+    };
 
     // Engine identity + version
     const checkEngine = async () => {
@@ -76,14 +125,16 @@ export function useAppEngine(onStreams) {
     // Runs on every refresh but the helper caches cloud data for 10 min,
     // so this is cheap. Populates state.roomData + localStorage imi.rooms.
     const syncRooms = async () => {
+      const force = forceRooms.current;
+      forceRooms.current = false;
+      if (stateRef.current.pageHidden && !force) return null;
       try {
+        await wakeHelper();
         const params = new URLSearchParams({ region: stateRef.current.region || 'cn' });
         const user = stateRef.current.user;
         if (user) params.set('id', user);
-        const force = forceRooms.current;
-        forceRooms.current = false;
         if (force) params.set('force', '1');
-        const res = await fetch(`http://127.0.0.1:19841/rooms?${params}`, { cache: 'no-store', signal: timeoutSignal(25000) });
+        const res = await fetch(`${QR_ORIGIN}/rooms?${params}`, { cache: 'no-store', signal: timeoutSignal(25000) });
         const data = await res.json().catch(() => null);
         if (!res.ok || !data?.ok || !Array.isArray(data.devices)) return null;
         if (!alive) return null;
@@ -132,14 +183,19 @@ export function useAppEngine(onStreams) {
       if (!alive) return;
       dispatch({ type: 'streams', streams: data || {} });
 
+      const names = Object.keys(data || {});
+      const doForceMeta = forceMeta.current;
+      forceMeta.current = false;
+      await syncDeviceMeta(names, doForceMeta);
+
       // Rooms refresh at most once per minute (helper caches 10min anyway).
       const now0 = Date.now();
       let freshRooms = null;
       if (now0 - lastRoomsAt.current > 60000) {
         lastRoomsAt.current = now0;
         freshRooms = await syncRooms();
+        if (!freshRooms) lastRoomsAt.current = now0 - 45000; // retry sooner on failure
       }
-      const names = Object.keys(data || {});
       syncNicknames(names, freshRooms);
       onStreams?.(data || {});
 
@@ -163,16 +219,33 @@ export function useAppEngine(onStreams) {
     };
 
     // Never overlap two polls: /rooms can take up to 25s on a cold helper.
+    // Queue a follow-up run if a manual force-refresh arrives mid-poll.
     let running = false;
     const refresh = async () => {
       if (running) return;
       running = true;
-      try { await refreshInner(); } finally { running = false; }
+      try {
+        await refreshInner();
+      } finally {
+        running = false;
+        if (alive && pendingForce.current) {
+          pendingForce.current = false;
+          refresh();
+        }
+      }
     };
     const onRefresh = (ev) => {
       lastRoomsAt.current = 0;
-      if (ev?.detail?.force) forceRooms.current = true;
-      refresh();
+      lastMetaSyncAt.current = 0;
+      if (ev?.detail?.force) {
+        forceRooms.current = true;
+        forceMeta.current = true;
+      }
+      if (running) {
+        pendingForce.current = true;
+      } else {
+        refresh();
+      }
     };
     window.addEventListener('imi-refresh', onRefresh);
     refresh();
@@ -198,6 +271,9 @@ export function usePtzProbe(name) {
     setSpec(null);
     if (!name) return;
     const q = new URLSearchParams({ name, region: stateRef.current.region || 'cn' });
+    const did = streamDid(stateRef.current, name);
+    if (did) q.set('did', did);
+    if (stateRef.current.user) q.set('id', stateRef.current.user);
     fetch('/ptz/spec?' + q.toString(), { cache: 'no-store' })
       .then((r) => r.json().catch(() => null))
       .then((data) => { if (my === seq.current && data?.ok) setSpec(data); })

@@ -42,6 +42,7 @@ export const IconZoom = (p) => <Svg {...p}><circle cx="10.5" cy="10.5" r="6" /><
 export const IconPtz = (p) => <Svg {...p}><path d="M12 5v14M5 12h14M12 5l-2 2M12 5l2 2M12 19l-2-2M12 19l2-2M5 12l2-2M5 12l2 2M19 12l-2-2M19 12l-2 2" /></Svg>;
 export const IconPause = (p) => <Svg {...p}><rect x="7" y="5" width="3.2" height="14" rx="1" /><rect x="13.8" y="5" width="3.2" height="14" rx="1" /></Svg>;
 export const IconPlay = (p) => <Svg {...p}><path d="M8 5.5v13l11-6.5-11-6.5Z" /></Svg>;
+export const IconMore = (p) => <Svg {...p}><circle cx="5.5" cy="12" r="1.4" fill="currentColor" stroke="none" /><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" /><circle cx="18.5" cy="12" r="1.4" fill="currentColor" stroke="none" /></Svg>;
 
 export function roomIcon(label) {
   if (/卧|床|主卧|次卧/.test(label)) return IconBed;

@@ -10,8 +10,18 @@ const repoRoot = resolve(appRoot, '..');
 const outDir = resolve(appRoot, '.verify');
 mkdirSync(outDir, { recursive: true });
 
-const legacy = execFileSync('git', ['show', 'HEAD:web/app.js'], { cwd: repoRoot, encoding: 'utf8' });
-const legacyIndex = execFileSync('git', ['show', 'HEAD:web/index.html'], { cwd: repoRoot, encoding: 'utf8' });
+function readLegacy(relPath) {
+  for (const ref of ['main', 'HEAD~1', 'HEAD']) {
+    try {
+      const content = execFileSync('git', ['show', `${ref}:${relPath}`], { cwd: repoRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+      if (relPath === 'web/app.js' && content.split('\n').length < 100) continue;
+      return { ref, content };
+    } catch { /* try next ref */ }
+  }
+  return { ref: 'HEAD', content: execFileSync('git', ['show', `HEAD:${relPath}`], { cwd: repoRoot, encoding: 'utf8' }) };
+}
+
+const { ref: legacyRef, content: legacy } = readLegacy('web/app.js');
 
 function walk(dir) {
   return readdirSync(dir).flatMap((name) => {
@@ -52,7 +62,7 @@ check('接口', '密码登录 POST /api/xiaomi', 'postLogin()', has(srcWithoutTe
 check('接口', '网关健康 /__imi/health', 'detectGatewayMode()', usedOutside('detectGatewayMode', ['state', 'components', 'App.jsx']).length > 0, 'api.js 有定义，但只有测试页用');
 check('接口', '网关登出 /__imi/logout', 'btnGatewayLogout', has(srcWithoutTests, /__imi\/logout/));
 check('接口', '二维码助手 /qr/*', 'qrApi()', has(srcWithoutTests, /\/qr\/(new|status|image|cancel)/));
-check('接口', '房间数据 /rooms', 'syncRooms()', has(srcWithoutTests, /127\.0\.0\.1:19841\/rooms/));
+check('接口', '房间数据 /rooms', 'syncRooms()', has(srcWithoutTests, /QR_ORIGIN[\s\S]*\/rooms/));
 check('接口', '强制刷新房间 force=1', 'syncRooms(force)', has(srcWithoutTests, /force/));
 
 // ---- persistence ----
@@ -101,7 +111,6 @@ check('播放器', 'PTZ 方向盘/反转/步长', 'ptzMountPad()', has(srcWithou
 // ---- settings / misc ----
 check('设置', '主题（自动/亮/暗）', 'cycleTheme()', has(srcWithoutTests, /cycleTheme|THEME_ORDER/));
 check('设置', '后台休眠 / 保持连接 / 屏幕常亮', 'setBgSleep/setKeepAlive/setKeepScreen', has(srcWithoutTests, /bgSleep|keepAlive|keepScreen/));
-check('设置', '存储占用', '本机存储', has(srcWithoutTests, /storageEstimate/));
 check('设置', '检查更新', 'updateRow/updateStatus', has(srcWithoutTests, /checkUpdate/));
 check('设置', '更新下载/跳转', 'update link', has(srcWithoutTests, /updateInfo\.url|查看更新/));
 check('设置', '窗口比例 fill/fit + 16:9/4:3', 'boxAspect()/fitGrid()', has(srcWithoutTests, /--card-ar|data-fit|display.*'fit'/));
@@ -112,7 +121,7 @@ const failures = checks.filter((c) => !c.ok);
 const byGroup = [...new Set(checks.map((c) => c.group))];
 
 let md = `# 新旧功能对照（自动审计）\n\n`;
-md += `- 旧版来源：\`git show HEAD:web/app.js\`（${legacy.split('\n').length} 行）\n`;
+md += `- 旧版来源：\`git show ${legacyRef}:web/app.js\`（${legacy.split('\n').length} 行）\n`;
 md += `- 新版来源：\`web-app/src\`（${srcFiles.length} 个文件）\n`;
 md += `- 结果：${checks.length} 项，通过 ${checks.length - failures.length}，缺口/待确认 ${failures.length}\n\n`;
 for (const group of byGroup) {
@@ -132,3 +141,4 @@ md += keys.map((k) => `- \`${k}\``).join('\n') + '\n';
 writeFileSync(resolve(outDir, 'feature-audit.md'), md);
 console.log(`feature audit: ${checks.length - failures.length}/${checks.length} present -> .verify/feature-audit.md`);
 for (const f of failures) console.log(`MISSING  [${f.group}] ${f.name}${f.note ? ' — ' + f.note : ''}`);
+if (failures.length) process.exitCode = 1;

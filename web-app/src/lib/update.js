@@ -3,11 +3,21 @@
 
 const REPO = 'pigstrong9/IMI-LAN';
 const API_LATEST = `https://api.github.com/repos/${REPO}/releases/latest`;
-const RELEASES_PAGE = `https://github.com/${REPO}/releases/latest`;
+export const RELEASES_PAGE = `https://github.com/${REPO}/releases/latest`;
 const CHECK_TIMEOUT_MS = 8000;
 const MIRROR_TIMEOUT_MS = 12000;
 const API_SOURCES = ['', 'https://gh-proxy.com/'];
 const LAST_OK_KEY = 'imi.update.lastApiSource';
+
+export function openReleases(url = RELEASES_PAGE) {
+  const win = window.open(url, '_blank');
+  if (win) {
+    try { win.opener = null; } catch { /* noop */ }
+  } else {
+    // Electron / popup blockers may return null; navigate in place so user always has an exit.
+    location.href = url;
+  }
+}
 
 export function parseVer(tag) {
   if (typeof tag !== 'string') return null;
@@ -62,17 +72,23 @@ async function fetchFromSource(prefix) {
   } finally { clearTimeout(timer); }
 }
 
-/** Returns { available, tag, url } or throws if all sources fail. */
-export async function checkUpdate() {
-  const local = appVersion();
-  if (!local) return { available: false, reason: 'no-local-version' };
-  let lastErr;
-  for (const prefix of promotedSources()) {
-    try {
-      const tag = await fetchFromSource(prefix);
-      try { localStorage.setItem(LAST_OK_KEY, prefix); } catch {}
-      return { available: isNewer(tag, local), tag, current: local, url: RELEASES_PAGE };
-    } catch (e) { lastErr = e; }
-  }
-  throw lastErr || new Error('all sources failed');
+let inFlight = null;
+
+/** Returns { available, tag, current, url, reason? } or throws if all sources fail. */
+export function checkUpdate() {
+  if (inFlight) return inFlight;
+  inFlight = (async () => {
+    const local = appVersion();
+    if (!local) return { available: false, reason: 'no-local-version', url: RELEASES_PAGE };
+    let lastErr;
+    for (const prefix of promotedSources()) {
+      try {
+        const tag = await fetchFromSource(prefix);
+        try { localStorage.setItem(LAST_OK_KEY, prefix); } catch {}
+        return { available: isNewer(tag, local), tag, current: local, url: RELEASES_PAGE };
+      } catch (e) { lastErr = e; }
+    }
+    throw lastErr || new Error('all sources failed');
+  })().finally(() => { inFlight = null; });
+  return inFlight;
 }

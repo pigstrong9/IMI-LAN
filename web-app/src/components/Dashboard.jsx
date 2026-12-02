@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button } from '@heroui/react';
 import AppHeader from './AppHeader.jsx';
 import RoomSidebar from './RoomSidebar.jsx';
 import CameraGrid from './CameraGrid.jsx';
@@ -7,23 +6,19 @@ import StatusBar from './StatusBar.jsx';
 import Viewer from './Viewer.jsx';
 import SettingsDrawer from './SettingsDrawer.jsx';
 import { AddCameraModal, ConfirmDialog, SortModal } from './Modals.jsx';
-import { IconSort } from './Icons.jsx';
 import { useApp } from '../state/AppContext.jsx';
 import { useAppEngine } from '../state/useAppEngine.js';
 import { useAppFeatures, useSwipeSwitch, useWallMode } from '../state/useAppFeatures.js';
 import { applyQuality } from '../lib/quality.js';
-import { checkUpdate } from '../lib/update.js';
+import { checkUpdate, openReleases, RELEASES_PAGE } from '../lib/update.js';
 import { LAYOUT_LABELS, layoutSpec, pickVisibleCameras } from '../lib/layout.js';
 import { cameraOnline, roomLabel } from '../lib/rooms.js';
+import { hasAddableDevice, mergeDeviceMeta } from '../lib/devices.js';
+import { clearStills } from '../lib/stills.js';
+import { saveMeta } from '../lib/storage.js';
 import { isBatteryModel } from '../lib/utils.js';
 
 const SCENES = ['living', 'bed', 'door', 'yard'];
-
-function streamModel(producer) {
-  const m = (producer?.url || '').match(/model=([^&]+)/);
-  if (!m) return '';
-  try { return decodeURIComponent(m[1]); } catch { return m[1]; }
-}
 
 function streamMeta(producer, saved) {
   const url = producer?.url || '';
@@ -55,11 +50,12 @@ export default function Dashboard() {
   const [viewerPtz, setViewerPtz] = useState(false);
   const [viewerChromeHidden, setViewerChromeHidden] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
-  const [showAdd, setShowAdd] = useState(false);
+  const [addModal, setAddModal] = useState(null); // null | { step: 'login' } | { step: 'picker', sources }
   const [showSort, setShowSort] = useState(false);
   const [confirm, setConfirm] = useState('');
   const [confirmAction, setConfirmAction] = useState(null);
   const [updateInfo, setUpdateInfo] = useState(null);
+  const [updateBannerOpen, setUpdateBannerOpen] = useState(false);
   const stageBodyRef = useRef(null);
 
   const onStreams = useCallback((data) => {
@@ -91,12 +87,34 @@ export default function Dashboard() {
 
   // Silent update notification (only when a newer release exists).
   useEffect(() => {
-    const onUpdate = (e) => setUpdateInfo(e.detail);
+    const onUpdate = (e) => {
+      setUpdateInfo(e.detail);
+      setUpdateBannerOpen(true);
+    };
     window.addEventListener('imi-update', onUpdate);
     return () => window.removeEventListener('imi-update', onUpdate);
   }, []);
 
-  const { wall, toggle: toggleWall } = useWallMode();
+  const { wall, exit: exitWall, toggle: toggleWall } = useWallMode();
+
+  // Android shell back button hook (MainActivity.kt calls window.__imiBack()).
+  const backStateRef = useRef({});
+  backStateRef.current = {
+    confirm, addModal, showSort, showSettings, viewerIndex, wall, exitWall,
+  };
+  useEffect(() => {
+    window.__imiBack = () => {
+      const b = backStateRef.current;
+      if (b.confirm) { setConfirm(''); setConfirmAction(null); return true; }
+      if (b.addModal) { setAddModal(null); return true; }
+      if (b.showSort) { setShowSort(false); return true; }
+      if (b.showSettings) { setShowSettings(false); return true; }
+      if (b.viewerIndex !== null) { setViewerIndex(null); return true; }
+      if (b.wall) { b.exitWall(); return true; }
+      return false;
+    };
+    return () => { delete window.__imiBack; };
+  }, []);
 
   // Per-card live state drives the sidebar counts and the status bar.
   const onCardState = useCallback((name, status) => {
@@ -115,6 +133,12 @@ export default function Dashboard() {
     ? roomLabel(state, state.settings.single)
     : '';
 
+  const scopedCameras = useMemo(() => {
+    if (!roomKey) return camerasWithState;
+    const scoped = camerasWithState.filter((cam) => roomLabel(state, cam.name) === roomKey);
+    return scoped.length ? scoped : camerasWithState;
+  }, [camerasWithState, roomKey, state]);
+
   const visible = useMemo(() => pickVisibleCameras(camerasWithState, {
     layout: state.settings.layout,
     single: state.settings.single,
@@ -125,23 +149,44 @@ export default function Dashboard() {
   // Keep the selected camera inside the current room / stream list.
   useEffect(() => {
     if (!cameras.length) return;
-    const pool = roomKey ? cameras.filter((cam) => roomLabel(state, cam.name) === roomKey) : cameras;
+    const cur = stateRef.current;
+    const pool = roomKey ? cameras.filter((cam) => roomLabel(cur, cam.name) === roomKey) : cameras;
     if (!pool.length) return;
     if (!pool.some((cam) => cam.name === state.settings.single)) {
       dispatch({ type: 'settings', patch: { single: pool[0].name } });
     }
-  }, [cameras, roomKey, state, dispatch]);
+  }, [cameras, roomKey, state.meta, state.roomData, state.settings.single, stateRef, dispatch]);
 
-  // Single-window swipe switching (legacy bindSwipeSwitch).
+  // Single-window step switching (touch swipe + ↑/↓/←/→ keyboard shortcuts).
   const swipeStep = useCallback((dir) => {
-    const list = visible.length ? visible : camerasWithState;
+    const list = scopedCameras;
     if (list.length < 2) return;
     const current = state.settings.single || list[0]?.name;
     const i = list.findIndex((c) => c.name === current);
     const next = list[(Math.max(0, i) + dir + list.length) % list.length];
     dispatch({ type: 'settings', patch: { single: next.name } });
-  }, [camerasWithState, dispatch, state.settings.single, visible]);
-  useSwipeSwitch({ enabled: state.settings.layout === '1x1' && viewerIndex === null, onStep: swipeStep, containerRef: stageBodyRef });
+  }, [scopedCameras, dispatch, state.settings.single]);
+  const singleActive = state.settings.layout === '1x1'
+    && viewerIndex === null && !showSettings && !addModal && !showSort && !confirm;
+  useSwipeSwitch({ enabled: singleActive, onStep: swipeStep, containerRef: stageBodyRef });
+
+  useEffect(() => {
+    if (!singleActive) return undefined;
+    const onKey = (ev) => {
+      if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      const tag = document.activeElement?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (ev.key === 'ArrowUp' || ev.key === 'ArrowLeft') {
+        ev.preventDefault();
+        swipeStep(-1);
+      } else if (ev.key === 'ArrowDown' || ev.key === 'ArrowRight') {
+        ev.preventDefault();
+        swipeStep(1);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [singleActive, swipeStep]);
 
   // Quality switch: apply to all cameras via PUT /api/streams (legacy ensureDefaultQuality/applyQuality).
   const changeQuality = useCallback(async (q) => {
@@ -149,7 +194,8 @@ export default function Dashboard() {
     for (const cam of cameras) {
       const src = state.streamUrls[cam.name]
         || state.meta[cam.name]?.src
-        || (state.streams[cam.name]?.producers?.[0]?.url || '').replace(/^xiaomi:/, 'xiaomi:');
+        || state.streams[cam.name]?.producers?.[0]?.url
+        || '';
       if (!src || !src.startsWith('xiaomi:')) continue;
       try {
         const r = await applyQuality(cam.name, q, cam.model || state.meta[cam.name]?.model, src, state.meta[cam.name]);
@@ -173,11 +219,12 @@ export default function Dashboard() {
     }
   }, [state.meta, state.streamUrls, state.streams, dispatch, toast]);
 
-  // Clear all streams (real: PUT delete each).
+  // Clear all streams (real: DELETE each).
   const doClear = useCallback(async () => {
     for (const cam of cameras) {
       try { await fetch(`/api/streams?src=${encodeURIComponent(cam.name)}`, { method: 'DELETE' }); } catch {}
     }
+    clearStills();
     dispatch({ type: 'metaReplace', meta: {} });
     dispatch({ type: 'pausedReplace', names: [] });
     dispatch({ type: 'settings', patch: { cameraOrder: [] } });
@@ -191,16 +238,73 @@ export default function Dashboard() {
       const r = await checkUpdate();
       if (r.available) {
         setUpdateInfo(r);
+        setUpdateBannerOpen(true);
         toast(`发现新版本 ${r.tag}`);
       } else if (r.reason === 'no-local-version') {
-        toast('当前环境无法检查更新', true);
+        setUpdateInfo({ available: false, fallback: true, url: r.url || RELEASES_PAGE });
+        toast('当前环境无法自动比对版本，可点击前往发布页');
       } else {
+        setUpdateInfo(null);
+        setUpdateBannerOpen(false);
         toast('已是最新版本');
       }
     } catch (e) {
+      setUpdateInfo({ available: false, fallback: true, url: RELEASES_PAGE });
       toast('检查更新失败：' + (e.message || '网络错误'), true);
     }
   }, [toast]);
+
+  // Pre-check existing account before opening the modal (mirrors legacy openAdd).
+  const openAdd = useCallback(async () => {
+    const cur = stateRef.current;
+    let uid = cur.user;
+    if (!uid) {
+      try {
+        const uRes = await fetch('/api/xiaomi', { cache: 'no-store' });
+        const users = uRes.ok ? await uRes.json().catch(() => []) : [];
+        if (Array.isArray(users) && users.length) {
+          uid = String(users[0]);
+          try { localStorage.setItem('imi.user', uid); } catch { /* noop */ }
+          dispatch({ type: 'patch', patch: { user: uid } });
+        }
+      } catch { /* fallback to login */ }
+    }
+    if (!uid) {
+      setAddModal({ step: 'login' });
+      return;
+    }
+    try {
+      const res = await fetch(
+        `/api/xiaomi?id=${encodeURIComponent(uid)}&region=${encodeURIComponent(cur.region || 'cn')}`,
+        { cache: 'no-store' },
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json().catch(() => null);
+      const sources = Array.isArray(data?.sources) ? data.sources : [];
+      const merged = mergeDeviceMeta(sources, cur.meta, Object.keys(cur.streams || {}));
+      if (merged.changed) {
+        saveMeta(merged.meta);
+        dispatch({ type: 'meta', patch: merged.meta, persist: false });
+      }
+      const addable = hasAddableDevice(sources, {
+        hideBattery: cur.settings.hideBattery !== false,
+        meta: merged.meta,
+        streams: cur.streams,
+      });
+      if (!addable) {
+        toast('没有可添加的新设备');
+        return;
+      }
+      setAddModal({ step: 'picker', sources });
+    } catch {
+      setAddModal({ step: 'login' });
+    }
+  }, [stateRef, dispatch, toast]);
+
+  const openRelogin = useCallback(() => {
+    setShowSettings(false);
+    setAddModal({ step: 'login' });
+  }, []);
 
   const onReimport = useCallback(() => {
     window.dispatchEvent(new CustomEvent('imi-refresh', { detail: { force: true } }));
@@ -245,8 +349,9 @@ export default function Dashboard() {
 
   // Persist layout changes made while a room is active.
   useEffect(() => {
-    const s = state.settings;
-    const key = s.scope === 'all' ? 'all' : (s.single ? roomLabel(state, s.single) : '');
+    const cur = stateRef.current;
+    const s = cur.settings;
+    const key = s.scope === 'all' ? 'all' : (s.single ? roomLabel(cur, s.single) : '');
     if (!key) return;
     const layouts = s.roomLayouts || {};
     if (layouts[key] === s.layout) return;
@@ -255,56 +360,64 @@ export default function Dashboard() {
       patch: { roomLayouts: { ...layouts, [key]: s.layout } },
       persist: true,
     });
-  }, [state, dispatch]);
+  }, [state.settings.scope, state.settings.single, state.settings.layout, state.settings.roomLayouts, state.meta, state.roomData, stateRef, dispatch]);
 
   const onlineCount = camerasWithState.filter((c) => c.online).length;
+  const scopedOnlineCount = scopedCameras.filter((c) => c.online).length;
   const title = state.settings.scope === 'all'
     ? '全部摄像头'
     : (state.settings.single ? roomLabel(state, state.settings.single) : '摄像头');
   const spec = layoutSpec(state.settings.layout);
-  const slotHint = spec.limit && camerasWithState.length > visible.length
-    ? `显示 ${visible.length}/${camerasWithState.length} 路`
+  const slotHint = spec.limit && scopedCameras.length > visible.length
+    ? `显示 ${visible.length}/${scopedCameras.length} 路`
     : `${visible.length} 路`;
-  // Viewer/filmstrip follow the same room+layout filter as the grid.
-  const viewerList = visible.length ? visible : cameras;
+  // In 1x1 layout, let the viewer step across all cameras in the active scope.
+  const viewerList = state.settings.layout === '1x1'
+    ? (scopedCameras.length ? scopedCameras : cameras)
+    : (visible.length ? visible : cameras);
 
   return (
     <div className={`app-shell${wall ? ' wall' : ''}${state.settings.pinCardControls === false ? ' no-pin' : ''}`}>
       <AppHeader
-        onAdd={() => setShowAdd(true)}
-        onSettings={() => setShowSettings(true)}
+        onAdd={openAdd}
         onLayoutChange={(next) => toast(`已切换为${LAYOUT_LABELS[next] || next}`)}
       />
       <div className="app-body">
-        <RoomSidebar cameras={camerasWithState} onSelectRoom={selectRoom} />
+        <RoomSidebar
+          cameras={camerasWithState}
+          onSelectRoom={selectRoom}
+          showSort={state.settings.layout !== '1x1'}
+          onSort={() => setShowSort(true)}
+          wall={wall}
+          onToggleWall={toggleWall}
+          onSettings={() => setShowSettings(true)}
+          hasUpdate={!!updateInfo?.available}
+        />
         <section className="stage">
           <div className="stage-head">
-            <div>
-              <h1>{title}</h1>
-              <p>{camerasWithState.length} 台设备 · {onlineCount} 台在线 · {slotHint}</p>
-            </div>
-            <div className="stage-tools">
-              {state.settings.layout !== '1x1' && (
-                <Button variant="ghost" size="sm" onPress={() => setShowSort(true)}><IconSort size={15} />排序</Button>
-              )}
-              <Button variant="ghost" size="sm" onPress={toggleWall}>{wall ? '退出墙模式' : '墙模式'}</Button>
-            </div>
+            <h1>{title}</h1>
+            <p>{scopedCameras.length} 台设备 · {scopedOnlineCount} 台在线 · {slotHint}</p>
           </div>
           <div className="stage-body" ref={stageBodyRef}>
             <CameraGrid
               cameras={visible}
               layout={state.settings.layout}
+              wall={wall}
               onOpen={(cam, source = 'button') => {
+                const idx = viewerList.findIndex((c) => c.name === cam.name);
+                if (idx < 0) return;
                 setViewerPtz(false);
                 setViewerChromeHidden(source === 'surface');
-                setViewerIndex(viewerList.findIndex((c) => c.name === cam.name));
+                setViewerIndex(idx);
               }}
               onOpenPtz={(cam) => {
+                const idx = viewerList.findIndex((c) => c.name === cam.name);
+                if (idx < 0) return;
                 setViewerPtz(true);
                 setViewerChromeHidden(false);
-                setViewerIndex(viewerList.findIndex((c) => c.name === cam.name));
+                setViewerIndex(idx);
               }}
-              onAdd={() => setShowAdd(true)}
+              onAdd={openAdd}
               onCardState={onCardState}
               onDelete={askDeleteCamera}
               onQuality={(cam, q) => changeCameraQuality(cam, q)}
@@ -327,7 +440,8 @@ export default function Dashboard() {
           onCheckUpdate={doCheckUpdate}
           onClear={() => askConfirm('确定清空所有摄像头？此操作不可撤销。', doClear)}
           onQuality={changeQuality}
-          onRelogin={() => { setShowSettings(false); setShowAdd(true); }}
+          onRelogin={openRelogin}
+          updateInfo={updateInfo}
         />
       )}
       {showSort && (
@@ -335,19 +449,24 @@ export default function Dashboard() {
           onSave={(names) => { dispatch({ type: 'settings', patch: { cameraOrder: names } }); setShowSort(false); toast('顺序已保存'); }}
           onClose={() => setShowSort(false)} />
       )}
-      {showAdd && <AddCameraModal onClose={() => setShowAdd(false)} onDone={() => {
-        setShowAdd(false);
-        window.dispatchEvent(new CustomEvent('imi-refresh', { detail: { force: true } }));
-        toast('设备列表已更新');
-      }} />}
+      {addModal && <AddCameraModal
+        initialStep={addModal.step}
+        initialSources={addModal.sources || null}
+        onClose={() => setAddModal(null)}
+        onDone={() => {
+          setAddModal(null);
+          window.dispatchEvent(new CustomEvent('imi-refresh', { detail: { force: true } }));
+          toast('已添加摄像头');
+        }}
+      />}
       <ConfirmDialog message={confirm}
         onCancel={() => { setConfirm(''); setConfirmAction(null); }}
         onConfirm={() => { const a = confirmAction; setConfirm(''); setConfirmAction(null); a?.(); }} />
-      {updateInfo && (
+      {updateBannerOpen && updateInfo?.available && (
         <div className="update-toast">
           <span>发现新版本 {updateInfo.tag}（当前 {updateInfo.current}）</span>
-          <button type="button" onClick={() => window.open(updateInfo.url, '_blank', 'noopener')}>查看更新</button>
-          <button type="button" aria-label="关闭" onClick={() => setUpdateInfo(null)}>✕</button>
+          <button type="button" onClick={() => openReleases(updateInfo.url)}>查看更新</button>
+          <button type="button" aria-label="关闭" onClick={() => setUpdateBannerOpen(false)}>✕</button>
         </div>
       )}
     </div>

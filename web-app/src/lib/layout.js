@@ -27,6 +27,20 @@ export function layoutSpec(layout) {
   return LAYOUT_SPEC[layout] || LAYOUT_SPEC['2x2'];
 }
 
+// Keep in sync with `.card-bar { min-height: 36px; }` in dashboard.css.
+export const CARD_BAR_H = 36;
+
+export function gridCardMetrics(W, H, cols, rows, gap = 14, ar = 16 / 9, barH = CARD_BAR_H) {
+  const safeCols = Math.max(1, cols || 1);
+  const safeRows = Math.max(1, rows || 1);
+  const availH = Math.max(0, H - gap * (safeRows - 1));
+  const maxMediaH = Math.max(90, availH / safeRows - barH);
+  const byWidth = Math.max(160, (W - gap * (safeCols - 1)) / safeCols);
+  const width = Math.max(160, Math.floor(Math.min(byWidth, maxMediaH * ar)));
+  const mediaH = width / ar;
+  return { width, mediaH, rowH: mediaH + barH };
+}
+
 export function gridRows(spec, visibleCount) {
   const cols = spec.cols || 1;
   // Fixed-slot layouts keep their slot grid even when fewer cameras are visible

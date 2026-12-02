@@ -1,5 +1,6 @@
 // Platform detection — ported verbatim from the top of web/app.js.
 // These flags decide player mode, QR helper origin, fullscreen API and window chrome.
+import { timeoutSignal } from './utils.js';
 
 const params = new URLSearchParams(location.search);
 
@@ -38,7 +39,7 @@ export async function wakeHelper() {
   try {
     await fetch(`http://127.0.0.1:${CTL_PORT}/helper/wake`, {
       cache: 'no-store',
-      signal: AbortSignal.timeout(6000),
+      signal: timeoutSignal(6000),
     });
   } catch { /* helper not running */ }
 }
@@ -48,7 +49,7 @@ export function sleepHelper() {
   helperWakeAt = 0;
   fetch(`http://127.0.0.1:${CTL_PORT}/helper/sleep`, {
     cache: 'no-store',
-    signal: AbortSignal.timeout(2000),
+    signal: timeoutSignal(2000),
   }).catch(() => {});
 }
 
@@ -64,8 +65,3 @@ export function requestWebFullscreen(el) {
 export function exitWebFullscreen() {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 }
-
-export const platform = {
-  IS_TAURI, QR_ORIGIN, CTL_PORT, IS_APP, PREFER_SD, HAS_SHELL, IMI_WIN,
-  wakeHelper, sleepHelper, setNativeFullscreen, requestWebFullscreen, exitWebFullscreen,
-};

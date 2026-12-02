@@ -40,47 +40,15 @@ export function initialSettings() {
 }
 
 export function saveSettings(settings) {
-  localStorage.setItem('imi.settings', JSON.stringify(settings));
+  try { localStorage.setItem('imi.settings', JSON.stringify(settings)); } catch { /* storage disabled or full */ }
 }
 
 export function savePaused(paused) {
-  localStorage.setItem('imi.paused', JSON.stringify([...paused]));
+  try { localStorage.setItem('imi.paused', JSON.stringify([...paused])); } catch { /* storage disabled or full */ }
 }
 
 export function saveMeta(meta) {
-  localStorage.setItem('imi.meta', JSON.stringify(meta));
-}
-
-// ---- Local storage accounting -------------------------------------------------
-// The sidebar card used to show a hard-coded 68% / 1.2 GB. Keep two honest
-// numbers instead: the browser origin's real cache usage, and the size of
-// recordings this app wrote today (saved through the browser download flow).
-
-const RECORDING_KEY = 'imi.recordings';
-
-function todayStamp() {
-  const d = new Date();
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-}
-
-export function noteRecording(bytes) {
-  const size = Number(bytes) || 0;
-  if (size <= 0) return;
-  try {
-    const all = loadJSON(RECORDING_KEY, {});
-    const key = todayStamp();
-    all[key] = (Number(all[key]) || 0) + size;
-    localStorage.setItem(RECORDING_KEY, JSON.stringify(all));
-  } catch { /* storage may be disabled */ }
-  try { window.dispatchEvent(new Event('imi-recording')); } catch { /* noop */ }
-}
-
-export function todayRecordedBytes() {
-  try {
-    return Number(loadJSON(RECORDING_KEY, {})[todayStamp()]) || 0;
-  } catch {
-    return 0;
-  }
+  try { localStorage.setItem('imi.meta', JSON.stringify(meta)); } catch { /* storage disabled or full */ }
 }
 
 export function formatBytes(bytes) {
@@ -108,8 +76,12 @@ export async function storageEstimate() {
  * Mirrors the memV1 guard at the top of legacy app.js.
  */
 export function migrateLegacySettings() {
-  if (localStorage.getItem('imi.memV1')) return;
-  localStorage.setItem('imi.memV1', '1');
+  try {
+    if (localStorage.getItem('imi.memV1')) return;
+    localStorage.setItem('imi.memV1', '1');
+  } catch {
+    return;
+  }
   const settings = initialSettings();
   if (settings.keepAlive !== false) {
     settings.keepAlive = false;

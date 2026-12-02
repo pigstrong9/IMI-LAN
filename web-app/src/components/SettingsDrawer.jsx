@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { Button, Switch } from '@heroui/react';
 import { useApp } from '../state/AppContext.jsx';
-import { IS_APP, HAS_SHELL, PREFER_SD } from '../lib/platform.js';
+import { HAS_SHELL, PREFER_SD } from '../lib/platform.js';
 import { copyText, maskUser } from '../lib/utils.js';
+import { openReleases } from '../lib/update.js';
 import { THEME_ORDER } from '../lib/theme.js';
 import { useFocusTrap } from '../state/useAppFeatures.js';
 import { LAYOUT_ICONS, IconRefresh } from './Icons.jsx';
@@ -50,7 +51,7 @@ function Section({ title, children, hint }) {
   );
 }
 
-export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, onLogout, onQuality, onCheckUpdate, onRelogin }) {
+export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, onQuality, onCheckUpdate, onRelogin, updateInfo }) {
   const { state, dispatch, applyTheme, toast } = useApp();
   const [tab, setTab] = useState(state.settings.setTab || 'display');
   const s = state.settings;
@@ -135,9 +136,28 @@ export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, o
 
           {tab === 'more' && <>
             <div className="settings-list">
-              <div className="settings-row"><span>检查更新</span><button type="button" className="link-btn" onClick={() => (onCheckUpdate ? onCheckUpdate() : toast('当前环境无法检查更新', true))}>点击检查</button></div>
+              <div className="settings-row">
+                <span>检查更新</span>
+                {updateInfo?.available ? (
+                  <button type="button" className="link-btn" onClick={() => openReleases(updateInfo.url)}>
+                    发现新版 {updateInfo.tag} · 查看
+                  </button>
+                ) : updateInfo?.fallback ? (
+                  <button type="button" className="link-btn" onClick={() => openReleases(updateInfo.url)}>
+                    查看发布页
+                  </button>
+                ) : (
+                  <button type="button" className="link-btn" onClick={() => (onCheckUpdate ? onCheckUpdate() : toast('当前环境无法检查更新', true))}>
+                    点击检查
+                  </button>
+                )}
+              </div>
+              <div className="settings-row">
+                <span>引擎状态</span>
+                <span className={state.engineOK ? 'engine-ok' : 'muted'}>{state.engineOK ? '已连接' : '正在连接…'}</span>
+              </div>
               <div className="settings-row"><span>引擎版本</span>
-                <button type="button" className="link-btn mono" onClick={() => copyText(String(state.engine || ''), toast)}>{state.engine || '—'}</button>
+                <button type="button" className="link-btn mono" onClick={() => copyText(String(state.engine || ''), toast)}>GO2RTC {state.engine || '—'}</button>
               </div>
               <div className="settings-row"><span>当前账号</span>
                 <button type="button" className="link-btn" onClick={() => copyText(state.user, toast)}>{maskUser(state.user)}</button>
@@ -174,9 +194,7 @@ export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, o
               <Button variant="outline" size="sm" onPress={onReimport}><IconRefresh size={14} />重新读取设备</Button>
               <Button variant="danger" size="sm" onPress={onClear}>清空所有摄像头</Button>
               {onRelogin && <Button variant="outline" size="sm" onPress={onRelogin}>切换账号 / 重新登录</Button>}
-              {onLogout && <Button variant="ghost" size="sm" onPress={onLogout}>退出登录</Button>}
             </div>
-            {IS_APP && <p className="muted small">桌面版提示：若连不上，试试「修复网络权限」批处理。</p>}
             {PREFER_SD && <p className="muted small">安卓版默认走子码流，更省电。</p>}
           </>}
         </div>

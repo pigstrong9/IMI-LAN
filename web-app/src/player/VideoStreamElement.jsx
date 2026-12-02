@@ -1,4 +1,4 @@
-import React, { forwardRef, useEffect, useImperativeHandle, useRef } from 'react';
+import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 
 // Ensure the custom element is defined. video-stream.js imports video-rtc.js
 // itself and calls customElements.define('video-stream', ...). This module is
@@ -28,7 +28,7 @@ function ensureRegistered() {
     const script = document.createElement('script');
     script.type = 'module';
     const v = appAssetVersion();
-    script.src = '/video-stream.js' + (v ? '?v=' + encodeURIComponent(v) : '');
+    script.src = './video-stream.js' + (v ? '?v=' + encodeURIComponent(v) : '');
     script.onload = () => resolve();
     script.onerror = () => {
       loadPromise = null;
@@ -79,6 +79,7 @@ const VideoStreamElement = forwardRef(function VideoStreamElement(
   const hostRef = useRef(null);
   const elRef = useRef(null);
   const apiRef = useRef(null);
+  const [bgSleeping, setBgSleeping] = useState(false);
 
   // Latest props in refs — listeners are bound once and must not capture stale state.
   const cb = useRef({});
@@ -94,9 +95,23 @@ const VideoStreamElement = forwardRef(function VideoStreamElement(
     destroy: () => apiRef.current?.destroy(),
   }), []);
 
+  // Background sleep/wake: dispose detaches <video-stream> from the DOM, so we
+  // toggle state and let the mount effect cleanly tear down and recreate it.
+  useEffect(() => {
+    const onBg = (ev) => setBgSleeping(!!ev.detail?.sleeping);
+    window.addEventListener('imi-bg', onBg);
+    return () => window.removeEventListener('imi-bg', onBg);
+  }, []);
+
+  // Update object-fit in place without tearing down the active stream.
+  useEffect(() => {
+    const v = elRef.current?.video;
+    if (v) v.style.objectFit = contain ? 'contain' : 'cover';
+  }, [contain]);
+
   useEffect(() => {
     const host = hostRef.current;
-    if (!host || !name) return undefined;
+    if (!host || !name || bgSleeping) return undefined;
 
     let cancelled = false;
 
@@ -183,7 +198,6 @@ const VideoStreamElement = forwardRef(function VideoStreamElement(
           clearTimeout(waitCap);
           el.removeEventListener('playstatus', handleStatus);
           el.removeEventListener('playmode', handleMode);
-          window.removeEventListener('imi-bg', onBg);
           try { el.dispose?.(); } catch { /* noop */ }
           if (el.parentNode) el.remove();
         },
@@ -193,15 +207,6 @@ const VideoStreamElement = forwardRef(function VideoStreamElement(
       host.appendChild(el);
       const setSrc = () => { if (alive()) el.src = '/api/ws?src=' + encodeURIComponent(name); };
       queueMicrotask(setSrc);
-
-      // Background sleep: releases producers after 2min hidden (legacy behaviour).
-      // Dashboard only emits the event when bgSleep is enabled.
-      const onBg = (ev) => {
-        if (!alive()) return;
-        if (ev.detail?.sleeping) { try { el.dispose?.(); } catch {} }
-        else setSrc();
-      };
-      window.addEventListener('imi-bg', onBg);
     };
 
     setup();
@@ -212,11 +217,10 @@ const VideoStreamElement = forwardRef(function VideoStreamElement(
       apiRef.current = null;
       elRef.current = null;
     };
-    // Recreate the player when the stream identity, transport, media tracks
-    // or an explicit retry changes. Without `media`/`reloadKey` here the card
-    // could never add audio or recover from a failed connection.
+    // Recreate the player when the stream identity, transport, media tracks,
+    // background sleep state, or an explicit retry changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [name, mode, media, reloadKey, visibilityCheck, contain]);
+  }, [name, mode, media, reloadKey, visibilityCheck, bgSleeping]);
 
   return <div ref={hostRef} className={className} style={{ width: '100%', height: '100%', ...style }} />;
 });
