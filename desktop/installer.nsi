@@ -1,6 +1,10 @@
 ﻿; IMI-LAN Windows 安装包脚本（NSIS 3.x，Unicode）
 ; 产物：IMI-LAN-Setup-<版本>-win-x64.exe（按用户安装，不需要管理员权限）
 ;
+; 【备用入口，不用于发版】发版唯一路径是 electron-builder（desktop/ 下
+; `npm run pack:win`，自定义逻辑在 scripts/installer.nsh，含旧配置备份/恢复）。
+; 本脚本保留作手动自测；它产出的同名安装包没有备份/恢复行为，勿用于发版。
+;
 ; 构建方法（在仓库根目录执行）：
 ;   1. 先用 `npm run pack:portable`（desktop/ 下）生成便携版目录，
 ;      并按 README 补齐 go2rtc.exe、web、qr-login.js、防火墙 bat，

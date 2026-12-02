@@ -1,0 +1,112 @@
+// Minimal Edge CDP driver (no npm deps). Windows-first, falls back to Chrome.
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+const CANDIDATES = [
+  process.env.EDGE_PATH,
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+  'C:/Program Files/Microsoft/Edge/Application/msedge.exe',
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe',
+].filter(Boolean);
+
+export function findBrowser() {
+  const hit = CANDIDATES.find((p) => existsSync(p));
+  if (!hit) throw new Error('Edge/Chrome not found; set EDGE_PATH');
+  return hit;
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+export async function launch({ port, profileDir, url, width = 1440, height = 900 }) {
+  const exe = findBrowser();
+  mkdirSync(profileDir, { recursive: true });
+  const child = spawn(exe, [
+    '--headless=new',
+    '--disable-gpu',
+    '--no-sandbox',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-background-networking',
+    `--remote-debugging-port=${port}`,
+    '--remote-allow-origins=*',
+    `--user-data-dir=${resolve(profileDir)}`,
+    `--window-size=${width},${height}`,
+    url,
+  ], { stdio: 'ignore', windowsHide: true });
+
+  let targets = [];
+  for (let i = 0; i < 60; i += 1) {
+    try {
+      targets = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json();
+      if (targets.some((t) => t.type === 'page' && t.url.includes(new URL(url).port))) break;
+    } catch { /* not up yet */ }
+    await sleep(250);
+  }
+  const target = targets.find((t) => t.type === 'page' && t.url.includes(new URL(url).port)) || targets.find((t) => t.type === 'page');
+  if (!target) { child.kill(); throw new Error('no CDP page target'); }
+
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  const pending = new Map();
+  let seq = 0;
+  const errors = [];
+  const requests = [];
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id); return; }
+    if (msg.method === 'Runtime.exceptionThrown') {
+      errors.push({ type: 'exception', text: msg.params?.exceptionDetails?.text || 'exception' });
+    } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params?.type === 'error') {
+      errors.push({ type: 'console', text: (msg.params.args || []).map((a) => a.value || a.description || '').join(' ') });
+    } else if (msg.method === 'Network.requestWillBeSent') {
+      requests.push({ url: msg.params.request.url, method: msg.params.request.method, t: Date.now() });
+    }
+  };
+  await new Promise((res, rej) => { ws.onopen = res; ws.onerror = rej; });
+  const send = (method, params = {}) => new Promise((res) => {
+    const id = ++seq;
+    pending.set(id, res);
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+
+  await send('Runtime.enable');
+  await send('Page.enable');
+  await send('Network.enable');
+  await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+  await sleep(1000);
+
+  const session = {
+    errors,
+    requests,
+    clearErrors: () => { errors.length = 0; },
+    send,
+    async eval(expression) {
+      const r = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+      if (r.result?.exceptionDetails) return undefined;
+      return r.result?.result?.value;
+    },
+    async waitFor(expression, timeout = 6000) {
+      const end = Date.now() + timeout;
+      while (Date.now() < end) {
+        if (await session.eval(expression)) return true;
+        await sleep(100);
+      }
+      return false;
+    },
+    async reload() {
+      await send('Page.reload', { ignoreCache: true });
+      await sleep(1800);
+    },
+    async screenshot(path) {
+      const r = await send('Page.captureScreenshot', { format: 'png' });
+      if (r.result?.data) writeFileSync(path, Buffer.from(r.result.data, 'base64'));
+    },
+    async close() {
+      try { await send('Browser.close'); } catch { /* noop */ }
+      ws.close();
+      try { child.kill(); } catch { /* noop */ }
+    },
+  };
+  return session;
+}

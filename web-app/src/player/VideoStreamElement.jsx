@@ -1,0 +1,243 @@
+import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+
+// Ensure the custom element is defined. video-stream.js imports video-rtc.js
+// itself and calls customElements.define('video-stream', ...). This module is
+// served verbatim from public/ (copied from web/ — do NOT modify that file).
+//
+// Vite forbids importing public/ files from source (even dynamic import): they
+// are copied as-is and must be referenced via a script tag, exactly like the
+// legacy index.html did. Injecting <script type="module"> works in both dev
+// and production and preserves the original load semantics.
+/** Reuse the release cache-busting stamp from index.html's app.js reference. */
+function appAssetVersion() {
+  try {
+    const entry = Array.from(document.scripts).find((s) => /(^|\/)app\.js(\?|$)/.test(s.src));
+    return entry ? (new URL(entry.src).searchParams.get('v') || '') : '';
+  } catch {
+    return '';
+  }
+}
+
+let loadPromise = null;
+function ensureRegistered() {
+  if (typeof customElements === 'undefined') return Promise.resolve();
+  if (customElements.get('video-stream')) return Promise.resolve();
+  if (loadPromise) return loadPromise;
+
+  loadPromise = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.type = 'module';
+    const v = appAssetVersion();
+    script.src = './video-stream.js' + (v ? '?v=' + encodeURIComponent(v) : '');
+    script.onload = () => resolve();
+    script.onerror = () => {
+      loadPromise = null;
+      reject(new Error('failed to load video-stream.js'));
+    };
+    document.head.appendChild(script);
+  });
+  return loadPromise;
+}
+
+/**
+ * React wrapper around go2rtc's <video-stream> custom element.
+ *
+ * Mirrors `makePlayer()` in the legacy web/app.js line-for-line:
+ *  - mode / media / visibilityCheck / pcConfig are set BEFORE attach
+ *  - src is set in a microtask after attach (connectedCallback creates <video>)
+ *  - a 30ms poll waits for el.video, applies configure(), stops at 3s
+ *  - destroy calls dispose() then removes the node
+ *
+ * Callback props are read through refs so a re-render never leaves a stale
+ * closure on the element's event listeners.
+ */
+const VideoStreamElement = forwardRef(function VideoStreamElement(
+  {
+    name,
+    mode,
+    media = 'video,audio',
+    muted = true,
+    followGlobalMute = false,
+    globalMuted = true,
+    visibilityCheck = false,
+    contain = false,
+    holdWhileViewer = false,
+    viewerOpen = false,
+    reloadKey = 0,
+    onConfigure,
+    onReady,
+    onError,
+    onStatus,
+    onMode,
+    className,
+    style,
+  },
+  ref,
+) {
+  const hostRef = useRef(null);
+  const elRef = useRef(null);
+  const apiRef = useRef(null);
+  const [bgSleeping, setBgSleeping] = useState(false);
+
+  // Latest props in refs — listeners are bound once and must not capture stale state.
+  const cb = useRef({});
+  cb.current = {
+    muted, followGlobalMute, globalMuted, contain,
+    holdWhileViewer, viewerOpen,
+    onConfigure, onReady, onError, onStatus, onMode,
+  };
+
+  useImperativeHandle(ref, () => ({
+    get el() { return elRef.current; },
+    get video() { return elRef.current?.video ?? null; },
+    destroy: () => apiRef.current?.destroy(),
+  }), []);
+
+  // Background sleep/wake: dispose detaches <video-stream> from the DOM, so we
+  // toggle state and let the mount effect cleanly tear down and recreate it.
+  useEffect(() => {
+    const onBg = (ev) => setBgSleeping(!!ev.detail?.sleeping);
+    window.addEventListener('imi-bg', onBg);
+    return () => window.removeEventListener('imi-bg', onBg);
+  }, []);
+
+  // Update object-fit in place without tearing down the active stream.
+  useEffect(() => {
+    const v = elRef.current?.video;
+    if (v) v.style.objectFit = contain ? 'contain' : 'cover';
+  }, [contain]);
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host || !name || bgSleeping) return undefined;
+
+    let cancelled = false;
+
+    const setup = async () => {
+      // Element must be upgraded before we create it, otherwise `src` would be
+      // a plain DOM attribute and connectedCallback would never open a stream.
+      try {
+        await ensureRegistered();
+      } catch (e) {
+        // Without the upgrade the card would sit on "连接中" forever: no
+        // <video>, configure() never runs, and no error event ever fires.
+        console.error('[VideoStreamElement]', e);
+        if (!cancelled) cb.current.onError?.('player-ready-failed');
+        return;
+      }
+      if (cancelled) return;
+
+      const el = document.createElement('video-stream');
+      elRef.current = el;
+
+      // Legacy makePlayer defaults (platform override passed via `mode` prop).
+      el.mode = mode || 'webrtc,mse,mjpeg';
+      el.media = media;
+      el.visibilityCheck = visibilityCheck;
+      el.visibilityThreshold = 0.02;
+      el.background = false;
+      el.pcConfig = {
+        bundlePolicy: 'max-bundle',
+        iceServers: [],
+        sdpSemantics: 'unified-plan',
+      };
+      // The host <video-stream> is an inline custom element; percentage
+      // dimensions collapse when the flex/absolute chain above it has no
+      // definite height. Pin it to the host div instead.
+      el.style.display = 'block';
+      el.style.position = 'absolute';
+      el.style.inset = '0';
+      el.style.width = '100%';
+      el.style.height = '100%';
+
+      const alive = () => !cancelled;
+
+      const handleStatus = (ev) => { if (alive()) cb.current.onStatus?.(ev.detail); };
+      const handleMode = (ev) => { if (alive()) cb.current.onMode?.(ev.detail); };
+      el.addEventListener('playstatus', handleStatus);
+      el.addEventListener('playmode', handleMode);
+
+      let configured = false;
+      const configure = () => {
+        if (!alive() || configured) return false;
+        const v = el.video;
+        if (!v) return false;
+        configured = true;
+
+        const c = cb.current;
+        v.controls = false;
+        v.muted = c.followGlobalMute ? c.globalMuted : c.muted !== false;
+        c.onConfigure?.(v);
+        v.playsInline = true;
+        v.autoplay = true;
+        v.style.objectFit = c.contain ? 'contain' : 'cover';
+        // Transparent so the connecting-state placeholder behind the player
+        // remains visible until real frames arrive (legacy used opaque #05080b).
+        v.style.background = 'transparent';
+        if (c.holdWhileViewer && c.viewerOpen) {
+          try { v.pause(); } catch { /* noop */ }
+        }
+
+        v.addEventListener('loadeddata', () => { if (alive()) cb.current.onReady?.(); });
+        v.addEventListener('playing', () => { if (alive()) cb.current.onReady?.(); });
+        v.addEventListener('error', () => { if (alive()) cb.current.onError?.(v.error?.code); });
+        v.addEventListener('stalled', () => {});
+        // A re-attached player may already carry frames; don't wait for an
+        // event that will never fire again.
+        if (v.readyState >= 2 && v.videoWidth > 0) cb.current.onReady?.();
+        return true;
+      };
+
+      // <video> is created by connectedCallback -> oninit(); poll until available.
+      const wait = setInterval(() => {
+        if (!alive() || configure()) clearInterval(wait);
+      }, 30);
+      const waitCap = setTimeout(() => clearInterval(wait), 3000);
+
+      apiRef.current = {
+        el,
+        get video() { return el.video; },
+        destroy() {
+          if (cancelled) return;
+          cancelled = true;
+          clearInterval(wait);
+          clearTimeout(waitCap);
+          el.removeEventListener('playstatus', handleStatus);
+          el.removeEventListener('playmode', handleMode);
+          try { el.dispose?.(); } catch { /* noop */ }
+          if (el.parentNode) el.remove();
+        },
+      };
+
+      // Attach so connectedCallback runs and creates <video>.
+      host.appendChild(el);
+      const setSrc = () => { if (alive()) el.src = '/api/ws?src=' + encodeURIComponent(name); };
+      queueMicrotask(setSrc);
+    };
+
+    setup();
+
+    return () => {
+      cancelled = true;
+      apiRef.current?.destroy();
+      apiRef.current = null;
+      elRef.current = null;
+    };
+    // Recreate the player when the stream identity, transport, media tracks,
+    // background sleep state, or an explicit retry changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [name, mode, media, reloadKey, visibilityCheck, bgSleeping]);
+
+  return <div ref={hostRef} className={className} style={{ width: '100%', height: '100%', ...style }} />;
+});
+
+export default VideoStreamElement;
+
+/**
+ * Platform-aware mode picker, extracted from makePlayer:
+ * Tauri / shell wrappers must skip WebRTC (WebView2 H.265 + Android tablet
+ * MSE-channel issue), so they start at MSE with MJPEG fallback.
+ */
+export function pickPlayerMode({ isTauri = false, hasShell = false } = {}) {
+  return (isTauri || hasShell) ? 'mse,mjpeg' : 'webrtc,mse,mjpeg';
+}

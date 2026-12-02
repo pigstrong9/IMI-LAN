@@ -1,0 +1,84 @@
+import React, { useEffect, useState } from 'react';
+import { Button, Dropdown } from '@heroui/react';
+import { useApp } from '../state/AppContext.jsx';
+import { IMI_WIN } from '../lib/platform.js';
+import { IconChevron, IconIris, IconPlus, LAYOUT_ICONS } from './Icons.jsx';
+import { LAYOUT_KEYS, LAYOUT_LABELS } from '../lib/layout.js';
+
+export default function AppHeader({ onAdd, onLayoutChange }) {
+  const { state, dispatch } = useApp();
+  const [maximized, setMaximized] = useState(false);
+  const layout = state.settings.layout;
+  const LayoutIcon = LAYOUT_ICONS[layout] || LAYOUT_ICONS['2x2'];
+
+  useEffect(() => {
+    if (!IMI_WIN) return undefined;
+    let alive = true;
+    IMI_WIN.isMaximized?.().then((v) => { if (alive) setMaximized(!!v); }).catch(() => {});
+    const off = IMI_WIN.onMaximized?.((v) => setMaximized(!!v));
+    return () => { alive = false; off?.(); };
+  }, []);
+
+  const setLayout = (next) => {
+    dispatch({ type: 'settings', patch: { layout: next, gridLayout: next } });
+    onLayoutChange?.(next);
+  };
+
+  return (
+    <header className="app-header">
+      <div className="brand">
+        <span className="brand-logo"><IconIris size={21} /></span>
+        <span className="brand-text"><b>IMI-LAN</b><em>局域网直连</em></span>
+      </div>
+
+      <span className="header-spacer" />
+
+      <Dropdown>
+        <Button variant="outline" size="sm" aria-label="窗口数量">
+          <span className="layout-trigger"><LayoutIcon size={15} />{LAYOUT_LABELS[layout] || '布局'}<IconChevron size={14} /></span>
+        </Button>
+        <Dropdown.Popover placement="bottom end">
+          <Dropdown.Menu aria-label="窗口数量" onAction={(key) => setLayout(String(key))}>
+            {LAYOUT_KEYS.map((key) => {
+              const label = LAYOUT_LABELS[key];
+              const Ico = LAYOUT_ICONS[key];
+              return <Dropdown.Item key={key} id={key} textValue={label}><span className="layout-trigger"><Ico size={16} />{label}</span></Dropdown.Item>;
+            })}
+          </Dropdown.Menu>
+        </Dropdown.Popover>
+      </Dropdown>
+
+      <Button variant="primary" size="sm" onPress={() => onAdd?.()}>
+        <IconPlus size={16} />添加摄像头
+      </Button>
+
+      {IMI_WIN && (
+        <span className="win-controls">
+          <button type="button" aria-label="最小化" title="最小化" onClick={() => IMI_WIN.minimize()}>
+            <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.3"><path d="M2 6h8" /></svg>
+          </button>
+          <button
+            type="button"
+            aria-label={maximized ? '向下还原' : '最大化'}
+            title={maximized ? '向下还原' : '最大化'}
+            onClick={() => IMI_WIN.maximize?.()}
+          >
+            {maximized ? (
+              <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.2">
+                <rect x="2" y="4" width="6" height="6" rx="0.8" />
+                <path d="M4 4V2.8A.8.8 0 0 1 4.8 2H9.2a.8.8 0 0 1 .8.8V7.2a.8.8 0 0 1-.8.8H8" />
+              </svg>
+            ) : (
+              <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.2">
+                <rect x="2" y="2" width="8" height="8" rx="0.8" />
+              </svg>
+            )}
+          </button>
+          <button type="button" className="win-close" aria-label="关闭" title="关闭" onClick={() => IMI_WIN.close()}>
+            <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" /></svg>
+          </button>
+        </span>
+      )}
+    </header>
+  );
+}
