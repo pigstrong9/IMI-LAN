@@ -1,349 +1,216 @@
-# IMI-LAN · 米家摄像头局域网直连
+<div align="center">
 
-一个替代「IMI Camera」的轻量客户端。它不通过小米的公网 P2P 中转看视频，而是直接连接局域网里的摄像头，延迟和卡顿会明显低于原版客户端。
+<img src="desktop/assets/icon.png" width="84" height="84" alt="IMI-LAN Logo" />
 
-> **非官方项目**：IMI-LAN 是个人开源工具，与小米、米家、绿米（创米）等厂商无任何关系，也未获其授权或背书。
-> 小米、米家、Mijia、IMI Camera、Chuango 等名称的商标权归各自所有者，文中仅作识别性说明使用。
-> 请只在**你自己账号下、你自己拥有使用权的设备**上使用本工具，并自行确认这种做法符合你与当地的服务条款和法规。详见[声明与许可](#声明与许可)。
+# IMI-LAN
 
-## 为什么原版会卡
+**给米家摄像头的一块低延迟监控屏。**
 
-原版 `IMI Camera.exe` 使用小米/TUTK 的 P2P SDK（`IOTCAPIs.dll`、`AVAPIs.dll`、`RDTAPIs.dll`），即使在同一个局域网里，也经常走公网中转节点（relay）。日志里可以看到大量 `rdt send start/finish`，视频链路并没有优先走局域网。
+不用装安卓模拟器，不用折腾 Docker 和抓 Token，也不走公网中转卡成 PPT——<br/>
+画面直接走家里局域网，**0.3 秒秒开**，多画面同屏、本地云台转动，闲置旧平板也能直接变身 24 小时监控墙。
 
-本项目使用开源的 [go2rtc](https://github.com/AlexxIT/go2rtc) 作为流媒体引擎。它实现了小米摄像头的 `miss` / `CS2` / `TUTK` 协议：
+支持 **Windows · macOS · 安卓手机/平板 · 飞牛 fnOS**。开源免费，不改固件，不影响米家 App 正常使用。
 
-- 每次建立新连接时，向小米云端获取一次摄像头的本地加密密钥；
-- 音视频数据只在本机与摄像头之间通过局域网传输；
-- 浏览器通过 WebRTC / MSE 播放，延迟通常在 0.3–2 秒。
+<p>
+  <a href="https://github.com/pigstrong9/IMI-LAN/releases/latest">
+    <img src="https://img.shields.io/github/v/release/pigstrong9/IMI-LAN?label=最新版本&color=0ea5e9&style=flat-square" alt="Latest Release" />
+  </a>
+  <a href="https://github.com/pigstrong9/IMI-LAN/releases">
+    <img src="https://img.shields.io/github/downloads/pigstrong9/IMI-LAN/total?label=总下载&color=10b981&style=flat-square" alt="Downloads" />
+  </a>
+  <img src="https://img.shields.io/badge/平台-Win%20%7C%20macOS%20%7C%20Android%20%7C%20fnOS-334155?style=flat-square" alt="Platforms" />
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/License-MIT-6366f1?style=flat-square" alt="MIT License" />
+  </a>
+</p>
 
-## 支持情况
+<p>
+  <a href="#下载安装">下载安装</a> ·
+  <a href="#功能">功能一览</a> ·
+  <a href="#隐私与安全">隐私安全</a> ·
+  <a href="#支持的摄像头">支持机型</a> ·
+  <a href="#常见问题">常见问题</a>
+</p>
 
-已在小米 `mijia` / `chuangmi` 系列上验证，包括：
+<br/>
 
-| 型号 | 说明 |
-| --- | --- |
-| `chuangmi.camera.029a02` | 米家 360° 2K 云台版 |
-| `chuangmi.camera.039c01` | 小米智能摄像机 2 云台版 |
-| `chuangmi.camera.061a01` | 小米智能摄像机 3 Pro 云台版（可转） |
-| `madv.cateye.mi3iot` | 小米智能门铃 3（电池设备，可能休眠） |
-| `mijia.camera.v3` | 米家智能摄像机 1080P（走 TUTK，可能较慢） |
-| `chuangmi.camera.81ac1` | 小米智能摄像机 C700（云台，可转） |
-| `chuangmi.camera.12ab1` | 创米系列云台机型（可转） |
-| `xiaovv.camera.q8` | xiaovv 智能云台摄像机 2K（可转） |
-| `xiaovv.camera.fjcam3` | xiaovv 云台机型（母婴看护类，可转） |
+<img src="docs/screenshots/01-grid-dark.png" width="100%" alt="IMI-LAN 暗色多画面主界面" />
 
-其他型号只要 go2rtc 支持，也会自动出现在设备列表里。2020 年以后的小米摄像头大多使用统一的 `miss` 协议，支持概率较高。
+</div>
 
-新型号不用等代码更新：桌面版和网关都默认显示云台开关，只对已知的固定机 / 门铃隐藏；如果按了画面不动，说明这台确实不是云台机。
-
-## 安装（推荐）
-
-Windows 用户直接下载 [Releases](https://github.com/pigstrong9/IMI-LAN/releases) 里的 `IMI-LAN-Setup-1.0.2-win-x64.exe`，双击安装即可：**不需要克隆仓库、不需要自己编译 go2rtc，也不需要安装 Node.js**。
-
-- 默认装到 `%LOCALAPPDATA%\Programs\IMI-LAN`（当前用户目录，无需管理员权限），安装后桌面出现「IMI-LAN」快捷方式。
-- 首次启动：点「添加摄像头」→「二维码登录」→ 用米家 App 扫码 → 勾选要显示的摄像头。
-- 安装包不含任何账号信息，安装时生成空白 `go2rtc.yaml`；令牌只在扫码后写入本机。按许可证要求未附带 GPL 构建的 `bin/ffmpeg.exe`，H.265 依赖浏览器 / 系统原生解码。
-- fnOS（飞牛）用户请在同一个 Release 下载 `imi-lan_<版本>_x86.fpk`；`SHA256SUMS.txt` 用于校验。
-- macOS 用户下载 `IMI-LAN-<版本>-mac-arm64.dmg`（仅 Apple Silicon M 系列），首次打开需右键 →「打开」绕过 Gatekeeper；配置存在 `~/Library/Application Support/IMI-LAN/`。
-- 安卓手机 / 平板可侧载 `imi-lan_<版本>_arm64_release.apk`（仅 arm64-v8a），无需电脑或飞牛，安装时允许「未知来源」即可；构建与限制见 [android/README.md](android/README.md)。
-- exe 未签名，Windows SmartScreen 可能提示「更多信息 → 仍要运行」。
-
-> 下面「从源码运行」「第一次使用（源码版）」等章节面向开发者和想自行构建的人。普通用户到这一步就可以开始用了。
-
-## 从源码运行（开发者）
-
-> 普通用户请直接用上面的安装包。本节只适用于想自行构建或修改代码的情况。
-
-仓库不含登录令牌、摄像头地址和引擎二进制（都在 `.gitignore` 里），第一次克隆后需要补齐三样东西：
-
-1. 配置：复制 `go2rtc.yaml.example` 为 `go2rtc.yaml`。
-2. 引擎：**不能直接用官方原版**（小米登录会 401，也没有云台接口）。按顺序给 go2rtc 1.9.15 打 `fpk/patches/xiaomi-login.patch` → `fpk/patches/xiaomi-control.patch` 后自行编译 Windows 版，改名成 `go2rtc.exe` 放到项目根目录；前者修复登录 Cookie 和 token 回写，后者提供云台命令接口与桌面版 `/ptz`、`/ptz/spec`。
-3. 转码兜底：把 ffmpeg 的 Windows 构建放进 `bin/`，文件名保持 `ffmpeg.exe`（配置里 `ffmpeg.bin` 指向它）。自己用哪个构建都行；**如果打算把目录发给别人，选 LGPL 构建**，GPL 构建会带上提供源码的义务。
-
-之后扫码登录，令牌和摄像头地址会自动写进 `go2rtc.yaml`。
-
-## 第一次使用（源码版）
-
-> 从 Release 安装包装的用户：双击桌面「IMI-LAN」即可，首次只需在应用内扫码登录，不需要执行下面这些步骤。
-
-1. 双击 `启动监控.bat`。
-2. 会打开一个独立窗口（Chrome/Edge 的应用模式）。
-3. 已经配置过摄像头的机器打开后会自动开始连接；新克隆的话先按上一节扫码登录，再点「添加摄像头」导入设备。
-
-以后每次只需双击 `启动监控.bat`。
-
-如果以后需要重新读取设备（换了摄像头、IP 变了）：
-
-1. 点击「添加摄像头」。
-2. 正常情况下会直接列出米家设备；如果要求登录，默认用「二维码登录」，也可以切到「账号密码」。
-3. 勾选摄像头，点「添加选中摄像头」。
-
-## 登录小米账号
-
-- 推荐扫码：点「添加摄像头」→「二维码登录」→ 手机米家 App 右上角「＋」→「扫一扫」→ 确认。
-- 扫码成功后，本地助手会把登录令牌写入 `go2rtc.yaml`，然后自动重启引擎（视频断开约 1–2 秒，属于正常现象）。
-- 二维码助手 `qr-login.js` 用 Node 编写，随桌面版或 `启动监控.bat` 启动，只监听 `127.0.0.1:19841`，不再需要安装 Python。
-
-> 如果密码登录提示 `xiaomi: 404 Not found` 一类的错误，通常是小米账号开启了两步验证。可以：
-> - 在米家 App 里临时关闭「两步验证」，登录成功后再打开；
-> - 或者继续使用当前已经导入的登录令牌（本机已完成，一般不用再登录）。
-
-## 桌面版（Electron）
-
-Windows 桌面版从 [Releases](https://github.com/pigstrong9/IMI-LAN/releases) 下载 `IMI-LAN-Setup-1.0.2-win-x64.exe` 安装，装好即有桌面快捷方式「IMI-LAN」。仓库里的 `desktop/` 是它的 Electron 源码，`desktop/dist/` 只是本地构建产物（不入库）。
-
-- 独立窗口、托盘、单实例；关闭窗口会隐藏到托盘，托盘右键菜单退出
-- 自动启动并看护 go2rtc；自己启动的引擎异常退出会自动拉起
-- 复用现有 `go2rtc.yaml` / `web`；二维码助手使用 Electron 自带 Node，无需 Python
-- 记住窗口位置、大小、最大化和全屏状态；托盘菜单可开关「开机自启」
-- 已验证 Electron 45 下 H.265 WebRTC 正常（2560×1440 等）
-
-首次使用（让桌面版自己管理引擎）：
-
-1. 如果之前跑过源码版（Edge / `启动监控.bat`）的引擎或二维码助手，先在任务管理器结束相关进程（源码版可直接运行 `停止监控.bat`，会同时清理 1985 和 19841 的助手），避免两个助手同时写 `go2rtc.yaml`
-2. 双击桌面「IMI-LAN」；之后可以在托盘菜单「重启引擎」
-
-如果启动时检测到 19840 已有引擎，桌面版会直接复用，不会再启动第二个。
-
-说明：
-
-- 安装目录里有一份 `go2rtc.yaml`（含 token）和 `web`，和项目根目录是两份，互不影响；不要把整个安装目录压缩发给别人，请让对方下载 Release 安装包。
-- **本机 API 没有额外认证**：Windows 桌面版让窗口直连 `127.0.0.1:19840`，go2rtc 只监听回环地址但没开 `local_auth`，同机其它进程可以通过 `/api/config` 读走含小米令牌的配置。安卓版和 fnOS 版走网关（访问密码 / `imi_app` 令牌 + go2rtc Basic Auth），没有这个口子。如果电脑上跑着不受信任的软件，可以改用安卓版或 fnOS 版。
-- exe 未签名，Windows SmartScreen 可能提示，选「更多信息 → 仍要运行」。
-- 源码在 `desktop/`，`node_modules` 是构建依赖（约 250MB）。打包安装包：先把 `go2rtc.exe`、`go2rtc.win.yaml`（复制成 `go2rtc.yaml`）、`web/`、`qr-login.js` 放进 `desktop/vendor/`，再 `npm run pack:win`（electron-builder + NSIS，产物在 `desktop/dist/`）；`pack:portable` 可生成免安装的便携目录。配置模板见 `desktop/go2rtc.win.yaml`，不要用仓库根目录的 `go2rtc.yaml`（含真实凭据，已被 `.gitignore` 排除）。
-
-### macOS（DMG）
-
-macOS 版由 `.github/workflows/build-dmg.yml` 在 GitHub Actions 上构建（仅 Apple Silicon arm64，darwin/arm64 单架构引擎），首次打开会被 Gatekeeper 拦截，需右键 →「打开」。
-
-- 可写配置在 `~/Library/Application Support/IMI-LAN/go2rtc.yaml`，首次启动从应用包内复制；升级或覆盖安装不会丢登录令牌和摄像头
-- 日志在 `~/Library/Logs/IMI-LAN/`（`engine.log`、`qr-login.log`）
-- 包内引擎与 Windows / fnOS / 安卓同源：CI 下载 go2rtc v1.9.15 源码，按顺序打 `fpk/patches/xiaomi-login.patch` → `fpk/patches/xiaomi-control.patch` 后交叉编译，再用 `lipo` 合并成通用二进制；不要换成官方 release 二进制，那里面没有补丁，读不到扫码保存的 `xiaomi-credentials`，也没有云台接口
-- 和 Windows 版一样，本机 `127.0.0.1:19840` 的 go2rtc API 没有额外认证，同机进程能读到配置
-- 本地构建：`cd desktop && npm ci`，按 workflow 的「Prepare vendor files」准备 `vendor/`（引擎、配置、`web`、`qr-login.js`），再 `npm run pack:mac`
-- 包内引擎与配置模板见 `desktop/go2rtc.mac.yaml`，不要用本地 `go2rtc.yaml`（含真实凭据，已被 `.gitignore` 排除）
-
-## fnOS（飞牛）版
-
-仓库里的 `fpk/` 提供 fnOS 原生应用包（`.fpk`），已构建好的 `imi-lan_1.0.2_x86.fpk` 可直接从 [Releases](https://github.com/pigstrong9/IMI-LAN/releases) 下载。安装后，局域网内所有设备都可以用浏览器访问 `http://<飞牛地址>:1984`，第一次打开需要输入在安装向导里设置的访问密码（用户名固定 `imi`）。
-
-- Linux 版 go2rtc 带小米登录 401 补丁，扫码助手和网页合并到同一个端口；
-- 扫码助手依赖 fnOS 的 `nodejs_v22` 运行时，扫码登录和米家房间信息都能用；
-- 构建、安装、密码修改和常见问题见 [fpk/README.md](fpk/README.md)。
-
-## 安卓版（手机独立运行）
-
-`android/` 提供本机独立版 APK：go2rtc、网关和扫码登录全部跑在手机里，不需要电脑或飞牛，也不用装 Node。打开 App 就是和桌面版一样的网页界面。
-
-- 只监听 `127.0.0.1:19841`，用同源 Cookie 里的随机令牌认证，同机其他应用读不到小米 token；go2rtc API 另开 `local_auth`，网关反代时自动带 Basic Auth；
-- RTSP 仍监听在回环随机端口且免认证，同机其他应用可拉到视频流（拿不到云端 token），详见 [android/README.md](android/README.md)；
-- 扫码登录由 Go 版助手完成，扫码成功后网络可断开，局域网观看不经过云端；
-- 截图 / 录像保存到相册的 `Pictures/IMI-LAN`、`Movies/IMI-LAN`；
-- 安卓 WebView 对 H.265 支持参差，默认走「流畅」子码流（导入时即落子码流），可在卡片上手动切「高清」；
-- 前台服务常驻，切后台或锁屏后继续推流，异常退出 15 秒内自动拉起；
-- 平板/触屏适配：平板自动收窄布局视口并等比放大 1.25–1.3 倍、主要按钮放大到约 40px；页面本身不随捏合缩放，只有点开画面「放大镜」后才能缩放/拖动；拼接全屏和单画面查看都会隐藏安卓状态栏/导航栏，按返回键或点 ✕ 退出；
-- 目前只提供 arm64-v8a 与 x86_64（模拟器）两个 ABI。
-
-构建（需要 Go、JDK 17+、Android SDK 35、Gradle 8.13+）：
-
-```bash
-python android/build.py --go /path/to/go --gradle /path/to/gradle --jdk /path/to/jdk
-# 只出真机 arm64 包：
-python android/build.py --abi arm64-v8a
-```
-
-产物在 `android/dist/`，debug 包可直接 `adb install`。签名、数据目录和已知限制见 [android/README.md](android/README.md)。
+---
 
 ## 功能
 
-- 多路摄像头网格，自动播放
-- 双击画面（或点 ⛶）全屏查看；单击不会误开
-- 单画面查看：单击画面隐藏/显示顶部和底部控件，双击退出；点开「放大镜」后双击只复位缩放，只有此时才能双指捏合、单指拖动画面
-- 全屏快捷键：← / → 切换上一路/下一路，空格静音，F 全屏，Esc 退出
-- 每路可单独「暂停加载」：暂停后断开该路且不会自动重连，刷新页面仍保持暂停
-- 连接失败自动重连，间隔 5s → 10s → 20s → 30s 递增，并显示当前是第几次
-- 静音 / 取消静音
-- 截图（JPG）
-- 录制（WebM，浏览器本地编码）
-- 画中画
-- 画质切换（高清 / 流畅，按摄像头型号映射 `subtype`）
-- 单路删除、一键清空、重新导入摄像头
-- 连接失败时显示具体原因，可在卡片上直接重试
-- 首页布局可调：1×1 / 2×2（默认，4 路）/ 3×2 / 3×3 / 全部
-- 1×1 时顶栏出现切换器：下拉选摄像头，或用 ‹ › / ← → 切换
-- 顶栏 ⛶ 全屏拼接：按当前布局把画面铺满整屏（1×1 一路、2×2 四路、3×2 六路…），无边框、无间隙、无按钮；Esc 或双击退出
-- 画面固定 16:9 + 完整显示（不裁切）；已移除「窗口比例 / 填充方式」设置，旧配置启动时自动纠正
-- 默认隐藏门铃、喂食器等电池设备（可在设置里关闭）
-- 默认「后台保持连接」并开启「后台 2 分钟后休眠」：切后台 2 分钟内不断流，超过 2 分钟释放解码内存，回来自动重连；关闭「保持」则切后台立即断开
-- 每张卡片有 5 格信号条（1 格红 / 2-3 格黄 / 4-5 格绿），鼠标悬停显示当前下载速率（Mbps）
-- 云台控制：单画面页方向盘上下左右 + 松手即停；支持方向反转（吊装/倒装）与轻点步长
-- 二维码登录（米家 App 扫码，不需要输入账号密码）
-- 桌面版记住窗口位置/大小/全屏，托盘可开关开机自启
+- **局域网直连，告别公网中转卡顿**：原版 PC 客户端即使在同一个 Wi-Fi 下也常绕道公网节点。IMI-LAN 直接在本机和摄像头之间拉流，延迟通常只有 0.3–2 秒，开 4 路画面依然丝滑。
+- **米家扫码即用，零门槛上手**：不用抓包、不用手写配置文件。打开软件点「添加摄像头」，用手机米家 App 扫一下码，自动同步你的设备名称和房间分组，勾选即可观看。
+- **多画面同屏 + 沉浸式墙模式**：支持 `1×1 / 2×2 / 3×2 / 3×3 / 全部` 多种窗口布局，按房间一键筛选；开启左下角**墙模式**后无边框、无按钮满屏铺开，很适合电脑副屏或放在桌上的旧平板当全天候监控墙。
+- **局域网本地云台控制**：双击任意画面进入大屏查看，打开方向盘即可控制云台上下左右转动，松手即停；吊装/吸顶摄像头可在设置里一键反转方向，还能调轻点步长。
+- **安卓手机 / 平板独立运行**：无需依赖电脑或 NAS，装上 APK 就能在手机或旧平板里直接跑，专门做了平板大按钮与触屏缩放适配，后台常驻断线自动重连。
+- **飞牛 fnOS 原生应用包**：直接下载 `.fpk` 安装到飞牛 NAS，免配 Docker。装好后全家电脑、手机、平板都能通过浏览器打开看监控，自带登录密码保护。
+- **顺手的日常细节**：每路独立「高清 / 流畅」切换与 5 格实时信号条、一键截图（JPG）、浏览器本地录像（WebM）、画中画、局部放大平移（Ctrl + 滚轮 / 双指捏合）、亮暗双色主题，切后台 2 分钟自动休眠释放内存，回来秒连。
 
-## 云台控制
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/02-viewer-ptz.png" alt="单画面大屏与本地云台控制" />
+      <br/><sub><b>单画面大屏 + 局域网云台控制</b>：方向盘随按随转，底部胶囊秒切镜头</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/04-wall-mode.png" alt="无边框 2×2 沉浸式墙模式" />
+      <br/><sub><b>无边框「墙模式」</b>：副屏或闲置旧平板一键变身 24 小时监控墙</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/03-qr-login.png" alt="米家 App 扫码登录" />
+      <br/><sub><b>米家 App 扫码即连</b>：免抓 Token，自动拉取房间与中文设备名</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/05-settings-light.png" alt="亮色主题与细节设置" />
+      <br/><sub><b>亮 / 暗双主题 + 细致设置</b>：多窗口布局、画质、云台反转随心调</sub>
+    </td>
+  </tr>
+</table>
 
-单画面查看时（1×1 单窗口，或双击进入的全屏查看），工具栏里有「云台控制」开关（四向箭头
-图标；桌面端鼠标移到画面上才会浮出卡片工具栏，触屏点右下角「更多」）。**默认关闭**，
-点一下才会在画面左下角显示方向盘；再点一次收起。不是云台机时这个开关本身不会出现。
-它不走小米云端，而是复用视频连接里的命令通道（`miss` 的 `cmdMotorReq = 0x112`），
-因此和看视频一样只走局域网。
+---
 
-几个约定：
+## 下载安装
 
-- **只有上下左右四个方向**，没有斜向。协议里 `operation` 就四个取值，斜向是按不出来的。
-- **按住持续转，松手停**。`operation` 的语义是「保持朝这个方向转」，不是「走一步」。
-  前端按下即发开始指令，松手补一条 `{"operation":-1001}` 停止；按住每 700ms 补发一次，
-  切到后台或锁屏时立刻停，另有 15 秒兜底。
-- **轻点走多远**在设置里可选（小 / 中 / 大）。它不是「连发几条指令」，而是「松手后多久
-  才发停止」—— 延迟越长，惯性走过去的角度越大。
-- **吊装 / 倒装的摄像头要先选「方向反转」**。整机转了 180° 之后画面是正的但方向是反的：
-  按「左」画面往右走。设置里提供了 正常 / 左右反 / 上下反 / 全反 四档，吸顶安装一般选「全反」。
-- 已知的固定机 / 门铃（如 `mijia.camera.v3`、`madv.cateye.*` 门铃）没有云台，
-  此时开关和方向盘不会出现；其他未收录的型号默认显示方向盘。
-- **平台支持**：安卓版、fnOS / NAS 版走网关（需要带 `-config` 指向 go2rtc.yaml，安装包已配置好），
-  会按型号查公开规格，必要时再走 MIoT 云端兜底；桌面版（Windows / macOS 的 Electron 包）
-  不经过网关，由打了 `xiaomi-control` 补丁的 go2rtc 直接提供 `/ptz` 与 `/ptz/spec`。
-- **桌面版默认显示，只隐藏已知固定机 / 门铃**：从流地址的 `model=` 取型号，
-  除了 `fpk/patches/xiaomi-control.patch` 里列出的固定机、门铃（以及 `madv.cateye.*`
-  门铃系列），其余型号——包括没写 `model=` 和刚上市还没收录的——都会出现云台开关。
-  这样新设备不用等代码更新；如果在固定机上按了没反应，界面只会提示一次。桌面版
-  不接 MIoT 云端兜底，主路径就是局域网 MISS 命令。
+前往 **[Releases 最新版本页面](https://github.com/pigstrong9/IMI-LAN/releases/latest)**，按你的设备下载对应安装包即可，**不需要装 Node.js、Python 或任何运行环境**：
 
-> 顺带修掉了一个一直在的问题：命令通道登录之后如果没人读，`cs2` 的接收缓冲（10 条）
-> 迟早会被填满，连接被判失效。表现是部分机型（如 C700）大约每 110 秒断流一次、
-> 日志里刷 `cs2: pop buffer is full`。现在客户端会常驻排空这个通道。
+| 平台 | 下载文件 | 安装方式 |
+| --- | --- | --- |
+| **Windows**（64 位） | `IMI-LAN-Setup-<版本>-win-x64.exe` | 双击安装，无需管理员权限，支持托盘常驻与开机自启 |
+| **macOS**（M 系列芯片） | `IMI-LAN-<版本>-mac-arm64.dmg` | 拖进「应用程序」即可（仅支持 Apple Silicon） |
+| **安卓手机 / 平板** | `imi-lan_<版本>_arm64_release.apk` | 直接侧载安装（arm64-v8a），无需电脑或 NAS |
+| **飞牛 fnOS**（x86 NAS） | `imi-lan_<版本>_x86.fpk` | 在飞牛应用中心选「手动安装」，装完访问 `http://<飞牛IP>:1984` |
 
-## 目录说明
+> 每个版本同时附带 `SHA256SUMS.txt` 校验文件，下载后可自行核对完整性。
 
-```
-imi-lan/
-├─ go2rtc.exe          流媒体引擎（不入库，自行下载）
-├─ go2rtc.yaml         配置（登录令牌、摄像头流地址）· 不入库
-├─ go2rtc.yaml.example 配置模板，复制成 go2rtc.yaml 再用
-├─ .gitignore          排除令牌、日志和构建产物
-├─ qr-login.js         二维码登录助手（Node，监听 127.0.0.1:19841）
-├─ bin/                ffmpeg（H.265 转码兜底，GPL 构建，不入库、不要随便携版外发）
-├─ web-app/            React + HeroUI v3 前端源码
-│  ├─ src/            组件 / 状态层 / 播放器封装
-│  └─ public/         已打本项目补丁的 go2rtc 播放器（勿用上游原版覆盖）
-├─ web/                本项目的网页界面（web-app 的构建产物，四端共用）
-│  ├─ index.html
-│  ├─ app.js
-│  ├─ style.css
-│  ├─ video-rtc.js     go2rtc 的播放器（MIT）
-│  └─ video-stream.js
-├─ desktop/            Electron 桌面版源码（dist/ 为本地构建产物，不入库）
-├─ fpk/                fnOS 原生应用包（manifest、生命周期脚本、构建脚本）
-├─ android/            安卓本机独立版（WebView 壳 + Go 交叉编译 + Gradle 工程）
-├─ 启动监控.bat        Edge 窗口版（源码版入口）
-├─ 停止监控.bat
-├─ 修复网络权限.bat    网页版 go2rtc 的入站规则（需要管理员）
-├─ 修复网络权限（桌面版）.bat  桌面版 go2rtc 的入站规则（需要管理员）
-├─ LICENSE             本项目原创部分的 MIT 许可证
-├─ THIRD_PARTY_NOTICES.md  第三方组件、许可证与分发注意事项
-└─ README.md
-```
+### 三步开始使用
 
-## 安全与隐私
+1. **打开 IMI-LAN**（飞牛版请用局域网内任意浏览器打开 `http://<飞牛IP>:1984`，用户名固定 `imi`，密码为安装向导里设置的密码）。
+2. 点右上角 **「＋ 添加摄像头」**，用手机 **米家 App 右上角「＋ → 扫一扫」** 扫描屏幕上的二维码并确认。
+3. 勾选你想看的摄像头，点击添加，画面立刻就会出来。
 
-- Windows 版网页和 API 只监听 `127.0.0.1:19840`，局域网内其他设备无法访问；fnOS 版监听 `0.0.0.0:1984`，由网关强制访问密码，扫码助手和引擎 API 仍只监听回环地址。
-- 小米账号密码只在登录时提交给本机的 go2rtc，不会保存；保存的是登录令牌（在 `go2rtc.yaml` 里）。
-- 摄像头密钥每次连接时向小米云端获取；音视频本身不经过公网。
-- 二维码登录助手 `qr-login.js` 只监听回环地址（桌面版 `127.0.0.1:19841`，fnOS 版 `127.0.0.1:1985` 由网关代理）；它不会把 token 返回给网页，只写入 `go2rtc.yaml`，日志里只记录脱敏账号。
-- 安卓版所有进程只监听 `127.0.0.1`；网关额外要求 WebView 注入的随机 `imi_app` Cookie（应用私有存储），同机其他应用即使访问 19841 也拿不到 token。
-- 不要把 `go2rtc.yaml` 发给别人，里面有账号令牌。
-- `go2rtc.yaml`、`go2rtc.yaml.bak`、`*.log` 和 `desktop/dist/` 都已在 `.gitignore` 里；提交前用 `git status` 再确认一遍没有把它们带进去。
-- 日志会记录配置文件的绝对路径（含 Windows 用户名）以及摄像头 IP 和设备 ID，往 issue 里贴日志前先删掉这几项。
-- 令牌泄露后：改小米账号密码或在米家 App 里下线其他设备，旧 passToken 会失效，之后重新扫码登录即可。
+### 关于首次打开的系统提示
+
+个人开源项目未购买商业代码签名证书，首次运行可能会遇到系统拦截，按下面一步放行即可：
+
+- **Windows**：SmartScreen 蓝屏提示时，点 **「更多信息」→「仍要运行」**；若弹出防火墙提示，允许访问「专用网络」。
+- **macOS**：首次双击如提示无法验证开发者，在「应用程序」里 **右键 →「打开」** 即可（仅需一次）。
+- **安卓**：安装时允许「安装未知来源应用」；部分老机型 WebView 解码 H.265 较吃力，安卓端默认优先走「流畅」子码流，可在卡片底部随时切回「高清」。
+
+---
+
+## 隐私与安全
+
+很多朋友第一次用会担心：**「要扫米家二维码，我的账号和监控画面安全吗？」** 这里把数据流向摊开讲清楚：
+
+- **视频画面绝不经过任何第三方服务器**：连接建立时仅用你的令牌向小米官方换取一次本地加密密钥，之后音视频流和云台指令**只在你家路由器内网里跑**。
+- **不保存密码，令牌只留在本机**：扫码或登录后的令牌直接写在你本机配置里，应用本身不含任何云端后台、遥测或广告代码，全部源码公开可查。
+- **默认只在本地回环监听**：Windows / macOS 版仅监听 `127.0.0.1`（局域网其他设备无法访问）；安卓版额外带应用私有随机令牌隔离；飞牛版提供局域网访问并强制密码验证。
+- **随时可彻底清除**：卸载应用或删除配置里的 `xiaomi:` 段即可清空本机令牌；如果在米家 App 里修改密码或下线设备，旧令牌会立刻失效。
+
+> 提示：请勿把安装目录里的 `go2rtc.yaml` 打包发给别人（里面包含你的登录令牌）；如在电脑上运行不受信任的第三方软件，桌面版 `127.0.0.1:19840` 无额外口令保护，建议改用带网关隔离的安卓版或飞牛版。
+
+---
+
+## 支持的摄像头
+
+2020 年以后的小米 / 创米 / xiaovv 摄像头大多使用统一的 `miss` 局域网协议，**无需等软件更新，装上就能直接试**。以下为社区与作者已实测通过的代表型号：
+
+| 型号标识 | 常见名称 | 云台控制 | 备注 |
+| --- | --- | :---: | --- |
+| `chuangmi.camera.029a02` | 米家 360° 2K 云台版 | ✅ | 实测稳定 |
+| `chuangmi.camera.039c01` | 小米智能摄像机 2 云台版 | ✅ | 实测稳定 |
+| `chuangmi.camera.061a01` | 小米智能摄像机 3 Pro 云台版 | ✅ | 实测稳定 |
+| `chuangmi.camera.81ac1` | 小米智能摄像机 C700 | ✅ | 已修复约 110 秒断流问题 |
+| `chuangmi.camera.12ab1` | 创米系列云台机型 | ✅ | 实测稳定 |
+| `xiaovv.camera.q8` | xiaovv 智能云台摄像机 2K | ✅ | 实测稳定 |
+| `xiaovv.camera.fjcam3` | xiaovv 云台机型（母婴看护类） | ✅ | 实测稳定 |
+| `mijia.camera.v3` | 米家智能摄像机 1080P | — | 固定机，走 TUTK 协议可能略慢 |
+| `madv.cateye.mi3iot` | 小米智能门铃 3 | — | 电池设备，休眠唤醒需几秒 |
+
+> **你的型号不在这张表里？** 只要设备在米家 App 里在线，大多数新款云台机都会自动出现并自带方向盘开关（已知固定机和门铃会自动隐藏云台）。实测好用或遇到兼容问题，欢迎到 [Issues](https://github.com/pigstrong9/IMI-LAN/issues) 留言报一下型号，帮后面的朋友避坑。
+
+---
 
 ## 常见问题
 
-**画面黑屏 / 一直显示“连接中”或“连接超时”**
+- **画面一直显示「连接中」或「连接超时」？**
+  先确认电脑/平板和摄像头连的是**同一个路由器网段**（别连在访客 Wi-Fi），并彻底退出原版 `IMI Camera`（老机型被它占着会连不上）。如果换过路由器导致摄像头 IP 变了，点「设置 → 重新导入摄像头」刷新即可。
+- **家里用的 Mesh 路由器（如 TP-Link Deco），个别摄像头死活连不上？**
+  部分 Mesh 路由器的「客户端漫游 / Mesh Technology」会代理局域网 UDP 包导致握手失败。在路由器后台给那台摄像头关掉该选项并重启摄像头，一般马上就好。
+- **吊装 / 倒装的摄像头，按左却往右转？**
+  打开右上角或左下角的「设置 → 云台」，把「方向反转」改成 **全反**（或单独选左右反 / 上下反）即可。
+- **扫码登录成功后，画面闪断了 1–2 秒？**
+  正常现象。写入新令牌后引擎会自动重载一次，1–2 秒后就会自动恢复播放。
+- **密码登录提示 `404 Not found`？**
+  通常是小米账号开启了两步验证。直接用默认的**「二维码登录」**最省事，无需关两步验证。
+- **门铃等电池设备看不到，或打开很慢？**
+  为了省电，设置里默认勾选了「隐藏门铃、喂食器等电池设备」，需要看的话在设置里关掉即可；电池设备休眠唤醒一般需要 10–30 秒。
+- **单画面查看时有哪些快捷键？**
+  `←` / `→` 切镜头，数字键直达对应摄像头，`空格` 静音，`F` 全屏，`Esc` 或双击画面退出；平时按住 `Ctrl + 滚轮` 可随时局部放大。
 
-- 卡片遮罩上会显示具体原因（如 `i/o timeout`、`probe: no video`），点遮罩上的「重试」即可重连。
-- 某台摄像头一直超时，先在电脑上 `ping` 它的 IP；ping 不通说明设备离线、休眠或 IP 变了，先查供电和 Wi-Fi，和网页无关。
-- 同时拨号的路数越多越容易抖动，首页布局保持默认 2×2 会比 5 路全开更稳。
-- 先退出原版 `IMI Camera`。它和本工具可能同时占用同一台摄像头，尤其是老型号。
-- 确认摄像头在米家 App 里在线，且电脑和摄像头在同一个局域网/网段。
-- 摄像头 IP 可能变了：点「设置 → 重新导入摄像头」，重新读取设备。
-- 有些摄像头休眠后需要几秒唤醒，等 10–30 秒；门铃等电池设备首次连接会更慢。
-- 当前版本只监听 `127.0.0.1`，正常不需要手动添加入站规则。如果 Windows 弹出防火墙提示，请允许 `go2rtc.exe` 访问「专用网络」；只有确认确实是防火墙拦截时，才考虑手动运行安装目录里的 `修复网络权限（桌面版）.bat`（源码版使用根目录的 `修复网络权限.bat`）。
-- 使用 Mesh 路由器（如 TP-Link Deco）时，个别摄像头会被“Mesh Technology / 客户端漫游”代理，导致局域网 UDP 握手失败；可在路由器里对该摄像头关闭该选项后重启摄像头。
-- 需要看引擎细节时打开 http://127.0.0.1:19840/api/log 。
+---
 
-**提示“引擎未启动”**
+<details>
+<summary><b>开发者文档：原理说明、目录结构与从源码构建</b>（普通用户无需展开）</summary>
 
-安装包用户：在托盘菜单点「重启引擎」，或退出后重新打开；源码版双击 `启动监控.bat`。同时检查 19840 端口是否被占用。
+### 为什么比原版快
 
-**二维码登录提示“服务未启动”**
+原版 `IMI Camera.exe` 使用小米 / TUTK 的 P2P SDK（`IOTCAPIs.dll`、`AVAPIs.dll`、`RDTAPIs.dll`），即便在同局域网内也常走公网中转节点（relay）。本项目以开源的 [go2rtc](https://github.com/AlexxIT/go2rtc)（v1.9.15）为流媒体引擎，实现了小米 `miss` / `CS2` / `TUTK` 局域网协议，并在此基础上打了两个补丁：
 
-- 桌面版：退出后重新打开即可（助手会使用 Electron 自带 Node 启动，端口 19841）；
-- 网页版：`启动监控.bat` 会优先用桌面版自带的 Node 启动助手；如果两者都没有，请安装 Node.js，或直接用「账号密码」登录；
-- 也可以手动运行：`node qr-login.js`（在项目目录下）。
+- `fpk/patches/xiaomi-login.patch`：修复小米登录 Cookie 与 token 回写；
+- `fpk/patches/xiaomi-control.patch`：复用视频连接里的 `miss` 命令通道（`cmdMotorReq = 0x112`）提供本地 `/ptz` 与 `/ptz/spec` 接口，并常驻排空接收缓冲，彻底解决 C700 等机型因 `cs2: pop buffer is full` 导致的约 110 秒断流问题。
 
-**扫码后视频断开了一下**
+### 目录结构
 
-正常现象：扫码成功后需要把新 token 写入配置并重启 go2rtc，视频会断 1–2 秒，之后自动重连。
+```text
+imi-lan/
+├─ web-app/            React 19 + HeroUI v3 + Vite 7 前端源码
+├─ web/                前端构建产物（四端共用静态目录，勿直接手改）
+├─ desktop/            Electron 桌面端（Windows / macOS）
+├─ android/            安卓独立版 APK（WebView 壳 + Go 交叉编译 + Gradle，详见 android/README.md）
+├─ fpk/                飞牛 fnOS 原生包（gateway + 补丁 + 打包脚本，详见 fpk/README.md）
+├─ qr-login.js         桌面/源码版二维码登录助手（Node，仅监听 127.0.0.1:19841）
+├─ go2rtc.yaml.example 配置模板（真实配置 go2rtc.yaml 已加入 .gitignore）
+└─ AGENTS.md           四端打包与发版规范
+```
 
-**二维码过期了**
+### 从源码运行与构建
 
-点二维码下方的「刷新二维码」重新生成一张。
+1. **配置**：复制 `go2rtc.yaml.example` 为 `go2rtc.yaml`。
+2. **引擎**：不能直接用上游原版 go2rtc。下载 go2rtc `v1.9.15` 源码，按顺序应用 `fpk/patches/xiaomi-login.patch` → `fpk/patches/xiaomi-control.patch` 后编译对应平台二进制（Windows 命名为 `go2rtc.exe` 放至根目录）。
+3. **前端**：修改界面请编辑 `web-app/src/`，执行 `cd web-app && npm ci && npm run build:release` 发布到 `web/`；同步桌面端需 `cp -R web desktop/vendor/web`。
+4. **各端打包**：
+   - **Windows 桌面版**：准备好 `desktop/vendor/`（`go2rtc.exe`、`go2rtc.yaml`、`qr-login.js`、`web/`）后执行 `cd desktop && npm run pack:win`。
+   - **macOS DMG**：由 `.github/workflows/build-dmg.yml` 在 GitHub Actions 构建 arm64 包（ad-hoc 签名）。
+   - **安卓 APK**：`python android/build.py --release`（详见 [android/README.md](android/README.md)）。
+   - **飞牛 fnOS**：`python fpk/build.py`（详见 [fpk/README.md](fpk/README.md)）。
+5. **可选转码兜底**：如需自行在本地用 H.265 软转码，可将 `ffmpeg.exe` 放进 `bin/`；注意若使用 GPL 构建**请勿打包分发**。
 
-**想彻底删除登录信息**
+更多打包与发版细节见 [AGENTS.md](AGENTS.md)。
 
-退出应用后，删除 `go2rtc.yaml` 里的 `xiaomi:` 段（安装包用户在安装目录，源码版在项目根目录）；用卸载器卸载安装包会一并删除配置与日志。
+</details>
 
-**延迟还是高**
+---
 
-- 确认电脑和摄像头在同一个 Wi-Fi/局域网（不要在访客网络或跨网段）；
-- 在画质菜单切到「流畅」；
-- 关闭其他正在占用摄像头的东西（米家 App、原版 IMI Camera）。
+## 许可与声明
 
-## 说明
+### 开源许可与致谢
 
-- 本项目不修改摄像头固件，也不影响米家 App 的正常使用。
-- 视频解码由浏览器完成；H.265 需要系统/浏览器支持硬件解码。
-- 卡片右下角会显示当前播放方式：`RTC`（WebRTC，延迟最低）或 `MSE`（兼容性兜底）。WebRTC 协商失败时会自动退回 MSE。
-- 首页布局、门铃过滤保存在浏览器 localStorage（`imi.settings`），手动暂停的摄像头保存在 `imi.paused`；换浏览器或清缓存后会恢复默认「2×2 + 完整 + 16:9 + 隐藏门铃」。画面比例与填充方式已固定，不再写入设置项。
-- 打开「添加摄像头」读取设备列表时，会自动把米家 App 里的昵称补到已添加的卡片上；换浏览器/清缓存后也能恢复中文名。
-- 高清/流畅不是固定编号：不同型号的 `subtype` 不同，已在 `web-app/src/lib/quality.js` 的 `QUALITY_BY_MODEL` 里按型号映射；新增型号时先试 `subtype=2/3`。
-- `bin/ffmpeg.exe` 只在 H.265 转码时用到，自己备份项目时别丢掉；但它是 GPL 构建，**不要把它放进发给别人的便携版目录**。
-- `web/` 是 React 前端的构建产物，改界面请改 `web-app/src/` 后跑 `cd web-app && npm run build:release`，不要直接编辑 `web/app.js`。产物用固定文件名，改完如遇缓存按 Ctrl+Shift+R 强制刷新。
-- PTZ（云台控制）已实现，见上面的[云台控制](#云台控制)；不支持的型号方向盘不会出现。
+本项目原创代码以 **MIT 许可证**发布，详见 [LICENSE](LICENSE)。第三方组件与分发合规说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)：
 
-## 声明与许可
+- [go2rtc](https://github.com/AlexxIT/go2rtc)（MIT）：核心流媒体引擎与播放器基础代码。
+- [MijiaLAN](https://github.com/iPocket-APP/MijiaLAN)（MIT）：二维码登录协议流程参考。
+- [hass-xiaomi-miot](https://github.com/al-one/hass-xiaomi-miot)（Apache-2.0）：设备型号与规格资料参考。
+- **Electron / Chromium**（MIT 等）：桌面安装包内随附的 `LICENSE` 与 `LICENSES.chromium.html` 分发时请予以保留；仓库与安装包均不含 GPL 协议的 `ffmpeg`。
 
-### 许可
+### 非官方与使用声明
 
-本项目原创代码（`web/app.js`、`web/index.html`、`web/style.css`、`qr-login.js`、`desktop/`、启动脚本）以 MIT 许可证发布，全文见 [LICENSE](LICENSE)。
-
-第三方组件及其许可证、以及分发时的注意事项集中在 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)，简要如下：
-
-- [go2rtc](https://github.com/AlexxIT/go2rtc)（MIT）：流媒体引擎。`web/video-rtc.js` 和 `web/video-stream.js` 取自其播放器，文件头保留了出处与版权声明，请勿删除。
-- 二维码登录流程参考 [MijiaLAN](https://github.com/iPocket-APP/MijiaLAN) 内置的 MenuBarMijia / MijiaCore（MIT，Copyright iPocket-APP）。`qr-login.js` 是按公开协议用 Node 内置模块独立实现的，未包含其源码。
-- [hass-xiaomi-miot](https://github.com/al-one/hass-xiaomi-miot)（Apache-2.0）：仅作设备兼容性与型号资料参考，未包含其代码、模板或数据文件。
-- **ffmpeg**：仓库里不含。开发时用的那个构建带 `--enable-gpl --enable-version3`，属 **GPL-3**，一旦连 `bin/` 一起再分发就产生提供源码的义务，所以自用可以、分享便携版时请把 `bin/` 去掉。
-- **Electron / Chromium**（MIT 等）：`desktop/node_modules/` 与 `desktop/dist/` 不入库；Release 安装包内含 Electron 运行时，其自带的 `LICENSE` 和 `LICENSES.chromium.html` 在分发时必须一起保留。
-
-### 非官方与商标
-
-IMI-LAN 是个人开源项目，与小米科技、米家、创米等厂商没有隶属、授权或合作关系，也未获其认可。
-小米、米家、Mijia、Chuango、IMI Camera 等名称与标识的商标权归各自所有者所有，本项目仅在「说明它兼容什么」的意义上使用这些名称。
-
-### 使用范围
-
-- 请只在**你自己账号下、你自己有权使用的设备**上运行本工具。
-- 工作方式是用你的登录令牌向小米云端换取**你自己摄像头**的本地密钥，不破解固件，不影响米家 App 正常使用。
-- 使用第三方客户端可能不符合设备厂商的服务条款。是否使用请自行判断，并自行承担由此产生的后果。
-
-### 免责
-
-本软件按「现状」提供，不含任何明示或暗示的保证（包括适销性和特定用途适用性）。因使用或无法使用本软件造成的任何损失由使用者承担。
-
-### 影像内容合规
-
-家用摄像头的画面属于个人信息，甚至可能构成敏感个人信息。录制、截图、转发或长期保存之前，请注意：
-
-- 覆盖共同居住人、保姆、护工、访客、快递员等人群时，应事先告知并取得同意；
-- 不要把摄像头对准他人有权期待隐私的区域（卫生间、卧室他人更衣等）；
-- 截图与录制文件保存在本机，本项目不上传任何画面；对外分享前请自行脱敏（打码、去除时间与位置线索）。
+- **非官方项目**：IMI-LAN 是个人开源工具，与小米科技、米家、创米（绿米）等厂商无任何隶属、授权或合作关系。文中提及的「小米」「米家」「Mijia」「IMI Camera」等商标归各自所有者所有，仅作兼容性说明。
+- **合规使用**：请仅在**你自己账号下、你自己拥有使用权的设备**上使用本软件，并自行确认符合当地法规与服务条款。本软件按「现状」提供，不承担因使用引起的任何损失。
+- **影像隐私提醒**：家用监控画面涉及个人隐私，录制、截图或分享前请征得同住人及相关人员同意，切勿对准隐私区域，对外分享前请做好打码脱敏。
