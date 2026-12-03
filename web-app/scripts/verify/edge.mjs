@@ -98,6 +98,13 @@ export async function launch({ port, profileDir, url, width = 1440, height = 900
       await send('Page.reload', { ignoreCache: true });
       await sleep(1800);
     },
+    async addInitScript(source) {
+      const r = await send('Page.addScriptToEvaluateOnNewDocument', { source });
+      return r.result?.identifier;
+    },
+    async removeInitScript(identifier) {
+      if (identifier) await send('Page.removeScriptToEvaluateOnNewDocument', { identifier });
+    },
     async screenshot(path) {
       const r = await send('Page.captureScreenshot', { format: 'png' });
       if (r.result?.data) writeFileSync(path, Buffer.from(r.result.data, 'base64'));

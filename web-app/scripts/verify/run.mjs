@@ -638,6 +638,77 @@ async function s_viewer() {
   record('Esc 关闭查看器', !(await js(`!!document.querySelector('.viewer')`)));
 }
 
+async function s_mute() {
+  await resetMock(true);
+  // go2rtc auto-mutes when play() rejects; with /api/ws mocked as 404 that
+  // would mask the real mute state, so stub play() before the seed reload.
+  const initId = await session.addInitScript('HTMLMediaElement.prototype.play = function () { return Promise.resolve(); };');
+  await seed();
+  const players = () => js(`document.querySelectorAll('.player-host video-stream').length`);
+  const audioCount = () => js(`[...document.querySelectorAll('.camera-card .player-host video')].filter((v) => !v.muted).length`);
+  const clickSound = (name) => js(`(() => {
+    const card = document.querySelector(${JSON.stringify(`.camera-card[data-name="${name}"]`)});
+    const b = card && [...card.querySelectorAll('.card-actions button')].find((x) => ['静音','开启声音'].includes(x.getAttribute('aria-label')));
+    if (!b) return false; b.click(); return true;
+  })()`);
+  const ownerIs = (name) => js(`(() => {
+    const v = document.querySelector(${JSON.stringify(`.camera-card[data-name="${name}"] video-stream video`)});
+    return !!v && v.muted === false;
+  })()`);
+  const noReconnect = () => js(`window.__players && window.__players.length === 2
+    && window.__players.every((e, i) => e === document.querySelectorAll('.player-host video-stream')[i])`);
+  const sidebarMute = () => js(`(() => {
+    const b = document.querySelector('.sidebar-foot button[aria-label="全部静音"]');
+    if (!b || b.disabled) return false; b.click(); return true;
+  })()`);
+
+  await session.waitFor(`document.querySelectorAll('.player-host video-stream').length >= 2`, 6000);
+  const base = await players();
+  await js(`window.__players = [...document.querySelectorAll('.player-host video-stream')]`);
+  record('默认全部静音', (await audioCount()) === 0);
+
+  await clickSound('cam_1001'); await sleep(500);
+  record('开启单卡声音 → 仅该卡出声', (await audioCount()) === 1 && (await ownerIs('cam_1001')), `audio=${await audioCount()}`);
+  record('开启单卡声音不重连播放器', await noReconnect());
+
+  await clickSound('cam_1002'); await sleep(500);
+  record('切到另一卡 → 声音独占转移', (await audioCount()) === 1 && (await ownerIs('cam_1002')) && !(await ownerIs('cam_1001')), `audio=${await audioCount()}`);
+  record('切换音源零重连', await noReconnect());
+  record('切换音源不残留播放器', (await players()) === base, `video-stream ${base} -> ${await players()}`);
+
+  await clickSound('cam_1002'); await sleep(500);
+  record('再点一次 → 全部静音', (await audioCount()) === 0);
+  record('反复开关不残留播放器', (await players()) === base, `video-stream ${base} -> ${await players()}`);
+
+  await clickSound('cam_1001'); await sleep(500);
+  // Viewer follows the watched camera: opening cam_1002 while cam_1001 owns
+  // audio must move the exclusive source instead of playing the wrong camera.
+  await js(`document.querySelector(${JSON.stringify('.camera-card[data-name="cam_1002"] .card-media')})?.dispatchEvent(new MouseEvent('dblclick',{bubbles:true}))`);
+  await session.waitFor(`!!document.querySelector('.viewer')`, 2500);
+  await sleep(900);
+  record('查看器打开时音源跟随', (await ownerIs('cam_1002')) && !(await ownerIs('cam_1001')));
+  const viewerAudio = await js(`(() => {
+    const v = document.querySelector('.viewer .player-host video');
+    return !!v && v.muted === false;
+  })()`);
+  record('查看器内当前摄像头出声', viewerAudio === true);
+  await key('Escape'); await sleep(500);
+
+  const mutedAll = await sidebarMute(); await sleep(600);
+  record('侧栏全部静音', mutedAll && (await audioCount()) === 0);
+
+  // Background sleep disposes players; on wake they remount without a user
+  // gesture, so the audio source must reset and the UI must agree (all muted).
+  await clickSound('cam_1001'); await sleep(500);
+  await js(`window.dispatchEvent(new CustomEvent('imi-bg', { detail: { sleeping: true } }))`);
+  await sleep(400);
+  await js(`window.dispatchEvent(new CustomEvent('imi-bg', { detail: { sleeping: false } }))`);
+  await sleep(1200);
+  const mutedBtns = await js(`[...document.querySelectorAll('.camera-card .card-actions button')].filter((b) => b.getAttribute('aria-label') === '开启声音').length`);
+  record('休眠唤醒后默认静音', (await audioCount()) === 0 && mutedBtns === 2, `audio=${await audioCount()} mutedBtns=${mutedBtns}`);
+  await session.removeInitScript(initId);
+}
+
 async function s_clear() {
   await resetMock(true);
   await seed();
@@ -907,6 +978,7 @@ const scenarios = [
   ['add camera retry', s_add_camera_retry],
   ['delete camera', s_delete_camera],
   ['pause camera', s_pause_camera],
+  ['mute', s_mute],
   ['viewer', s_viewer],
   ['viewer quality', s_viewer_quality],
   ['ptz', s_ptz],

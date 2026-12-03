@@ -25,7 +25,7 @@ function initialState() {
     meta: loadJSON('imi.meta', {}),
     region: loadString('imi.region', 'cn'),
     user: loadString('imi.user', ''),
-    muted: loadJSON('imi.muted', true),
+    audioName: null,        // exclusive audio: only this camera negotiates audio
     cards: new Map(),       // name -> card controller (imperative, kept in a Map)
     pageHidden: false,
     devices: [],
@@ -72,11 +72,8 @@ function reducer(state, action) {
       if (action.persist !== false) savePaused(paused);
       return { ...state, paused };
     }
-    case 'muted': {
-      const muted = !!action.value;
-      try { localStorage.setItem('imi.muted', JSON.stringify(muted)); } catch { /* storage disabled or full */ }
-      return { ...state, muted };
-    }
+    case 'audio':
+      return { ...state, audioName: action.name || null };
     case 'streams':
       return { ...state, streams: action.streams || {} };
     case 'reload':

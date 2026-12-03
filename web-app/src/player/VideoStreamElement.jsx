@@ -222,8 +222,11 @@ const VideoStreamElement = forwardRef(function VideoStreamElement(
     setup();
 
     return () => {
-      cancelled = true;
+      // destroy() bails out when `cancelled` is already true, so it must run
+      // first: otherwise the old element is never disposed and keeps streaming
+      // (audio included) alongside the recreated one.
       apiRef.current?.destroy();
+      cancelled = true;
       apiRef.current = null;
       elRef.current = null;
     };

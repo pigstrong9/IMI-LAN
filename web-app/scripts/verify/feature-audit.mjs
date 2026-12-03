@@ -99,7 +99,7 @@ check('首页', '墙模式', 'enterWall()/exitWall()', has(srcWithoutTests, /use
 
 // ---- viewer / player ----
 check('播放器', '播放器桥接与重连', 'makePlayer()/scheduleRetry()', has(srcWithoutTests, /VideoStreamElement/));
-check('播放器', '静音（全局/单卡）', 'applyMute()', has(srcWithoutTests, /type: 'muted'/));
+check('播放器', '静音（独占音源）', 'applyMute()', has(srcWithoutTests, /type: 'audio'/));
 check('播放器', '截图保存', 'snapshot()', has(srcWithoutTests, /snapshot\(/));
 check('播放器', '录像', 'toggleRecord()', has(srcWithoutTests, /MediaRecorder/));
 check('播放器', '画中画', 'btnViewerPip', has(srcWithoutTests, /requestPictureInPicture/));

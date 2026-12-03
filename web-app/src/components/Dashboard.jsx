@@ -122,6 +122,15 @@ export default function Dashboard() {
     window.dispatchEvent(new CustomEvent('imi-bg', { detail: { sleeping: false } }));
   }, []);
   useAppFeatures({ onBgSleep, onBgWake });
+
+  // Sleeping disposes every player; on wake they remount and autoplay policy
+  // auto-mutes them, while the in-memory audio source would still claim sound
+  // is on. Reset to the default silent state so UI and audio stay consistent.
+  useEffect(() => {
+    const onBg = (ev) => { if (ev.detail?.sleeping) dispatch({ type: 'audio', name: null }); };
+    window.addEventListener('imi-bg', onBg);
+    return () => window.removeEventListener('imi-bg', onBg);
+  }, [dispatch]);
   useTvNav();
 
   // TV: put the D-pad somewhere useful once the first cards exist.

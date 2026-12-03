@@ -77,7 +77,8 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
   const [slow, setSlow] = useState(false);
   const [signal, setSignal] = useState(0);
   const [attempt, setAttempt] = useState(0);
-  const muted = state.muted;
+  const audioOn = state.audioName === camera.name;
+  const muted = !audioOn;
   const paused = state.paused.has(camera.name);
   const quality = state.meta[camera.name]?.quality || state.settings.quality || 'sd';
   const ptzSpec = usePtzProbe(camera.name);
@@ -245,25 +246,16 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
   };
 
   const toggleMute = () => {
-    dispatch({ type: 'muted', value: !muted });
+    dispatch({ type: 'audio', name: audioOn ? null : camera.name });
   };
 
-  // Keep the <video> in sync with global mute (legacy applyMute).
-  // Switching muted changes `media` (video vs video,audio), which recreates
-  // the player; reset ready/status so the badge reflects reconnection.
-  const prevMuted = useRef(muted);
+  // The player always negotiates audio, so switching the exclusive source only
+  // flips `video.muted` — no reconnect. Re-apply after a (re)created player is
+  // ready, because go2rtc may auto-mute when autoplay is initially blocked.
   useEffect(() => {
     const v = playerRef.current?.video;
     if (v) v.muted = muted;
-    if (prevMuted.current !== muted) {
-      prevMuted.current = muted;
-      unregisterCardVideo(camera.name);
-      if (!paused) {
-        setReady(false);
-        setStatus('connecting');
-      }
-    }
-  }, [muted, ready, paused, camera.name]);
+  }, [muted, ready, camera.name]);
 
   const badge = paused
     ? <span className="state-pill">已暂停</span>
@@ -310,7 +302,7 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
               className="player-host"
               name={camera.name}
               mode={pickPlayerMode({ isTauri: IS_TAURI, hasShell: HAS_SHELL })}
-              media={muted ? 'video' : 'video,audio'}
+              media="video,audio"
               muted={muted}
               visibilityCheck={state.settings.keepAlive === false}
               contain={state.settings.display === 'fit'}

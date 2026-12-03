@@ -49,9 +49,6 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
   // chrome (2026-12-01 tablet feedback: 单击切换显隐). PTZ entry keeps chrome
   // so the pad is visible.
   const [chromeVisible, setChromeVisible] = useState(!initialChromeHidden || !!initialPtzOpen);
-  const muted = state.muted;
-  const mutedRef = useRef(muted);
-  mutedRef.current = muted;
   const [live, setLive] = useState(demo);
   const [slow, setSlow] = useState(false);
   const [ptzOpen, setPtzOpen] = useState(!!initialPtzOpen);
@@ -79,6 +76,17 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
 
   const safeIndex = cameras.length ? Math.min(Math.max(0, index), cameras.length - 1) : 0;
   const camera = cameras[safeIndex];
+  const muted = state.audioName !== camera?.name;
+  const mutedRef = useRef(muted);
+  mutedRef.current = muted;
+  // Exclusive audio follows the watched camera: opening or switching the viewer
+  // while sound is on moves the audio source here. Opening while all is muted
+  // stays silent (no surprise autoplay sound).
+  useEffect(() => {
+    if (state.audioName && camera?.name && state.audioName !== camera.name) {
+      dispatch({ type: 'audio', name: camera.name });
+    }
+  }, [camera?.name, state.audioName, dispatch]);
   // Let the dashboard know which camera the fullscreen viewer shows, so the
   // transcoded stream can run at full resolution for that camera only.
   useEffect(() => {
@@ -252,7 +260,7 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
       if (IS_TV && ev.key.startsWith('Arrow')) return;
       if (ev.key === 'ArrowLeft' || ev.key === 'ArrowUp') { ev.preventDefault(); step(-1); }
       else if (ev.key === 'ArrowRight' || ev.key === 'ArrowDown') { ev.preventDefault(); step(1); }
-      else if (ev.key === ' ') { ev.preventDefault(); dispatch({ type: 'muted', value: !muted }); }
+      else if (ev.key === ' ') { ev.preventDefault(); dispatch({ type: 'audio', name: muted ? camera?.name : null }); }
       else if (ev.key === 'f' || ev.key === 'F') {
         ev.preventDefault();
         if (document.fullscreenElement) exitWebFullscreen();
@@ -267,7 +275,7 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [step, selectIndex, cameras.length, onClose, dispatch, muted]);
+  }, [step, selectIndex, cameras.length, onClose, dispatch, muted, camera?.name]);
 
   // TV: land the D-pad on the camera strip so OK/left/right feel natural.
   useEffect(() => {
@@ -406,7 +414,7 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
               className="player-host"
               name={camera.name}
               mode={pickPlayerMode({ isTauri: IS_TAURI, hasShell: HAS_SHELL })}
-              media={muted ? 'video' : 'video,audio'}
+              media="video,audio"
               reloadKey={state.reloadEpoch || 0}
               muted={muted}
               visibilityCheck={state.settings.keepAlive === false}
@@ -442,7 +450,7 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
               <span className="model-chip">{camera?.model || camera?.name}</span>
             </div>
             <div className="viewer-actions">
-              <button type="button" title={muted ? '开启声音' : '静音'} aria-label={muted ? '开启声音' : '静音'} className={!muted ? 'on' : ''} onClick={() => dispatch({ type: 'muted', value: !muted })}>
+              <button type="button" title={muted ? '开启声音' : '静音'} aria-label={muted ? '开启声音' : '静音'} className={!muted ? 'on' : ''} onClick={() => dispatch({ type: 'audio', name: muted ? camera?.name : null })}>
                 {muted ? <IconMute size={17} /> : <IconVolume size={17} />}
               </button>
               <button type="button" title="截图" aria-label="截图" onClick={doSnapshot}><IconShot size={17} /></button>

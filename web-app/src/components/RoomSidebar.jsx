@@ -3,7 +3,7 @@ import { Button } from '@heroui/react';
 import { useApp } from '../state/AppContext.jsx';
 import {
   IconAuto, IconExpand, IconMoon, IconMute,
-  IconSettings, IconSort, IconSun, IconVolume,
+  IconSettings, IconSort, IconSun,
   roomIcon,
 } from './Icons.jsx';
 import { roomLabel } from '../lib/rooms.js';
@@ -19,7 +19,7 @@ export default function RoomSidebar({
   hasUpdate = false,
 }) {
   const { state, dispatch, themeMode, cycleTheme } = useApp();
-  const MuteIcon = state.muted ? IconMute : IconVolume;
+  const hasAudio = !!state.audioName;
   const ThemeIcon = themeMode === 'auto' ? IconAuto : themeMode === 'light' ? IconSun : IconMoon;
 
   // cameras: [{name, online, ...}] provided by the parent grid controller.
@@ -95,14 +95,15 @@ export default function RoomSidebar({
         <div className="sidebar-icon-row">
           <Button
             isIconOnly
-            variant={state.muted ? 'ghost' : 'primary'}
+            variant="ghost"
             size="sm"
             className="sidebar-icon-btn"
-            aria-label={state.muted ? '全部静音' : '开启声音'}
-            title={state.muted ? '全部静音（点击开启声音）' : '开启声音（点击静音）'}
-            onPress={() => dispatch({ type: 'muted', value: !state.muted })}
+            isDisabled={!hasAudio}
+            aria-label="全部静音"
+            title={hasAudio ? '全部静音' : '点摄像头上的声音按钮开启'}
+            onPress={() => dispatch({ type: 'audio', name: null })}
           >
-            <MuteIcon size={17} />
+            <IconMute size={17} />
           </Button>
           <Button
             isIconOnly
