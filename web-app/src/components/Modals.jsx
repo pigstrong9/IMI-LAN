@@ -7,6 +7,8 @@ import { prepareDeviceRows } from '../lib/devices.js';
 import { withSubtype } from '../lib/quality.js';
 import { putStream, streamSources, transcodeOn } from '../lib/transcode.js';
 import { timeoutSignal } from '../lib/utils.js';
+import { explainAddError, explainDeviceError, copyDiagnostic } from '../lib/diagnostics.js';
+import ErrorHelp from './ErrorHelp.jsx';
 
 const REGIONS = [
   ['cn', '中国大陆'], ['de', '欧洲'], ['i2', '印度'],
@@ -116,6 +118,9 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
       : ''
   ));
   const [pickBusy, setPickBusy] = useState(false);
+  const [pickError, setPickError] = useState(null);
+  const [helping, setHelping] = useState(false);
+  const [diagnosing, setDiagnosing] = useState(false);
   const seqRef = useRef(0);
   const timerRef = useRef(0);
   const sidRef = useRef('');
@@ -157,6 +162,7 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
     const activeRegion = regionRef.current || 'cn';
     setStep('picker');
     setPickBusy(true);
+    setPickError(null);
     setDevices([]);
     setSelected(new Set());
     setSearch('');
@@ -217,7 +223,9 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
         : '这个账号下没有摄像头');
     } catch (e) {
       if (!mountedRef.current || seq !== seqRef.current) return;
-      setPickStatus('读取设备失败：' + (e.message || '未知错误'));
+      const info = explainDeviceError(e, { region: activeRegion });
+      setPickStatus(info.title);
+      setPickError(info);
     } finally {
       if (mountedRef.current && seq === seqRef.current) setPickBusy(false);
     }
@@ -381,7 +389,9 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
       setPickStatus('已添加，正在连接…');
       onDone?.();
     } catch (e) {
-      setPickStatus('添加失败：' + (e.message || '未知错误'));
+      const info = explainAddError(e);
+      setPickStatus(info.title);
+      setPickError(info);
     } finally {
       setPickBusy(false);
     }
@@ -389,6 +399,8 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
 
   const backToLogin = () => {
     setStep('login');
+    setPickError(null);
+    setHelping(false);
     setDevices([]);
     setSelected(new Set());
     setChallenge(null);
@@ -453,7 +465,15 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
           </>
         ) : (
           <div className="device-pick">
-            <p className={`qr-status${/失败/.test(pickStatus) ? ' err' : ''}${/已添加/.test(pickStatus) ? ' ok' : ''}`}>{pickStatus}</p>
+            <p className={`qr-status${/失败|不可用|失效|未就绪/.test(pickStatus) ? ' err' : ''}${/已添加/.test(pickStatus) ? ' ok' : ''}`}>{pickStatus}</p>
+            {pickError && (
+              <div className="inline-error">
+                <p>{pickError.reason}</p>
+                <button type="button" className="link-btn" onClick={() => setHelping(true)}>
+                  {pickError.code} · 查看处理步骤
+                </button>
+              </div>
+            )}
             {devices.length >= 5 && (
               <input className="pick-search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="搜索设备名称 / IP / 型号" />
             )}
@@ -484,6 +504,20 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
               </Button>
               <Button variant="ghost" onPress={backToLogin}>返回登录</Button>
             </div>
+            <ErrorHelp
+              info={helping ? pickError : null}
+              diagnosing={diagnosing}
+              onClose={() => setHelping(false)}
+              onRetry={() => {
+                setHelping(false);
+                if (pickError?.kind === 'config') addSelected(); else beginPicker();
+              }}
+              onDiagnose={async () => {
+                setDiagnosing(true);
+                await copyDiagnostic(state, toast);
+                setDiagnosing(false);
+              }}
+            />
           </div>
         )}
       </div>

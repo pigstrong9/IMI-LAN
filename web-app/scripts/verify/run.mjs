@@ -377,6 +377,29 @@ async function s_add_camera_retry() {
   record('不提示读取设备失败', !/读取设备失败/.test(toastText), toastText);
 }
 
+async function s_error_guidance() {
+  await resetMock(true);
+  await api('/__mock/streams/clear');
+  await seed();
+  await api('/__mock/user?enabled=0');
+  await api('/__mock/xiaomi-fail?n=99');
+  await clickText('button', '添加摄像头');
+  await session.waitFor(`!!document.querySelector('.login-card')`);
+  await clickText('.login-card .set-tabs button', '账号密码');
+  await sleep(300);
+  await setInput('.pass-pane input', 0, 'verify-user');
+  await setInput('.pass-pane input', 1, 'verify-pass');
+  await clickText('.pass-pane button', '登录');
+  const shown = await session.waitFor(`!!document.querySelector('.inline-error')`, 12000);
+  const text = await js(`document.querySelector('.inline-error')?.textContent || ''`);
+  record('持续 500 显示原因与错误码', shown === true && /E-101/.test(text) && /云端/.test(text), text.slice(0, 120));
+  await clickText('.inline-error button', '查看处理步骤');
+  const help = await session.waitFor(`!!document.querySelector('.help-card')`, 4000);
+  const steps = await js(`document.querySelectorAll('.help-steps li').length`);
+  record('错误帮助弹窗列出处理步骤', help === true && steps >= 3, `steps=${steps}`);
+  await clickText('.help-card button', '知道了');
+}
+
 async function s_delete_camera() {
   await resetMock(true);
   await seed();
@@ -554,7 +577,15 @@ async function s_copy() {
   await js(`[...document.querySelectorAll('[data-testid="settings-drawer"] .link-btn')].find(b=>b.textContent.includes('verify'))?.click()`);
   await sleep(600);
   const toast = await js(`document.querySelector('.toast-host')?.textContent || ''`);
-  record('复制诊断信息有反馈', toast.length > 0, toast);
+  record('复制账号有反馈', toast.length > 0, toast);
+  await js(`[...document.querySelectorAll('[data-testid="settings-drawer"] .link-btn')].find(b=>b.textContent.includes('复制诊断信息'))?.click()`);
+  await sleep(1500);
+  const manual = await js(`!!document.querySelector('.manual-copy')`);
+  const diagToast = await js(`document.querySelector('.toast-host')?.textContent || ''`);
+  record('诊断信息支持手动复制兜底', manual === true || /已复制诊断信息/.test(diagToast), manual ? 'manual-copy' : diagToast);
+  await js(`document.querySelector('.manual-copy button')?.click()`);
+  const links = await js(`[...document.querySelectorAll('[data-testid="settings-drawer"] .link-btn')].map(b=>b.textContent.trim())`);
+  record('设置页提供 GitHub 与提 Issue 快捷入口', links.some((t) => t.includes('打开主页')) && links.some((t) => t.includes('提交 Issue')), JSON.stringify(links));
   await closeDialog();
 }
 
@@ -801,11 +832,12 @@ async function s_dead_controls() {
         text: (el.textContent||'').trim().replace(/\\s+/g,' ').slice(0,24),
         aria: el.getAttribute('aria-label')||'',
         tag: el.tagName,
+        external: el.dataset.external === '1',
         selected: el.classList.contains('on') || el.getAttribute('aria-checked')==='true' || el.checked === true || el.getAttribute('aria-pressed')==='true',
       }));
     })()`);
     for (const dsc of descs) {
-      if (dsc.selected) continue;
+      if (dsc.selected || dsc.external) continue;
       if (/关闭|清空|退出/.test(dsc.text) || dsc.aria === '关闭') continue;
       const beforeSig = await signature();
       const beforeNet = session.requests.length;
@@ -989,6 +1021,7 @@ const scenarios = [
   ['sort', s_sort],
   ['add camera', s_add_camera],
   ['add camera retry', s_add_camera_retry],
+  ['error guidance', s_error_guidance],
   ['delete camera', s_delete_camera],
   ['pause camera', s_pause_camera],
   ['mute', s_mute],

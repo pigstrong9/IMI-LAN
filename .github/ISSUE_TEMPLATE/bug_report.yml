@@ -1,0 +1,76 @@
+name: 问题反馈
+description: 播放失败、登录报错、云台异常或安装问题
+title: "[反馈]: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        先按界面提示自助处理；仍无法解决时，请粘贴「设置 → 其他 → 复制诊断信息」生成的内容。
+        诊断信息已自动掩码账号、DID、IP、MAC 和令牌。请勿附加 `go2rtc.yaml` 原文。
+        错误码含义见 [docs/ERROR-CODES.md](https://github.com/pigstrong9/IMI-LAN/blob/main/docs/ERROR-CODES.md)。
+
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 使用端
+      options:
+        - fnOS fpk
+        - Windows EXE
+        - macOS DMG
+        - Android APK
+    validations:
+      required: true
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: 问题类型
+      options:
+        - 扫码或密码登录
+        - 读取设备列表
+        - 画面播放
+        - 云台控制
+        - 安装与更新
+        - 其它
+    validations:
+      required: true
+
+  - type: input
+    id: error-code
+    attributes:
+      label: 界面显示的错误码
+      placeholder: 例如 E-101 或 E-201；没有可留空
+    validations:
+      required: false
+
+  - type: textarea
+    id: diagnostic
+    attributes:
+      label: 诊断信息
+      description: 从「设置 → 其他 → 复制诊断信息」生成后原样粘贴，不要手动删改。
+      render: markdown
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 发生了什么
+      placeholder: 尽量写清复现步骤，例如：添加设备时提示 E-101，重试 3 次都不行
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: 期望的结果
+    validations:
+      required: false
+
+  - type: textarea
+    id: camera
+    attributes:
+      label: 涉及的摄像头型号
+      placeholder: 例如 chuangmi.camera.029a02；多台可都列出
+    validations:
+      required: false

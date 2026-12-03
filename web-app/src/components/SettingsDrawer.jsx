@@ -3,7 +3,8 @@ import { Button, Switch } from '@heroui/react';
 import { useApp } from '../state/AppContext.jsx';
 import { HAS_SHELL, PREFER_SD } from '../lib/platform.js';
 import { copyText, maskUser } from '../lib/utils.js';
-import { openReleases } from '../lib/update.js';
+import { appVersion, ISSUES_PAGE, openExternal, openReleases, PROJECT_PAGE } from '../lib/update.js';
+import { copyDiagnostic } from '../lib/diagnostics.js';
 import { THEME_ORDER } from '../lib/theme.js';
 import { useFocusTrap } from '../state/useAppFeatures.js';
 import { LAYOUT_ICONS, IconRefresh } from './Icons.jsx';
@@ -57,6 +58,13 @@ export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, o
   const s = state.settings;
   const patch = (p) => dispatch({ type: 'settings', patch: p });
   const [pwd, setPwd] = useState({ cur: '', next: '', confirm: '', busy: false });
+  const [diagnosing, setDiagnosing] = useState(false);
+  const doDiagnose = async () => {
+    if (diagnosing) return;
+    setDiagnosing(true);
+    await copyDiagnostic(state, toast);
+    setDiagnosing(false);
+  };
   const changePassword = async () => {
     if (pwd.busy) return;
     if (!pwd.cur) { toast('请输入当前密码', true); return; }
@@ -193,11 +201,11 @@ export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, o
               <div className="settings-row">
                 <span>检查更新</span>
                 {updateInfo?.available ? (
-                  <button type="button" className="link-btn" onClick={() => openReleases(updateInfo.url)}>
+                  <button type="button" className="link-btn" data-external="1" onClick={() => openReleases(updateInfo.url)}>
                     发现新版 {updateInfo.tag} · 查看
                   </button>
                 ) : updateInfo?.fallback ? (
-                  <button type="button" className="link-btn" onClick={() => openReleases(updateInfo.url)}>
+                  <button type="button" className="link-btn" data-external="1" onClick={() => openReleases(updateInfo.url)}>
                     查看发布页
                   </button>
                 ) : (
@@ -206,9 +214,24 @@ export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, o
                   </button>
                 )}
               </div>
+              <div className="settings-row"><span>应用版本</span><span className="mono">{appVersion() || '—'}</span></div>
+              <div className="settings-row">
+                <span>GitHub 项目</span>
+                <button type="button" className="link-btn" data-external="1" onClick={() => openExternal(PROJECT_PAGE)}>打开主页</button>
+              </div>
+              <div className="settings-row">
+                <span>问题反馈</span>
+                <button type="button" className="link-btn" data-external="1" title="建议先复制诊断信息再提交" onClick={() => openExternal(ISSUES_PAGE)}>提交 Issue</button>
+              </div>
               <div className="settings-row">
                 <span>引擎状态</span>
                 <span className={state.engineOK ? 'engine-ok' : 'muted'}>{state.engineOK ? '已连接' : '正在连接…'}</span>
+              </div>
+              <div className="settings-row">
+                <span>问题诊断</span>
+                <button type="button" className="link-btn" disabled={diagnosing} onClick={doDiagnose}>
+                  {diagnosing ? '正在生成…' : '复制诊断信息'}
+                </button>
               </div>
               <div className="settings-row"><span>引擎版本</span>
                 <button type="button" className="link-btn mono" onClick={() => copyText(String(state.engine || ''), toast)}>GO2RTC {state.engine || '—'}</button>

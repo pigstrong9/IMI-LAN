@@ -4,12 +4,14 @@
 const REPO = 'pigstrong9/IMI-LAN';
 const API_LATEST = `https://api.github.com/repos/${REPO}/releases/latest`;
 export const RELEASES_PAGE = `https://github.com/${REPO}/releases/latest`;
+export const PROJECT_PAGE = `https://github.com/${REPO}`;
+export const ISSUES_PAGE = `${PROJECT_PAGE}/issues/new/choose`;
 const CHECK_TIMEOUT_MS = 8000;
 const MIRROR_TIMEOUT_MS = 12000;
 const API_SOURCES = ['', 'https://gh-proxy.com/'];
 const LAST_OK_KEY = 'imi.update.lastApiSource';
 
-export function openReleases(url = RELEASES_PAGE) {
+export function openExternal(url) {
   const win = window.open(url, '_blank');
   if (win) {
     try { win.opener = null; } catch { /* noop */ }
@@ -17,6 +19,10 @@ export function openReleases(url = RELEASES_PAGE) {
     // Electron / popup blockers may return null; navigate in place so user always has an exit.
     location.href = url;
   }
+}
+
+export function openReleases(url = RELEASES_PAGE) {
+  openExternal(url);
 }
 
 export function parseVer(tag) {

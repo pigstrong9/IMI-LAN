@@ -10,6 +10,8 @@ import { registerCardVideo, unregisterCardVideo } from '../lib/liveVideos.js';
 import { useApp } from '../state/AppContext.jsx';
 import { usePtzProbe } from '../state/useAppEngine.js';
 import { useZoom } from '../state/useZoom.js';
+import { copyDiagnostic, explainStreamError, recordStreamError } from '../lib/diagnostics.js';
+import ErrorHelp from './ErrorHelp.jsx';
 
 // Scene placeholder while the real stream is connecting — mirrors the
 // gradient placeholders in the design mockup (design/heroui/index.html).
@@ -22,14 +24,6 @@ export const SCENE_BG = {
 
 const CONNECT_TIMEOUT_MS = 30000;
 const SLOW_HINT_MS = 12000;
-
-function friendlyError(text) {
-  const value = String(text || '');
-  if (/i\/o timeout|timed? ?out/i.test(value)) return '摄像头无响应（局域网 UDP 超时）';
-  if (/401|unauthorized|token|登录/i.test(value)) return '登录已失效，请重新登录';
-  if (/codecs not matched/i.test(value)) return '浏览器无法解码 H.265';
-  return value.slice(0, 48);
-}
 
 /** Codec the player is actually decoding (MSE mime or the WebRTC answer SDP). */
 function playerCodec(el) {
@@ -71,6 +65,9 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
   const playerRef = useRef(null);
   const [status, setStatus] = useState('connecting'); // connecting | live | err | timeout
   const [errorText, setErrorText] = useState('');
+  const [helpInfo, setHelpInfo] = useState(null);
+  const [helpOpen, setHelpOpen] = useState(false);
+  const [diagnosing, setDiagnosing] = useState(false);
   const [mode, setMode] = useState('');
   const [codec, setCodec] = useState('');
   const [ready, setReady] = useState(false);
@@ -133,12 +130,17 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
     setSlow(false);
     setStatus('connecting');
     setErrorText('');
+    setHelpInfo(null);
+    setHelpOpen(false);
     setCodec('');
     setAttempt((n) => n + 1);
   }, []);
 
   const handleStatus = useCallback((text) => {
     if (!text) return;
+    const info = explainStreamError(text);
+    recordStreamError(info.code);
+    setHelpInfo(info);
     setStatus('err');
     setSlow(false);
     setErrorText(String(text));
@@ -158,6 +160,7 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
     setSlow(false);
     setStatus('live');
     setErrorText('');
+    setHelpInfo(null);
     setCodec(playerCodec(playerRef.current?.el));
     const v = playerRef.current?.video;
     if (v) {
@@ -167,6 +170,9 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
   }, [camera.name]);
 
   const handleError = useCallback(() => {
+    const info = explainStreamError('播放器加载失败');
+    recordStreamError(info.code);
+    setHelpInfo(info);
     setStatus('err');
     setSlow(false);
     setErrorText('播放器加载失败');
@@ -194,6 +200,8 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
     setReady(false);
     setStatus('connecting');
     setErrorText('');
+    setHelpInfo(null);
+    setHelpOpen(false);
     setCodec('');
     if (!paused) setAttempt((n) => n + 1);
   }, [paused, camera.name]);
@@ -224,6 +232,7 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
     setReady(false);
     setStatus('connecting');
     setErrorText('');
+    setHelpInfo(null);
     setCodec('');
   }, [attempt]);
 
@@ -256,6 +265,10 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
     const v = playerRef.current?.video;
     if (v) v.muted = muted;
   }, [muted, ready, camera.name]);
+
+  const shownError = status === 'timeout'
+    ? explainStreamError('i/o timeout')
+    : (helpInfo || explainStreamError(errorText));
 
   const badge = paused
     ? <span className="state-pill">已暂停</span>
@@ -337,9 +350,17 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
             {compact && status === 'live' && !paused && <i className="card-live-dot" aria-label="在线" />}
             <b>{displayName}</b>
             {status === 'err' && errorText ? (
-              <span className="card-sub err mono">{friendlyError(errorText)}</span>
+              <button type="button" className="card-sub err mono help-link"
+                title={`${shownError.reason}\n点击查看处理步骤`}
+                onClick={() => { setHelpInfo(shownError); setHelpOpen(true); }}>
+                {shownError.code} {shownError.short} · 处理
+              </button>
             ) : status === 'timeout' ? (
-              <span className="card-sub err mono">局域网超时</span>
+              <button type="button" className="card-sub err mono help-link"
+                title={`${shownError.reason}\n点击查看处理步骤`}
+                onClick={() => { setHelpInfo(shownError); setHelpOpen(true); }}>
+                {shownError.code} 局域网超时 · 处理
+              </button>
             ) : (
               <span className="card-ip mono">{camera.ip || ''}</span>
             )}
@@ -400,6 +421,17 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
           )}
         </span>
       </div>
+      <ErrorHelp
+        info={helpOpen ? helpInfo : null}
+        diagnosing={diagnosing}
+        onClose={() => setHelpOpen(false)}
+        onRetry={retry}
+        onDiagnose={async () => {
+          setDiagnosing(true);
+          await copyDiagnostic(state, toast);
+          setDiagnosing(false);
+        }}
+      />
     </article>
   );
 }
