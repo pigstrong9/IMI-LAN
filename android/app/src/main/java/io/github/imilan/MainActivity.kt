@@ -3,6 +3,7 @@ package io.github.imilan
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.UiModeManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -185,6 +186,14 @@ class MainActivity : Activity() {
         (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
 
+    /** Android TV, leanback launcher or a TV-box UI mode. */
+    private fun isTvDevice(): Boolean {
+        if (packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)) return true
+        if (packageManager.hasSystemFeature(PackageManager.FEATURE_TELEVISION)) return true
+        val uiMode = getSystemService(UiModeManager::class.java)
+        return uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+    }
+
     /**
      * manifest 里把 uiMode 交给 Activity 自己处理，切系统深浅色时页面不会重建。
      * 这里手动同步三件事：壳的底色、系统栏图标的明暗、网页的「自动」模式，
@@ -265,6 +274,12 @@ class MainActivity : Activity() {
             userAgentString = userAgentString + " IMI-LAN-Android/" + BuildConfig.VERSION_NAME
         }
 
+        // TV remotes deliver D-pad events to the focused view; the page's
+        // useTvNav layer needs the WebView itself to hold focus.
+        w.isFocusable = true
+        w.isFocusableInTouchMode = true
+        w.requestFocus()
+
         w.addJavascriptInterface(downloads, "IMIAndroid")
         w.addJavascriptInterface(ShellBridge(), "IMIShell")
 
@@ -287,6 +302,7 @@ class MainActivity : Activity() {
             override fun onPageFinished(view: WebView, url: String) {
                 overlay.visibility = View.GONE
                 view.visibility = View.VISIBLE
+                view.requestFocus()
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
@@ -356,6 +372,12 @@ class MainActivity : Activity() {
         handler.post(pollState)
     }
 
+    /** Debug builds can force the TV UI on a tablet: am start --ez imi_tv true. */
+    private fun webEntryUrl(): String {
+        val forceTv = BuildConfig.DEBUG && intent?.getBooleanExtra("imi_tv", false) == true
+        return Engine.webUrl() + if (forceTv) "&tv=1" else ""
+    }
+
     private fun showWeb() {
         if (loaded || destroyed) return
         loaded = true
@@ -366,7 +388,7 @@ class MainActivity : Activity() {
             "imi_app=${Engine.token}; Path=/; HttpOnly; SameSite=Lax",
         )
         cookie.flush()
-        web.loadUrl(Engine.webUrl())
+        web.loadUrl(webEntryUrl())
         progress.visibility = View.GONE
         retry.visibility = View.GONE
         status.text = ""
@@ -411,6 +433,7 @@ class MainActivity : Activity() {
             // 从后台回来时让网页自己恢复（网页内有“后台 2 分钟休眠”逻辑）
             web.onResume()
             web.resumeTimers()
+            web.requestFocus()
             if (!web.url.isNullOrEmpty()) {
                 web.evaluateJavascript("window.dispatchEvent(new Event('imi-resume'))", null)
             }
@@ -582,6 +605,10 @@ class MainActivity : Activity() {
          */
         @JavascriptInterface
         fun isNightMode(): Boolean = this@MainActivity.isNightMode()
+
+        /** 网页据此启用遥控器焦点导航和 10-foot 样式。 */
+        @JavascriptInterface
+        fun isTv(): Boolean = this@MainActivity.isTvDevice()
 
         /**
          * 网页按「实际生效的外观」通知壳换底色。

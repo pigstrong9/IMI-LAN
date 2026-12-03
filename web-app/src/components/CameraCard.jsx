@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Dropdown } from '@heroui/react';
 import VideoStreamElement, { pickPlayerMode } from '../player/VideoStreamElement.jsx';
-import { IS_TAURI, HAS_SHELL } from '../lib/platform.js';
+import { IS_TAURI, HAS_SHELL, IS_TV } from '../lib/platform.js';
 import { IconMute, IconVolume, IconShot, IconExpand, IconCamera, IconPause, IconPlay, IconTrash, IconZoom, IconPtz, IconMore } from './Icons.jsx';
 import { snapshot } from '../lib/utils.js';
 import { signalTip } from '../lib/signal.js';
@@ -287,9 +287,22 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
     else if (act === 'delete') onDelete?.(camera);
   };
 
+  // TV: the video surface itself is a D-pad stop; OK opens the fullscreen viewer.
+  const tvMedia = IS_TV ? {
+    tabIndex: 0,
+    role: 'button',
+    'aria-label': `打开 ${displayName}`,
+    onKeyDown: (e) => {
+      if (e.target !== e.currentTarget) return;
+      if (e.key !== 'Enter' && e.key !== ' ') return;
+      e.preventDefault();
+      onOpen?.(camera, 'surface');
+    },
+  } : {};
+
   return (
     <article className={`camera-card${status === 'live' ? ' live' : ''}${paused ? ' paused' : ''}`} data-name={camera.name}>
-      <div ref={zoomSurfaceRef} className="card-media" onDoubleClick={openFromSurface} onClick={handleTouchTap}>
+      <div ref={zoomSurfaceRef} className="card-media" {...tvMedia} onDoubleClick={openFromSurface} onClick={handleTouchTap}>
         <div ref={zoomTargetRef} className="card-zoom-surface">
           {!demo && !paused && (
             <VideoStreamElement

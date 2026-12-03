@@ -771,6 +771,90 @@ async function s_dead_controls() {
   await closeDialog();
 }
 
+async function s_tv() {
+  await seed({ layout: '2x2' });
+  await js(`location.href = location.pathname + '?tv=1'`);
+  await sleep(2500);
+  const tv = await session.waitFor(`document.body.classList.contains('is-tv')`, 8000);
+  record('TV 模式启用', tv);
+
+  await session.waitFor(`!!document.querySelector('.camera-card .card-media')`, 8000);
+  await sleep(600);
+  const focused = await js(`document.activeElement?.className || ''`);
+  record('TV 初始焦点在摄像头画面', /card-media/.test(focused), focused);
+
+  await key('ArrowRight');
+  await sleep(150);
+  const right = await js(`({ cls: document.activeElement?.className || '', name: document.activeElement?.closest?.('.camera-card')?.dataset.name || '' })`);
+  record('方向键移动到右侧画面', /card-media/.test(right.cls), JSON.stringify(right));
+
+  await js(`(() => { const el = document.activeElement; el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); return true; })()`);
+  const viewer = await session.waitFor(`!!document.querySelector('.viewer')`, 6000);
+  record('OK 打开查看器', viewer);
+  await sleep(350);
+  const vFocus = await js(`document.activeElement?.closest?.('.filmstrip') ? 'filmstrip' : (document.activeElement?.getAttribute('aria-label') || '')`);
+  record('查看器初始焦点在胶片条', vFocus === 'filmstrip', vFocus);
+
+  const before = await js(`document.activeElement?.textContent || ''`);
+  await key('ArrowRight');
+  await sleep(150);
+  const after = await js(`document.activeElement?.textContent || ''`);
+  record('查看器内方向键移动焦点', before !== after, `${before} -> ${after}`);
+
+  const closed = await js(`(window.__imiBack && window.__imiBack()) === true`);
+  await session.waitFor(`!document.querySelector('.viewer')`, 4000);
+  record('返回键关闭查看器', closed);
+
+  await openSettings();
+  await sleep(250);
+  const inDrawer = await js(`!!document.activeElement?.closest?.('[data-testid="settings-drawer"]')`);
+  record('设置弹窗焦点在内部', inDrawer);
+  await key('ArrowDown');
+  await sleep(150);
+  const stillIn = await js(`!!document.activeElement?.closest?.('[data-testid="settings-drawer"]')`);
+  record('设置内方向键不逃逸', stillIn);
+
+  // HeroUI switches are checkbox inputs: arrows must move off them, OK must toggle.
+  let sw = null;
+  for (let i = 0; i < 10 && !sw; i += 1) {
+    sw = await js(`(() => {
+      const el = document.activeElement; if (!el) return null;
+      const input = el.tagName === 'INPUT' ? el : el.querySelector?.('input[type="checkbox"]');
+      if (!input && el.getAttribute('role') !== 'switch') return null;
+      return { tag: el.tagName, type: input?.type || '', role: el.getAttribute('role') || '' };
+    })()`);
+    if (sw) break;
+    await key('ArrowDown');
+    await sleep(150);
+  }
+  record('方向键可聚焦开关', !!sw, JSON.stringify(sw));
+  if (sw) {
+    const checked = `(() => {
+      const el = document.activeElement; if (!el) return null;
+      const input = el.tagName === 'INPUT' ? el : el.querySelector?.('input[type="checkbox"]');
+      return input ? !!input.checked : el.getAttribute('aria-checked');
+    })()`;
+    const before = await js(checked);
+    await key('Enter');
+    await sleep(350);
+    const after = await js(checked);
+    record('OK 可切换开关', String(before) !== String(after), `${before} -> ${after}`);
+    await key('Enter');
+    await sleep(200);
+    await key('ArrowDown');
+    await sleep(150);
+    const moved = await js(`(() => {
+      const el = document.activeElement;
+      return !(el && (el.tagName === 'INPUT' || el.getAttribute('role') === 'switch'));
+    })()`);
+    record('方向键可离开开关', moved);
+  }
+  await closeDialog();
+
+  await js(`location.href = location.pathname`);
+  await sleep(2200);
+}
+
 const ONLY = (process.env.VERIFY_ONLY || '').split(',').map((s) => s.trim()).filter(Boolean);
 const scenarios = [
   ['mount', s_mount],
@@ -800,6 +884,7 @@ const scenarios = [
   ['reimport', s_reimport],
   ['update check', s_update],
   ['dead controls', s_dead_controls],
+  ['tv navigator', s_tv],
 ].filter(([name]) => !ONLY.length || ONLY.includes(name));
 
 const failedScenarios = [];

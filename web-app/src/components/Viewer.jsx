@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import VideoStreamElement, { pickPlayerMode } from '../player/VideoStreamElement.jsx';
 import PtzPad from './PtzPad.jsx';
-import { IS_TAURI, HAS_SHELL, setNativeFullscreen, exitWebFullscreen, requestWebFullscreen } from '../lib/platform.js';
+import { IS_TAURI, HAS_SHELL, IS_TV, setNativeFullscreen, exitWebFullscreen, requestWebFullscreen } from '../lib/platform.js';
 import { snapshot, download, safeFile, stamp } from '../lib/utils.js';
 import { getStill, rememberStill } from '../lib/stills.js';
 import { getCardVideo } from '../lib/liveVideos.js';
@@ -248,6 +248,8 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
     const onKey = (ev) => {
       const tag = document.activeElement?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      // TV: arrows move D-pad focus (filmstrip / actions / PTZ), not the channel.
+      if (IS_TV && ev.key.startsWith('Arrow')) return;
       if (ev.key === 'ArrowLeft' || ev.key === 'ArrowUp') { ev.preventDefault(); step(-1); }
       else if (ev.key === 'ArrowRight' || ev.key === 'ArrowDown') { ev.preventDefault(); step(1); }
       else if (ev.key === ' ') { ev.preventDefault(); dispatch({ type: 'muted', value: !muted }); }
@@ -266,6 +268,18 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [step, selectIndex, cameras.length, onClose, dispatch, muted]);
+
+  // TV: land the D-pad on the camera strip so OK/left/right feel natural.
+  useEffect(() => {
+    if (!IS_TV) return undefined;
+    const timer = setTimeout(() => {
+      const el = document.querySelector('.viewer .filmstrip button.on')
+        || document.querySelector('.viewer .filmstrip button')
+        || document.querySelector('.viewer .viewer-actions button');
+      el?.focus?.();
+    }, 100);
+    return () => clearTimeout(timer);
+  }, []);
 
   // Keep the fallback <video> in sync when mute is toggled from the grid/header.
   // (In mirror mode, useLayoutEffect manages muting to prevent double-echo audio.)
@@ -464,7 +478,7 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
                 </button>
               ))}
             </div>
-            <span className="viewer-hint">← → 切换 · 数字键直达 · F 全屏 · Esc 退出</span>
+            <span className="viewer-hint">{IS_TV ? '方向键选择 · OK 确认 · 返回退出' : '← → 切换 · 数字键直达 · F 全屏 · Esc 退出'}</span>
           </div>
         </>
       )}

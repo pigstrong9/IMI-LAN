@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "build": "vite build",
+    "test": "node --test scripts/",
     "build:check": "node scripts/check-output.mjs",
     "build:release": "vite build --mode release && node scripts/publish-web.mjs && node scripts/check-output.mjs release",
     "verify": "node scripts/verify/run.mjs",

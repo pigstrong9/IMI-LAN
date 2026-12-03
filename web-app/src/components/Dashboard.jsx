@@ -9,6 +9,8 @@ import { AddCameraModal, ConfirmDialog, SortModal } from './Modals.jsx';
 import { useApp } from '../state/AppContext.jsx';
 import { useAppEngine } from '../state/useAppEngine.js';
 import { useAppFeatures, useSwipeSwitch, useWallMode } from '../state/useAppFeatures.js';
+import { useTvNav } from '../state/useTvNav.js';
+import { IS_TV } from '../lib/platform.js';
 import { applyQuality } from '../lib/quality.js';
 import { putStream, streamSources, transcodeOn } from '../lib/transcode.js';
 import { checkUpdate, openReleases, RELEASES_PAGE } from '../lib/update.js';
@@ -120,6 +122,20 @@ export default function Dashboard() {
     window.dispatchEvent(new CustomEvent('imi-bg', { detail: { sleeping: false } }));
   }, []);
   useAppFeatures({ onBgSleep, onBgWake });
+  useTvNav();
+
+  // TV: put the D-pad somewhere useful once the first cards exist.
+  useEffect(() => {
+    if (!IS_TV) return undefined;
+    const timer = setTimeout(() => {
+      if (document.querySelector('.modal-backdrop, .viewer')) return;
+      if (document.activeElement && document.activeElement !== document.body) return;
+      const el = document.querySelector('.camera-card .card-media')
+        || document.querySelector('.app-header button, .app-header [role="button"]');
+      el?.focus?.();
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [cameras.length]);
 
   // Silent update notification (only when a newer release exists).
   useEffect(() => {
@@ -224,6 +240,9 @@ export default function Dashboard() {
       if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
       const tag = document.activeElement?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      // On TV, up/down move focus. Left/right still step cameras when the
+      // focus layer had no candidate in that direction.
+      if (IS_TV && (ev.key === 'ArrowUp' || ev.key === 'ArrowDown')) return;
       if (ev.key === 'ArrowUp' || ev.key === 'ArrowLeft') {
         ev.preventDefault();
         swipeStep(-1);
@@ -501,7 +520,8 @@ export default function Dashboard() {
     const idx = viewerListRef.current.findIndex((c) => c.name === cam.name);
     if (idx < 0) return;
     setViewerPtz(false);
-    setViewerChromeHidden(source === 'surface');
+    // TV has no touch to reveal hidden chrome; keep the toolbar for the D-pad.
+    setViewerChromeHidden(!IS_TV && source === 'surface');
     setViewerCam(cam.name);
     setViewerIndex(idx);
   }, []);

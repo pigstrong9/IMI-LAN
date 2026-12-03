@@ -26,6 +26,11 @@ export const PREFER_SD = !!(window.IMIAndroid?.preferSD?.());
 // Android shell injects IMIShell; page fullscreen hides the system bars.
 export const HAS_SHELL = !!(window.IMIShell?.setFullscreen);
 
+// Android TV / TV box: leanback or television UI mode. `?tv=1` forces it for
+// desktop testing of the D-pad focus layer and 10-foot styles.
+export const IS_TV = params.get('tv') === '1' || !!(window.IMIShell?.isTv?.());
+if (IS_TV) document.body.classList.add('is-tv');
+
 // Electron borderless window: preload injects IMIWin for drag region / window buttons.
 export const IMI_WIN = window.IMIWin?.minimize ? window.IMIWin : null;
 if (IMI_WIN) document.body.classList.add('is-electron');

@@ -3,6 +3,7 @@ import { Button, Card, Chip } from '@heroui/react';
 import Dashboard from './components/Dashboard.jsx';
 import './components/dashboard.css';
 import './components/viewer.css';
+import './components/tv.css';
 import { AppProvider, useApp } from './state/AppContext.jsx';
 
 // Verification harnesses: lazy + DEV guard so they (and their deps) are tree
