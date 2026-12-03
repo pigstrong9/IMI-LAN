@@ -13,10 +13,10 @@
 
 <p>
   <a href="https://github.com/pigstrong9/IMI-LAN/releases/latest">
-    <img src="https://img.shields.io/github/v/release/pigstrong9/IMI-LAN?label=最新版本&color=0ea5e9&style=flat-square" alt="Latest Release" />
+    <img src="https://img.shields.io/github/v/release/pigstrong9/IMI-LAN?label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&amp;color=0ea5e9&amp;style=flat-square" alt="Latest Release" />
   </a>
   <a href="https://github.com/pigstrong9/IMI-LAN/releases">
-    <img src="https://img.shields.io/github/downloads/pigstrong9/IMI-LAN/total?label=总下载&color=10b981&style=flat-square" alt="Downloads" />
+    <img src="https://img.shields.io/github/downloads/pigstrong9/IMI-LAN/total?label=%E6%80%BB%E4%B8%8B%E8%BD%BD&amp;color=10b981&amp;style=flat-square" alt="Downloads" />
   </a>
   <img src="https://img.shields.io/badge/平台-Win%20%7C%20macOS%20%7C%20Android%20%7C%20fnOS-334155?style=flat-square" alt="Platforms" />
   <a href="LICENSE">

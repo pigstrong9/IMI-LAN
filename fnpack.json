@@ -4,12 +4,12 @@
     "name": "IMI-LAN 应用源",
     "author": "pigstrong9",
     "homepage": "https://github.com/pigstrong9/IMI-LAN",
-    "description": "智能摄像头局域网直连"
+    "description": "米家摄像头局域网直连监控"
   },
   "apps": {
     "imi-lan": {
       "display_name": "IMI-LAN",
-      "desc": "智能摄像头局域网直连，局域网内手机、平板、电视和电脑都能用浏览器观看。",
+      "desc": "米家（MIJIA / Xiaomi）摄像头局域网直连监控。不用安卓模拟器、Docker 或抓 Token，米家 App 扫码即可添加设备；手机、平板、电视和电脑用浏览器就能看实时画面，支持多画面同屏、本地云台控制和沉浸式墙模式。",
       "platform": [
         "x86"
       ],
