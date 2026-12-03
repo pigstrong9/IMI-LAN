@@ -7,7 +7,7 @@ import { prepareDeviceRows } from '../lib/devices.js';
 import { withSubtype } from '../lib/quality.js';
 import { putStream, streamSources, transcodeOn } from '../lib/transcode.js';
 import { timeoutSignal } from '../lib/utils.js';
-import { explainAddError, explainDeviceError, copyDiagnostic } from '../lib/diagnostics.js';
+import { explainAddError, explainDeviceError, copyDiagnostic, recordLoginMethod } from '../lib/diagnostics.js';
 import ErrorHelp from './ErrorHelp.jsx';
 
 const REGIONS = [
@@ -248,6 +248,7 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
       setQr((q) => ({ ...q, status: stateMap[st.state] || '等待扫码…', error: st.state === 'expired' || st.state === 'error', ok: st.state === 'done' || st.state === 'restarting' }));
       if (st.state === 'done' || st.state === 'restarting') {
         clearTimer();
+        recordLoginMethod('qrcode');
         await beginPicker(st.user || '');
         return;
       }
@@ -324,6 +325,7 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
         toast(r.challenge.captcha ? '请输入图形验证码' : '请输入短信/邮箱验证码');
         return;
       }
+      recordLoginMethod('password');
       await beginPicker(r.user || '');
     } catch (e) { toast(e.message || '登录失败', true); }
     finally { setBusy(false); }
@@ -341,6 +343,7 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
         toast('验证未通过，请重新输入', true);
         return;
       }
+      recordLoginMethod('password');
       await beginPicker(r.user || '');
     } catch (e) { toast(e.message || '验证失败', true); }
     finally { setBusy(false); }

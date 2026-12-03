@@ -67,6 +67,7 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
   const [errorText, setErrorText] = useState('');
   const [helpInfo, setHelpInfo] = useState(null);
   const [helpOpen, setHelpOpen] = useState(false);
+  const [phoneNarrow, setPhoneNarrow] = useState(false);
   const [diagnosing, setDiagnosing] = useState(false);
   const [mode, setMode] = useState('');
   const [codec, setCodec] = useState('');
@@ -272,9 +273,18 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
     ? explainStreamError('i/o timeout')
     : (helpInfo || explainStreamError(errorText));
 
-  // Phones hide the .card-sub help link (the bar is too tight), so the error
-  // pill becomes the guided-help entry there; ErrorHelp carries its own 重试.
-  const phoneNarrow = typeof matchMedia !== 'undefined' && matchMedia('(max-width: 640px)').matches;
+  // Phones hide the .card-sub help link (≤640px), so the error pill becomes the
+  // guided-help entry there; ErrorHelp carries its own 重试. Subscribed instead
+  // of read at render time so the behavior flips live with the CSS breakpoint.
+  useEffect(() => {
+    if (typeof matchMedia === 'undefined') return undefined;
+    const mq = matchMedia('(max-width: 640px)');
+    const sync = (e) => setPhoneNarrow(e.matches);
+    sync(mq);
+    mq.addEventListener?.('change', sync);
+    return () => mq.removeEventListener?.('change', sync);
+  }, []);
+
   const openErrorHelp = () => { setHelpInfo(shownError); setHelpOpen(true); };
 
   const badge = paused
