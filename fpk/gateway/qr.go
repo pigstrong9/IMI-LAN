@@ -1177,6 +1177,9 @@ type deviceInfo struct {
 	Online bool   `json:"online"`
 	// Model 让前端能判断这台设备是否支持云台（并显示型号）
 	Model string `json:"model,omitempty"`
+	// LocalIP 是厂商云端当前上报的 LAN IP，前端诊断用它和流配置 IP 对照，
+	// 识别"摄像头换过 IP"。云端未返回时为空，前端按缺失降级。
+	LocalIP string `json:"localip,omitempty"`
 }
 
 type totalInfo struct {
@@ -1351,7 +1354,7 @@ func (s *qrService) loadRooms(user, region, key string) (*roomsData, error) {
 		if room == "" {
 			room = "未分配房间"
 		}
-		devices = append(devices, deviceInfo{DID: did, Room: room, Online: online, Model: strOf(d["model"])})
+		devices = append(devices, deviceInfo{DID: did, Room: room, Online: online, Model: strOf(d["model"]), LocalIP: strOf(d["localip"])})
 		if _, ok := roomMap[room]; !ok {
 			roomMap[room] = &roomInfo{Name: room}
 			roomOrder = append(roomOrder, room)

@@ -746,6 +746,8 @@ async function loadRooms(user, region, force = false) {
         did: String(d.did || ''),
         name: String(d.name || ''),
         model: String(d.model || ''),
+        // 云端当前 LAN IP：诊断里和流配置 IP 对照，识别"摄像头换过 IP"
+        localip: String(d.localip || ''),
         room: roomOf.get(String(d.did || '')) || '未分配房间',
         online: !!(d.isOnline ?? d.online),
       }))
@@ -769,7 +771,7 @@ async function loadRooms(user, region, force = false) {
       ok: true,
       rooms,
       // 带上 name：厂商 App 里改过的摄像头昵称靠它同步到前端（前端按 did 匹配后更新卡片标题）
-      devices: devices.map(({ did, name, room, online }) => ({ did, name, room, online })),
+      devices: devices.map(({ did, name, room, online, model, localip }) => ({ did, name, room, online, model, localip })),
       total: {
         online: devices.filter(d => d.online).length,
         total: devices.length,
