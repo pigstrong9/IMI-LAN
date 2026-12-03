@@ -4,17 +4,18 @@ import RoomSidebar from './RoomSidebar.jsx';
 import CameraGrid from './CameraGrid.jsx';
 import StatusBar from './StatusBar.jsx';
 import Viewer from './Viewer.jsx';
+import { IconCamera } from './Icons.jsx';
 import SettingsDrawer from './SettingsDrawer.jsx';
 import { AddCameraModal, ConfirmDialog, SortModal } from './Modals.jsx';
 import { useApp } from '../state/AppContext.jsx';
 import { useAppEngine } from '../state/useAppEngine.js';
-import { useAppFeatures, useSwipeSwitch, useWallMode } from '../state/useAppFeatures.js';
+import { useAppFeatures, useSwipeSwitch, useWallMode, usePhoneLayout } from '../state/useAppFeatures.js';
 import { applyQuality } from '../lib/quality.js';
 import { checkUpdate, openReleases, RELEASES_PAGE } from '../lib/update.js';
 import { LAYOUT_LABELS, layoutSpec, pickVisibleCameras } from '../lib/layout.js';
 import { cameraOnline, roomLabel } from '../lib/rooms.js';
 import { hasAddableDevice, mergeDeviceMeta } from '../lib/devices.js';
-import { clearStills } from '../lib/stills.js';
+import { clearStills, getStill } from '../lib/stills.js';
 import { saveMeta } from '../lib/storage.js';
 import { isBatteryModel } from '../lib/utils.js';
 
@@ -108,6 +109,7 @@ export default function Dashboard() {
   }, []);
 
   const { wall, exit: exitWall, toggle: toggleWall } = useWallMode();
+  const phone = usePhoneLayout();
 
   // Android shell back button hook (MainActivity.kt calls window.__imiBack()).
   const backStateRef = useRef({});
@@ -411,11 +413,15 @@ export default function Dashboard() {
   // stays constant across 2s polls (keeps memoized cards from re-rendering).
   const viewerListRef = useRef(viewerList);
   viewerListRef.current = viewerList;
+  // Phones open the viewer from a single tap, so land with the chrome visible
+  // (no hidden exit on touch). Desktop keeps the double-click → immersive path.
+  const phoneRef = useRef(phone);
+  phoneRef.current = phone;
   const openViewer = useCallback((cam, source = 'button') => {
     const idx = viewerListRef.current.findIndex((c) => c.name === cam.name);
     if (idx < 0) return;
     setViewerPtz(false);
-    setViewerChromeHidden(source === 'surface');
+    setViewerChromeHidden(source === 'surface' && !phoneRef.current);
     setViewerIndex(idx);
   }, []);
   const openViewerPtz = useCallback((cam) => {
@@ -426,9 +432,21 @@ export default function Dashboard() {
     setViewerIndex(idx);
   }, []);
 
+  // In the phone's single view the header shows the camera itself (the room /
+  // scope title is already highlighted in the bottom bar).
+  const singleCam = state.settings.layout === '1x1'
+    ? (scopedCameras.find((cam) => cam.name === state.settings.single) || scopedCameras[0] || null)
+    : null;
+  const headerTitle = singleCam ? (state.meta[singleCam.name]?.name || singleCam.name) : title;
+  const headerSubtitle = singleCam
+    ? `${roomLabel(state, singleCam.name)} · ${singleCam.online ? '在线' : '离线'}`
+    : `${scopedOnlineCount}/${scopedCameras.length} 在线 · ${slotHint}`;
+
   return (
     <div className={`app-shell${wall ? ' wall' : ''}${state.settings.pinCardControls === false ? ' no-pin' : ''}`}>
       <AppHeader
+        title={headerTitle}
+        subtitle={headerSubtitle}
         onAdd={openAdd}
         onLayoutChange={(next) => toast(`已切换为${LAYOUT_LABELS[next] || next}`)}
       />
@@ -443,7 +461,7 @@ export default function Dashboard() {
           onSettings={() => setShowSettings(true)}
           hasUpdate={!!updateInfo?.available}
         />
-        <section className="stage">
+        <section className={`stage${phone && state.settings.layout === '1x1' ? ' single' : ''}`}>
           <div className="stage-head">
             <h1>{title}</h1>
             <p>{scopedCameras.length} 台设备 · {scopedOnlineCount} 台在线 · {slotHint}</p>
@@ -461,6 +479,30 @@ export default function Dashboard() {
               onQuality={changeCameraQuality}
             />
           </div>
+          {/* Phones in single view: the other cameras of the room as still
+              thumbnails, so switching never needs a hidden swipe. */}
+          {phone && state.settings.layout === '1x1' && !wall && scopedCameras.length > 1 && (
+            <div className="camera-strip" role="group" aria-label="房间内摄像头">
+              {scopedCameras.map((cam) => {
+                const still = getStill(cam.name);
+                const active = state.settings.single === cam.name;
+                return (
+                  <button
+                    key={cam.name}
+                    type="button"
+                    className={`strip-cam${active ? ' on' : ''}`}
+                    aria-current={active ? 'true' : 'false'}
+                    onClick={() => dispatch({ type: 'settings', patch: { single: cam.name } })}
+                  >
+                    <span className="strip-thumb" style={still ? { backgroundImage: `url(${still})` } : undefined}>
+                      {!still && <IconCamera size={16} />}
+                    </span>
+                    <b>{state.meta[cam.name]?.name || cam.name}</b>
+                  </button>
+                );
+              })}
+            </div>
+          )}
           <StatusBar onlineCount={onlineCount} totalCount={camerasWithState.length} streamCount={camerasWithState.length} />
         </section>
       </div>
@@ -506,6 +548,13 @@ export default function Dashboard() {
           <button type="button" onClick={() => openReleases(updateInfo.url)}>查看更新</button>
           <button type="button" aria-label="关闭" onClick={() => setUpdateBannerOpen(false)}>✕</button>
         </div>
+      )}
+      {/* Phones: wall mode hides every bar, and a browser tab has no Esc or
+          system back button — keep one visible way out. */}
+      {wall && (
+        <button type="button" className="wall-exit" aria-label="退出墙模式" title="退出墙模式" onClick={exitWall}>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+        </button>
       )}
     </div>
   );

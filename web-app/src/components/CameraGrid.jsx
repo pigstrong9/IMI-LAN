@@ -3,10 +3,12 @@ import { Button } from '@heroui/react';
 import CameraCard from './CameraCard.jsx';
 import { IconCamera } from './Icons.jsx';
 import { useApp } from '../state/AppContext.jsx';
+import { usePhoneLayout } from '../state/useAppFeatures.js';
 import { CARD_BAR_H, gridCardMetrics, gridRows, layoutSpec } from '../lib/layout.js';
 
 export default function CameraGrid({ cameras, layout, wall = false, onOpen, onOpenPtz, onAdd, onCardState, onDelete, onQuality, demo = false }) {
   const { state } = useApp();
+  const phone = usePhoneLayout();
   const spec = layoutSpec(layout);
   const cols = spec.cols;
   const rows = gridRows(spec, cameras.length);
@@ -67,7 +69,8 @@ export default function CameraGrid({ cameras, layout, wall = false, onOpen, onOp
         <CameraCard
           key={cam.name}
           camera={cam}
-          compact={layout !== '1x1'}
+          compact={phone || layout !== '1x1'}
+          containMedia={phone && layout === '1x1'}
           onOpen={onOpen}
           onOpenPtz={onOpenPtz}
           onStateChange={onCardState}

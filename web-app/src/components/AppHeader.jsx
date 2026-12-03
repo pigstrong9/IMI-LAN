@@ -5,7 +5,7 @@ import { IMI_WIN } from '../lib/platform.js';
 import { IconChevron, IconIris, IconPlus, LAYOUT_ICONS } from './Icons.jsx';
 import { LAYOUT_KEYS, LAYOUT_LABELS } from '../lib/layout.js';
 
-export default function AppHeader({ onAdd, onLayoutChange }) {
+export default function AppHeader({ onAdd, onLayoutChange, title = '', subtitle = '' }) {
   const { state, dispatch } = useApp();
   const [maximized, setMaximized] = useState(false);
   const layout = state.settings.layout;
@@ -31,11 +31,24 @@ export default function AppHeader({ onAdd, onLayoutChange }) {
         <span className="brand-text"><b>IMI-LAN</b><em>局域网直连</em></span>
       </div>
 
+      {/* Phones drop the wordmark and use the space for the current view:
+          the header replaces both the stage title row and the status bar. */}
+      {(title || subtitle) && (
+        <div className="header-title">
+          {title && <b>{title}</b>}
+          {subtitle && <em>{subtitle}</em>}
+        </div>
+      )}
+
       <span className="header-spacer" />
 
       <Dropdown>
         <Button variant="outline" size="sm" aria-label="窗口数量">
-          <span className="layout-trigger"><LayoutIcon size={15} />{LAYOUT_LABELS[layout] || '布局'}<IconChevron size={14} /></span>
+          <span className="layout-trigger">
+            <LayoutIcon size={15} />
+            <span className="layout-trigger-label">{LAYOUT_LABELS[layout] || '布局'}</span>
+            <IconChevron size={14} className="layout-trigger-chevron" />
+          </span>
         </Button>
         <Dropdown.Popover placement="bottom end">
           <Dropdown.Menu aria-label="窗口数量" onAction={(key) => setLayout(String(key))}>
@@ -48,8 +61,10 @@ export default function AppHeader({ onAdd, onLayoutChange }) {
         </Dropdown.Popover>
       </Dropdown>
 
-      <Button variant="primary" size="sm" onPress={() => onAdd?.()}>
-        <IconPlus size={16} />添加摄像头
+      {/* Phones keep only the glyph (CSS hides .add-label) so the header fits
+          360px-wide screens without wrapping; aria-label keeps it accessible. */}
+      <Button variant="primary" size="sm" className="add-camera-btn" aria-label="添加摄像头" onPress={() => onAdd?.()}>
+        <IconPlus size={16} /><span className="add-camera-label">添加摄像头</span>
       </Button>
 
       {IMI_WIN && (

@@ -28,6 +28,8 @@
 .brand-text b { display: block; font-size: 14px; font-weight: 700; letter-spacing: -.2px; }
 .brand-text em { display: block; font-style: normal; font-size: 10px; color: var(--muted); margin-top: 1px; }
 .header-divider { width: 1px; height: 24px; background: var(--border); flex: none; }
+/* View title lives in the stage head on desktop and in the header on phones. */
+.header-title { display: none; }
 .header-spacer { flex: 1; }
 .layout-trigger { display: inline-flex; align-items: center; gap: 7px; }
 .settings-trigger { position: relative; }
@@ -102,6 +104,10 @@ body.is-electron .viewer { -webkit-app-region: no-drag; }
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
 }
+/* Wall-mode shortcut only exists in the phone bottom bar (see ≤640px block). */
+.sidebar-wall-btn { display: none; }
+/* Floating escape hatch for wall mode on touch screens (no Esc / back hook). */
+.wall-exit { display: none; }
 .sidebar-actions {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
@@ -295,7 +301,270 @@ body.is-electron .viewer { -webkit-app-region: no-drag; }
 .sub-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--success); flex: none; }
 .sub-dot.err { background: var(--danger); }
 
-/* "完整" fill mode: keep 16:9 / 4:3 media and centre the grid. */
-.camera-grid.fit { grid-template-rows: repeat(var(--grid-rows, 1), auto); align-content: center; justify-content: center; }
-.camera-grid.fit .camera-card { height: auto; }
-.camera-grid.fit .card-media { flex: none; aspect-ratio: var(--card-ar, 1.7778); }
+/* ===================================================================
+   Phone layout (≤640px)
+   A mobile-first pass modelled on HeroUI's phone patterns: glyph-only
+   header actions, a single scrollable room bar pinned to the bottom,
+   16:9 media cards in a vertical feed, ≥40px touch targets and
+   safe-area insets. Tablet (coarse pointer, ≥641px) and desktop rules
+   above are deliberately left untouched.
+   =================================================================== */
+@media (max-width: 640px) {
+  .app-shell {
+    /* 100dvh keeps the bottom bar visible under mobile browser chrome;
+       100vh is the fallback for WebViews without dvh support. */
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .app-shell button, .app-shell [role="button"] { touch-action: manipulation; }
+
+  .app-body {
+    display: flex; flex-direction: column-reverse;
+    flex: 1; min-height: 0;
+  }
+
+  /* ---- header: 48px, view title instead of the wordmark ---- */
+  .app-header {
+    flex: none;
+    height: calc(48px + env(safe-area-inset-top));
+    padding: env(safe-area-inset-top) calc(10px + env(safe-area-inset-right)) 0 calc(10px + env(safe-area-inset-left));
+    gap: 6px;
+  }
+  .brand-logo { width: 26px; height: 26px; border-radius: 8px; }
+  .brand-text, .header-divider { display: none; }
+  .header-title { display: flex; flex-direction: column; justify-content: center; min-width: 0; margin-left: 3px; }
+  .header-title b {
+    font-size: 13.5px; font-weight: 680; letter-spacing: -.2px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .header-title em {
+    font-style: normal; font-size: 9.5px; color: var(--muted); margin-top: 1px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .app-header .button {
+    height: 40px; min-height: 40px; padding: 0 10px;
+    border-radius: 11px; font-size: 12.5px;
+  }
+  .app-header .layout-trigger { gap: 0; }
+  .layout-trigger-label, .layout-trigger-chevron { display: none; }
+  .add-camera-label { display: none; }
+  .add-camera-btn {
+    width: 40px; min-width: 40px; padding: 0 !important;
+    border-radius: 50% !important; justify-content: center;
+  }
+  .update-toast { top: calc(56px + env(safe-area-inset-top)); }
+
+  /* ---- stage: no title row, no status bar (both live in the header now) ---- */
+  .stage { flex: 1; min-height: 0; padding: 4px 8px 0; gap: 0; }
+  .stage-head, .status-bar { display: none; }
+
+  /* ---- feed: one column, 16:9 cards, scrolls vertically ---- */
+  .camera-grid, .camera-grid.fixed-slots {
+    display: flex; flex-direction: column;
+    gap: 10px; padding: 2px 0 6px;
+    overflow-x: hidden; overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+  .camera-grid.fit { justify-content: center; }
+  .camera-card {
+    flex: none; height: auto;
+    border-radius: 14px;
+    box-shadow: none;
+  }
+  .camera-card:hover { transform: none; border-color: var(--border); box-shadow: none; }
+  .card-media { flex: none; aspect-ratio: 16 / 9; }
+  .camera-grid.fit .card-media { aspect-ratio: var(--card-ar, 1.7778); }
+  /* Single view: the picture keeps its own ratio (never cropped), the whole
+     card + thumbnail strip group is centred in the stage. */
+  .stage.single { justify-content: center; }
+  .stage.single .stage-body { flex: 0 0 auto; min-height: 0; }
+  .stage.single .camera-grid,
+  .stage.single .camera-grid.fixed-slots {
+    flex: none; gap: 0; padding: 0; overflow: visible;
+  }
+  .camera-grid[data-layout="1x1"] .camera-card { flex: none; }
+  .camera-grid[data-layout="1x1"] .card-media { flex: none; aspect-ratio: 16 / 9; }
+
+  /* ---- card bar: 40px tall, touch-sized controls ---- */
+  .card-bar, .app-shell.no-pin .card-bar {
+    position: static; transform: none; opacity: 1; pointer-events: auto;
+    height: 40px; min-height: 40px; padding: 0 8px; gap: 4px;
+  }
+  .card-bar .card-title b { font-size: 12.5px; }
+  .card-bar .card-title .card-ip, .card-meta { display: none; }
+  /* The raw engine error is too long for a phone bar and squeezed the name;
+     the 失败 pill (tap = retry) carries the state instead. */
+  .card-bar .card-sub { display: none; }
+  .card-info { min-width: 0; gap: 5px; }
+  .card-info .live-pill, .card-info .state-pill { height: 19px; padding: 0 7px; font-size: 9.5px; }
+  .card-actions { gap: 0; }
+  .card-actions button, .card-actions .card-more-btn { width: 36px; height: 36px; border-radius: 9px; }
+  .card-actions button.quality-tool { width: auto; min-width: 42px; height: 32px; padding: 0 7px; font-size: 11px; }
+
+  /* Single view: the bar becomes a control dock (name/status live in the header). */
+  .camera-grid[data-layout="1x1"] .card-bar {
+    height: 58px; min-height: 58px; padding: 0 10px;
+    justify-content: center;
+  }
+  .camera-grid[data-layout="1x1"] .card-info,
+  .camera-grid[data-layout="1x1"] .card-meta { display: none; }
+  .camera-grid[data-layout="1x1"] .card-actions { gap: 6px; margin: 0 auto; }
+  .camera-grid[data-layout="1x1"] .card-actions button,
+  .camera-grid[data-layout="1x1"] .card-actions .card-more-btn { width: 44px; height: 44px; border-radius: 12px; }
+  .camera-grid[data-layout="1x1"] .card-actions button.quality-tool {
+    min-width: 54px; height: 40px; padding: 0 10px; font-size: 12px;
+  }
+  .camera-grid[data-layout="1x1"] .card-still { object-fit: contain; }
+
+  /* ---- camera strip under the single view ---- */
+  .camera-strip {
+    flex: none; display: flex; gap: 8px;
+    padding: 8px 0 6px;
+    overflow-x: auto; overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+  .camera-strip::-webkit-scrollbar { display: none; }
+  .strip-cam {
+    flex: none; width: 92px; padding: 0; border: 0; background: transparent;
+    display: flex; flex-direction: column; align-items: center; gap: 5px;
+    color: var(--muted); font-size: 10px; text-align: center;
+  }
+  .strip-cam b {
+    font-weight: 600; max-width: 92px; line-height: 1.3;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .strip-thumb {
+    width: 92px; height: 52px; border-radius: 9px;
+    background: #06090c center / cover no-repeat;
+    border: 1px solid var(--border);
+    display: grid; place-items: center; color: rgba(255,255,255,.42);
+  }
+  .strip-cam.on { color: var(--accent-soft-fg); }
+  .strip-cam.on .strip-thumb { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+
+  /* ---- bottom room bar (single row) ---- */
+  .sidebar {
+    flex: none;
+    padding: 6px calc(8px + env(safe-area-inset-right)) calc(6px + env(safe-area-inset-bottom)) calc(8px + env(safe-area-inset-left));
+    border-right: 0; border-top: 1px solid var(--border);
+    flex-direction: row; align-items: center; gap: 8px;
+    overflow: visible;
+    background: color-mix(in oklab, var(--surface) 88%, transparent);
+    backdrop-filter: blur(14px);
+  }
+  .sidebar-section { flex: 1; min-width: 0; }
+  .side-label, .sidebar-actions { display: none; }
+  .room-list {
+    flex-direction: row; gap: 5px; padding: 0;
+    overflow-x: auto; overflow-y: hidden;
+    overscroll-behavior-x: contain;
+    scroll-snap-type: x proximity;
+    scrollbar-width: none;
+  }
+  .room-list::-webkit-scrollbar { display: none; }
+  .room-item {
+    width: auto; flex: none; min-height: 40px;
+    padding: 0 10px; gap: 6px;
+    border: 1px solid var(--border); border-radius: 999px;
+    background: var(--surface-2);
+    font-size: 12.5px;
+    scroll-snap-align: start;
+  }
+  .room-item:hover { background: var(--surface-2); color: var(--muted); }
+  .room-item.on, .room-item.on:hover {
+    border-color: transparent;
+    background: var(--accent-soft); color: var(--accent-soft-fg);
+  }
+  .room-count { display: none; } /* online dot already carries the状态 signal */
+  .room-ico { display: none; }   /* text-only tabs keep every room reachable at 360px */
+  .room-subs { display: none; } /* 1x1 switches cameras by swiping on phones */
+
+  .sidebar-foot {
+    margin: 0; padding: 0; border: 0; flex: none;
+    flex-direction: row; align-items: center; gap: 2px;
+  }
+  .sidebar-icon-row { display: flex; gap: 2px; }
+  .sidebar-icon-btn {
+    width: 40px !important; height: 40px !important;
+    border-radius: 12px !important;
+  }
+  .sidebar-theme-btn { display: none; }
+  .sidebar-wall-btn { display: inline-flex; }
+  .update-dot { top: 6px; right: 6px; }
+
+  .grid-empty { padding: 24px 18px; }
+  .grid-empty h2 { font-size: 16px; }
+}
+
+/* Landscape phones (short and wide): compact chrome, two-up grid.
+   Keyed on height so it also covers 700–950px-wide landscape screens
+   that fall outside the ≤640px block. */
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 520px) {
+  .app-shell { height: 100vh; height: 100dvh; min-height: 0; overflow: hidden; }
+  .app-body { height: 100%; min-height: 0; }
+  .stage { min-height: 0; overflow: hidden; }
+  .camera-strip { display: none; }
+  .app-header { height: calc(44px + env(safe-area-inset-top)); }
+  .stage-head, .status-bar { display: none; }
+  .stage { padding: 6px 8px 0; gap: 0; }
+  .sidebar { padding-top: 4px; padding-bottom: calc(4px + env(safe-area-inset-bottom)); }
+  .room-item { min-height: 34px; padding: 0 10px; }
+  .sidebar-icon-btn { width: 34px !important; height: 34px !important; }
+  .app-header .button { height: 34px; min-height: 34px; }
+  .camera-grid, .camera-grid.fixed-slots {
+    display: grid;
+    grid-template-columns: repeat(var(--grid-cols, 2), minmax(0, 1fr));
+    grid-template-rows: none;
+    grid-auto-rows: min-content;
+    align-content: start;
+    overflow-y: auto;
+  }
+  /* 1x1 in landscape: one definite row so the card can fill the height. */
+  .camera-grid[data-layout="1x1"]:not(.fit) {
+    grid-template-rows: minmax(0, 1fr);
+    grid-auto-rows: minmax(0, 1fr);
+  }
+  .camera-grid[data-layout="1x1"]:not(.fit) .camera-card { flex: none; height: 100%; }
+  .camera-grid[data-layout="1x1"]:not(.fit) .card-media { flex: 1 1 auto; aspect-ratio: auto; min-height: 0; }
+  .card-media { flex: none; aspect-ratio: 16 / 9; }
+}
+
+/* Wall mode on phones: tiles share the whole screen instead of keeping their
+   16:9 box, and implicit rows let two cameras fill one row instead of half of
+   a fixed 2x2. Tablet/desktop wall mode is unchanged. */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 520px) {
+  .app-shell.wall .camera-grid:not(.fit),
+  .app-shell.wall .camera-grid.fixed-slots:not(.fit) {
+    display: grid;
+    grid-template-rows: none;
+    grid-auto-rows: minmax(0, 1fr);
+    align-content: stretch;
+    gap: 4px;
+    overflow: hidden;
+    padding: 0;
+  }
+  .app-shell.wall .camera-grid:not(.fit) .camera-card,
+  .app-shell.wall .camera-grid:not(.fit)[data-layout="1x1"] .camera-card { height: 100%; min-height: 0; }
+  .app-shell.wall .camera-grid:not(.fit) .card-media { flex: 1 1 auto; aspect-ratio: auto; min-height: 0; }
+}
+
+/* Wall mode has no chrome: one floating button to get back out. Shown on
+   portrait AND landscape phones (a browser tab has no Esc / back button). */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 520px) {
+  .wall-exit {
+    position: fixed; z-index: 1200;
+    top: calc(12px + env(safe-area-inset-top));
+    right: calc(12px + env(safe-area-inset-right));
+    width: 40px; height: 40px;
+    display: grid; place-items: center;
+    border: 1px solid rgba(255,255,255,.22); border-radius: 50%;
+    background: rgba(10,10,12,.55); color: #fff;
+    backdrop-filter: blur(8px);
+  }
+  .wall-exit:active { background: rgba(40,40,46,.75); }
+}

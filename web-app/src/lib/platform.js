@@ -26,6 +26,16 @@ export const PREFER_SD = !!(window.IMIAndroid?.preferSD?.());
 // Android shell injects IMIShell; page fullscreen hides the system bars.
 export const HAS_SHELL = !!(window.IMIShell?.setFullscreen);
 
+// Phones (not tablets/desktops): min screen side ≤ 640px. Used to rotate the
+// immersive views only where rotating makes sense.
+export const IS_PHONE = (() => {
+  try {
+    const w = Math.round(screen.width || window.innerWidth || 0);
+    const h = Math.round(screen.height || window.innerHeight || 0);
+    return Math.min(w, h) > 0 && Math.min(w, h) <= 640;
+  } catch { return false; }
+})();
+
 // Electron borderless window: preload injects IMIWin for drag region / window buttons.
 export const IMI_WIN = window.IMIWin?.minimize ? window.IMIWin : null;
 if (IMI_WIN) document.body.classList.add('is-electron');
@@ -64,4 +74,54 @@ export function requestWebFullscreen(el) {
 
 export function exitWebFullscreen() {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+}
+
+/* ------------------------------------------------------------------
+   Landscape for immersive views (single-camera viewer / wall mode).
+   The APK rotates the Activity through IMIShell.setOrientation; mobile
+   browsers only allow Screen Orientation locks inside a fullscreen
+   session (iOS Safari ignores them entirely), so the attempt is
+   best-effort and silently ignored when unsupported.
+   ------------------------------------------------------------------ */
+let landscapeHolds = 0;
+let landscapeOwnsFs = false;
+
+function applyLandscape(on) {
+  if (window.IMIShell?.setOrientation) {
+    try { window.IMIShell.setOrientation(on ? 'landscape' : 'auto'); return; } catch { /* fall through */ }
+  }
+  try {
+    if (!on) {
+      screen.orientation?.unlock?.();
+      // Only leave fullscreen when the rotation is what put us there — wall
+      // mode's own fullscreen must survive closing the viewer.
+      if (landscapeOwnsFs && document.fullscreenElement) exitWebFullscreen();
+      landscapeOwnsFs = false;
+      return;
+    }
+    // A fullscreen request from the caller (wall mode) may still be in flight:
+    // swallow its rejection and attempt the lock anyway.
+    const el = document.documentElement;
+    const enter = (!document.fullscreenElement && el.requestFullscreen)
+      ? el.requestFullscreen({ navigationUI: 'hide' }).then(() => { landscapeOwnsFs = true; }, () => {})
+      : Promise.resolve();
+    enter.then(() => screen.orientation?.lock?.('landscape')).catch(() => { /* gesture denied */ });
+  } catch { /* no Screen Orientation API */ }
+}
+
+/**
+ * Hold landscape until the returned release() runs. Ref-counted so opening the
+ * viewer on top of wall mode (or closing it again) never unlocks the other.
+ */
+export function holdLandscape() {
+  if (!IS_PHONE) return () => {};
+  landscapeHolds += 1;
+  if (landscapeHolds === 1) applyLandscape(true);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    landscapeHolds = Math.max(0, landscapeHolds - 1);
+    if (landscapeHolds === 0) applyLandscape(false);
+  };
 }

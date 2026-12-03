@@ -108,12 +108,25 @@ export default function RoomSidebar({
             isIconOnly
             variant="ghost"
             size="sm"
-            className="sidebar-icon-btn"
+            className="sidebar-icon-btn sidebar-theme-btn"
             aria-label="切换主题"
             title="切换主题"
             onPress={cycleTheme}
           >
             <ThemeIcon size={17} />
+          </Button>
+          {/* Phones swap the theme switch (already in 设置 → 外观) for a wall-mode
+              shortcut, since the sidebar action row is hidden at ≤640px. */}
+          <Button
+            isIconOnly
+            variant={wall ? 'primary' : 'ghost'}
+            size="sm"
+            className="sidebar-icon-btn sidebar-wall-btn"
+            aria-label={wall ? '退出墙模式' : '墙模式'}
+            title={wall ? '退出墙模式' : '墙模式（全屏看全部画面）'}
+            onPress={onToggleWall}
+          >
+            <IconExpand size={17} />
           </Button>
           <Button
             isIconOnly

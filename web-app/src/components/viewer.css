@@ -57,6 +57,10 @@
   color: #fff;
 }
 .viewer-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
+/* The LIVE pill carries `margin-left: auto` from the card overlay; inside the
+   viewer title that would push the whole title to the right edge as soon as
+   the action cluster leaves the flow (phone layout). */
+.viewer-title > .live-pill, .viewer-title > .state-pill { margin-left: 0; }
 .viewer-title b { font-size: 15px; font-weight: 650; white-space: nowrap; }
 .model-chip {
   font-family: var(--font-mono);
@@ -262,24 +266,106 @@
   .camera-grid { gap: 10px; }
   .status-bar { height: 26px; font-size: 10px; }
 }
+/* ===================================================================
+   Phone viewer chrome (portrait ≤640px and landscape phones ≤520px tall)
+   The action cluster moves from the top bar to a floating pill above the
+   home indicator (HeroUI toolbar pattern), leaving the title one line.
+   The extra landscape query keeps this chrome after the screen rotates for
+   the auto-landscape viewer.
+   =================================================================== */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 520px) {
+  .viewer-top {
+    flex-wrap: nowrap;
+    align-items: flex-start;
+    gap: 8px;
+    padding: calc(10px + env(safe-area-inset-top)) 12px 26px;
+  }
+  .viewer-title { flex: 1; min-width: 0; gap: 8px; }
+  .viewer-title b {
+    font-size: 14px; min-width: 0;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .model-chip { display: none; }
+
+  .viewer-actions {
+    position: fixed; z-index: 7;
+    left: 50%; bottom: calc(16px + env(safe-area-inset-bottom));
+    transform: translateX(-50%);
+    width: max-content; max-width: calc(100vw - 16px);
+    justify-content: center;
+    gap: 2px; padding: 5px;
+    border-radius: 18px;
+  }
+  .viewer-actions button { width: 42px; height: 42px; border-radius: 12px; }
+  .viewer-actions .quality-chip {
+    width: 42px; height: 42px; padding: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 12px; font-size: 11px;
+  }
+
+  .viewer-bottom {
+    display: block;
+    padding: 30px 12px calc(74px + env(safe-area-inset-bottom));
+  }
+  .filmstrip {
+    flex-wrap: nowrap; overflow-x: auto; padding: 0 2px 4px;
+    scrollbar-width: none; overscroll-behavior-x: contain;
+  }
+  .filmstrip::-webkit-scrollbar { display: none; }
+  .filmstrip button { height: 34px; flex: none; }
+
+  .zoom-hud { top: calc(58px + env(safe-area-inset-top)); right: 12px; }
+  .zoom-hud.card-zoom-hud { top: 8px; right: 8px; }
+  .ptz-pad { left: 12px; bottom: calc(78px + env(safe-area-inset-bottom)); width: 132px; height: 132px; }
+  .viewer-slow { bottom: 30%; }
+}
+
+/* Phones in portrait: dialogs become HeroUI-style bottom sheets. Landscape
+   phones keep the centred card — a 88dvh sheet on a 390px-tall screen would
+   leave no room for the content. */
 @media (max-width: 640px) {
-  .app-header .brand-text em, .header-divider, .app-header .chip { display: none; }
-  .app-body { display: flex; flex-direction: column-reverse; }
-  .sidebar {
-    flex: none; padding: 8px 10px; border-right: 0; border-top: 1px solid var(--border);
-    gap: 8px; overflow: visible;
+  /* ---- dialogs: HeroUI-style bottom sheets ---- */
+  .modal-backdrop {
+    padding: 0;
+    align-items: end; justify-items: stretch;
   }
-  .sidebar-section .side-label, .sidebar-actions { display: none; }
-  .room-list { flex-direction: row; overflow-x: auto; gap: 4px; }
-  .room-item { width: auto; min-height: 36px; padding: 0 10px; flex: none; }
-  .sidebar-foot {
-    padding-top: 6px; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px;
+  .settings-drawer, .modal-card {
+    width: 100%; max-height: 88vh; max-height: 88dvh;
+    border-radius: 20px 20px 0 0; border-bottom: 0;
+    padding-bottom: env(safe-area-inset-bottom);
+    animation: sheet-rise .24s cubic-bezier(.2, .8, .2, 1);
   }
-  .sidebar-icon-row { flex: 1; }
-  .sidebar-icon-btn { width: 100% !important; }
-  .stage { padding: 10px; flex: 1; min-height: 0; }
-  .layout-tiles { grid-template-columns: repeat(3, 1fr); }
-  .settings-drawer, .modal-card { max-height: 92vh; }
+  .settings-drawer { max-height: 92vh; max-height: 92dvh; }
+  .confirm-card {
+    width: calc(100vw - 32px); margin: 0 16px 16px;
+    border-radius: 18px; padding: 20px;
+  }
+  .drawer-head { padding: 16px 16px 8px; }
+  .drawer-head h2 { font-size: 16px; }
+  .set-tabs { padding: 0 16px 10px; gap: 2px; }
+  .set-tabs button { min-height: 40px; font-size: 12.5px; }
+  .drawer-body { padding: 14px 16px 20px; }
+  .set-sec { margin-bottom: 18px; }
+  .seg button { min-height: 38px; min-width: 58px; font-size: 12px; }
+  .layout-tiles { gap: 8px; }
+  .layout-tiles button { padding: 12px 4px; font-size: 10.5px; }
+  .settings-row { min-height: 50px; font-size: 12.5px; }
+  .settings-actions .button { flex: 1 1 auto; }
+  .sort-list { max-height: 52vh; }
+  .sort-row { padding: 12px; }
+  .sort-arrows button { width: 34px; height: 34px; }
+  .device-list { max-height: 42vh; }
+  .device { padding: 11px 10px; }
+  .qr-frame { width: 168px; height: 168px; }
+  .pass-pane input, .pick-search { min-height: 44px; font-size: 16px; } /* 16px = no iOS zoom */
+}
+
+@keyframes sheet-rise {
+  from { transform: translateY(16%); opacity: .55; }
+  to { transform: none; opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .settings-drawer, .modal-card { animation: none; }
 }
 
 /* Wall mode: full-bleed grid, pure video feeds without chrome or card bars */
@@ -326,3 +412,15 @@
 .pick-toolbar button { border: 0; background: var(--surface-2); color: var(--foreground); border-radius: var(--r-md); padding: 4px 9px; font-size: 11px; cursor: pointer; }
 .pick-search { min-height: 34px; padding: 0 10px; border-radius: var(--r-md); border: 1px solid var(--border); background: var(--field-background); color: var(--foreground); }
 .pick-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* Sheet overrides that must land after the base .login-card / .device /
+   .pick-search rules above (same specificity, so later wins). */
+@media (max-width: 640px) {
+  .login-card.picker { width: 100%; }
+  .device-list { max-height: 42vh; }
+  .device { padding: 11px 10px; }
+  .pick-search { min-height: 44px; font-size: 16px; }
+  .login-region-row select { min-height: 40px; }
+  .pick-toolbar button { min-height: 34px; }
+  .sort-card > .button { width: 100%; }
+}

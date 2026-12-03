@@ -2,9 +2,39 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp } from './AppContext.jsx';
 import { checkUpdate } from '../lib/update.js';
 import { detectGatewayMode } from '../lib/api.js';
+import { holdLandscape } from '../lib/platform.js';
 
 const BACKGROUND_IDLE_MS = 2 * 60 * 1000;
 const HIDDEN_GRACE_MS = 4000;
+
+/** Live CSS media query match (used for the phone-only compact card layout). */
+export function useMediaQuery(query) {
+  const [matches, setMatches] = useState(() => (
+    typeof matchMedia !== 'undefined' ? matchMedia(query).matches : false
+  ));
+  useEffect(() => {
+    if (typeof matchMedia === 'undefined') return undefined;
+    const mq = matchMedia(query);
+    const on = () => setMatches(mq.matches);
+    on();
+    if (mq.addEventListener) mq.addEventListener('change', on);
+    else mq.addListener?.(on);
+    return () => {
+      if (mq.removeEventListener) mq.removeEventListener('change', on);
+      else mq.removeListener?.(on);
+    };
+  }, [query]);
+  return matches;
+}
+
+/** Phone layout — must stay in sync with the phone/landscape blocks in
+ *  dashboard.css. Landscape phones are wider than 640px, so they are matched
+ *  by the short-and-touch query the CSS uses too. */
+export function usePhoneLayout() {
+  const narrow = useMediaQuery('(max-width: 640px)');
+  const shortLandscape = useMediaQuery('(pointer: coarse) and (orientation: landscape) and (max-height: 520px)');
+  return narrow || shortLandscape;
+}
 
 /** Background sleep + page visibility + silent update check. */
 export function useAppFeatures({ onBgSleep, onBgWake }) {
@@ -114,6 +144,10 @@ export function useWallMode() {
       document.removeEventListener('fullscreenchange', onFsChange);
     };
   }, [wall, exit]);
+
+  // Phones: a camera wall is watched in landscape, same as the single viewer.
+  useEffect(() => (wall ? holdLandscape() : undefined), [wall]);
+
   return { wall, enter, exit, toggle: () => (wall ? exit() : enter()) };
 }
 
