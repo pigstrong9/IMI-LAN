@@ -7,6 +7,24 @@ const AXIS = {
 
 const center = (r) => [(r.left + r.right) / 2, (r.top + r.bottom) / 2];
 
+const SINGLE_LINE_INPUTS = new Set(['text', 'search', 'password', 'email', 'tel', 'url']);
+const NAVIGABLE_INPUTS = new Set(['checkbox', 'radio', 'button', 'submit', 'reset']);
+
+/**
+ * Whether the browser's native arrow behaviour (caret/step/select) should win.
+ * Single-line text keeps left/right for editing but lets up/down leave the
+ * field, so a TV remote without Tab is never trapped inside an input.
+ */
+export function shouldKeepArrow(tagName, type, dir, contentEditable = false) {
+  if (contentEditable) return true;
+  if (tagName === 'TEXTAREA' || tagName === 'SELECT') return true;
+  if (tagName !== 'INPUT') return false;
+  const inputType = (type || 'text').toLowerCase();
+  if (NAVIGABLE_INPUTS.has(inputType)) return false;
+  if (!SINGLE_LINE_INPUTS.has(inputType)) return true;
+  return dir === 'left' || dir === 'right';
+}
+
 /**
  * Pick the focusable rectangle nearest to `cur` in `dir`. Coordinates are
  * viewport-relative (getBoundingClientRect), so a TV's D-pad maps directly to

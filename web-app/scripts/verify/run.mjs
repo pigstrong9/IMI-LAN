@@ -76,7 +76,7 @@ const closeDialog = () => js(`(() => {
   window.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
   return false;
 })()`);
-const key = (k) => js(`window.dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(k)},bubbles:true}))`);
+const key = (k) => js(`window.dispatchEvent(new KeyboardEvent('keydown',{key:${JSON.stringify(k)},bubbles:true,cancelable:true}))`);
 const openSettings = async () => {
   await js(`document.querySelector('[aria-label="设置"]')?.click()`);
   return session.waitFor(`!!document.querySelector('[data-testid="settings-drawer"]')`);
@@ -795,15 +795,22 @@ async function s_tv() {
   const vFocus = await js(`document.activeElement?.closest?.('.filmstrip') ? 'filmstrip' : (document.activeElement?.getAttribute('aria-label') || '')`);
   record('查看器初始焦点在胶片条', vFocus === 'filmstrip', vFocus);
 
+  await js(`document.querySelector('.viewer .filmstrip button')?.focus()`);
   const before = await js(`document.activeElement?.textContent || ''`);
   await key('ArrowRight');
-  await sleep(150);
-  const after = await js(`document.activeElement?.textContent || ''`);
-  record('查看器内方向键移动焦点', before !== after, `${before} -> ${after}`);
+  await sleep(180);
+  const after = await js(`({ text: document.activeElement?.textContent || '', strip: !!document.activeElement?.closest?.('.filmstrip') })`);
+  record('查看器内方向键移动焦点', before !== after.text && after.strip, `${before} -> ${after.text}`);
 
   const closed = await js(`(window.__imiBack && window.__imiBack()) === true`);
   await session.waitFor(`!document.querySelector('.viewer')`, 4000);
   record('返回键关闭查看器', closed);
+  await sleep(350);
+  const restored = await js(`(() => {
+    const el = document.activeElement;
+    return { cls: el?.className || '', card: el?.closest?.('.camera-card')?.dataset.name || '' };
+  })()`);
+  record('返回后焦点回到摄像头画面', /card-media/.test(restored.cls) && !!restored.card, JSON.stringify(restored));
 
   await openSettings();
   await sleep(250);
@@ -851,6 +858,36 @@ async function s_tv() {
   }
   await closeDialog();
 
+  // 1x1: focus movement must not also step the camera (double-action guard).
+  await js(`(() => {
+    const s = JSON.parse(localStorage.getItem('imi.settings') || '{}');
+    s.layout = '1x1'; s.gridLayout = '1x1';
+    localStorage.setItem('imi.settings', JSON.stringify(s));
+    location.reload();
+  })()`);
+  await session.waitFor(`!!document.querySelector('.camera-card .card-media')`, 8000);
+  await sleep(800);
+  await js(`document.querySelector('.camera-card .card-media')?.focus()`);
+  const singleBefore = await js(`JSON.parse(localStorage.getItem('imi.settings') || '{}').single || ''`);
+  await key('ArrowLeft');
+  await sleep(300);
+  const singleAfter = await js(`JSON.parse(localStorage.getItem('imi.settings') || '{}').single || ''`);
+  const leftFocus = await js(`document.activeElement?.closest?.('.sidebar') ? 'sidebar' : (document.activeElement?.className || '')`);
+  record('1x1 TV 方向键不切摄像头', singleBefore === singleAfter, `${singleBefore} -> ${singleAfter}`);
+  record('1x1 TV 方向键移动焦点', /sidebar|room/.test(leftFocus), leftFocus);
+
+  // Focus is now in the sidebar: arrows must not fall back to stepping cameras.
+  const sidebarBefore = singleAfter;
+  await key('ArrowLeft');
+  await sleep(300);
+  const sidebarAfter = await js(`JSON.parse(localStorage.getItem('imi.settings') || '{}').single || ''`);
+  record('1x1 TV 侧栏方向键不切摄像头', sidebarBefore === sidebarAfter, `${sidebarBefore} -> ${sidebarAfter}`);
+
+  await js(`(() => {
+    const s = JSON.parse(localStorage.getItem('imi.settings') || '{}');
+    s.layout = '2x2'; s.gridLayout = '2x2';
+    localStorage.setItem('imi.settings', JSON.stringify(s));
+  })()`);
   await js(`location.href = location.pathname`);
   await sleep(2200);
 }

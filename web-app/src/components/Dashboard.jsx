@@ -149,10 +149,24 @@ export default function Dashboard() {
 
   const { wall, exit: exitWall, toggle: toggleWall } = useWallMode();
 
+  // TV: returning from the fullscreen viewer should land on the same card.
+  const restoreCardFocus = useCallback((name) => {
+    if (!IS_TV || !name) return;
+    setTimeout(() => {
+      const card = [...document.querySelectorAll('.camera-card')].find((el) => el.dataset.name === name);
+      card?.querySelector('.card-media')?.focus?.();
+    }, 0);
+  }, []);
+  const closeViewer = useCallback(() => {
+    restoreCardFocus(viewerCam);
+    setViewerIndex(null);
+    setViewerCam('');
+  }, [restoreCardFocus, viewerCam]);
+
   // Android shell back button hook (MainActivity.kt calls window.__imiBack()).
   const backStateRef = useRef({});
   backStateRef.current = {
-    confirm, addModal, showSort, showSettings, viewerIndex, wall, exitWall,
+    confirm, addModal, showSort, showSettings, viewerIndex, wall, exitWall, closeViewer,
   };
   useEffect(() => {
     window.__imiBack = () => {
@@ -161,7 +175,7 @@ export default function Dashboard() {
       if (b.addModal) { setAddModal(null); return true; }
       if (b.showSort) { setShowSort(false); return true; }
       if (b.showSettings) { setShowSettings(false); return true; }
-      if (b.viewerIndex !== null) { setViewerIndex(null); return true; }
+      if (b.viewerIndex !== null) { b.closeViewer(); return true; }
       if (b.wall) { b.exitWall(); return true; }
       return false;
     };
@@ -237,12 +251,15 @@ export default function Dashboard() {
   useEffect(() => {
     if (!singleActive) return undefined;
     const onKey = (ev) => {
-      if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      if (ev.defaultPrevented || ev.ctrlKey || ev.metaKey || ev.altKey) return;
       const tag = document.activeElement?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-      // On TV, up/down move focus. Left/right still step cameras when the
-      // focus layer had no candidate in that direction.
-      if (IS_TV && (ev.key === 'ArrowUp' || ev.key === 'ArrowDown')) return;
+      // On TV, up/down move focus. Left/right only fall back to stepping when
+      // the video surface itself has focus; sidebar/header keys must not switch.
+      if (IS_TV) {
+        if (ev.key === 'ArrowUp' || ev.key === 'ArrowDown') return;
+        if (!document.activeElement?.classList?.contains('card-media')) return;
+      }
       if (ev.key === 'ArrowUp' || ev.key === 'ArrowLeft') {
         ev.preventDefault();
         swipeStep(-1);
@@ -516,6 +533,7 @@ export default function Dashboard() {
   // stays constant across 2s polls (keeps memoized cards from re-rendering).
   const viewerListRef = useRef(viewerList);
   viewerListRef.current = viewerList;
+
   const openViewer = useCallback((cam, source = 'button') => {
     const idx = viewerListRef.current.findIndex((c) => c.name === cam.name);
     if (idx < 0) return;
@@ -577,7 +595,7 @@ export default function Dashboard() {
         <Viewer cameras={viewerList} initialIndex={viewerIndex} initialPtzOpen={viewerPtz}
           initialChromeHidden={viewerChromeHidden}
           onActiveChange={setViewerCam}
-          onClose={() => { setViewerIndex(null); setViewerCam(''); }} onQuality={changeCameraQuality} />
+          onClose={closeViewer} onQuality={changeCameraQuality} />
       )}
       {showSettings && (
         <SettingsDrawer

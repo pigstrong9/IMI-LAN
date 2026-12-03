@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { pickNextIndex } from '../lib/spatialNav.js';
+import { pickNextIndex, shouldKeepArrow } from '../lib/spatialNav.js';
 import { IS_TV } from '../lib/platform.js';
 
 const KEY_DIR = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
@@ -26,17 +26,6 @@ function focusables(root) {
   return [...root.querySelectorAll(FOCUSABLE)].filter(visible);
 }
 
-const NON_TEXT_INPUTS = new Set(['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file']);
-
-function isTextEntry(el) {
-  if (!el) return false;
-  if (el.isContentEditable) return true;
-  if (el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') return true;
-  if (el.tagName !== 'INPUT') return false;
-  // HeroUI switches are checkbox inputs: arrows must still move focus.
-  return !NON_TEXT_INPUTS.has((el.type || 'text').toLowerCase());
-}
-
 function isCheckable(el) {
   if (!el || el.tagName !== 'INPUT') return false;
   const type = (el.type || '').toLowerCase();
@@ -60,8 +49,8 @@ export function useTvNav(enabled = IS_TV) {
       if (!dir) return;
       // Open dropdown menus / listboxes already implement arrow navigation.
       if ([...document.querySelectorAll('[role="menu"], [role="listbox"]')].some(shown)) return;
-      // Let the caret move inside text fields.
-      if (isTextEntry(active)) return;
+      // Text fields keep their native behaviour, except up/down can leave them.
+      if (shouldKeepArrow(active?.tagName, active?.type, dir, active?.isContentEditable)) return;
 
       const els = focusables(scopeRoot());
       if (!els.length) return;

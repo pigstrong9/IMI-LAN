@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { pickNextIndex } from '../src/lib/spatialNav.js';
+import { pickNextIndex, shouldKeepArrow } from '../src/lib/spatialNav.js';
 
 const rect = (left, top, right, bottom) => ({ left, top, right, bottom });
 
@@ -44,4 +44,25 @@ test('tie on distance falls back to the better aligned candidate', () => {
     rect(140, 120, 240, 220), // nearly aligned
   ];
   assert.equal(pickNextIndex(list, cur, 'right'), 1);
+});
+
+test('single-line text inputs keep left/right for the caret but release up/down', () => {
+  assert.equal(shouldKeepArrow('INPUT', 'text', 'left'), true);
+  assert.equal(shouldKeepArrow('INPUT', 'text', 'right'), true);
+  assert.equal(shouldKeepArrow('INPUT', 'text', 'up'), false);
+  assert.equal(shouldKeepArrow('INPUT', 'password', 'down'), false);
+  assert.equal(shouldKeepArrow('INPUT', 'search', 'down'), false);
+});
+
+test('textarea, select and non-text inputs keep native arrow behaviour', () => {
+  assert.equal(shouldKeepArrow('TEXTAREA', '', 'down'), true);
+  assert.equal(shouldKeepArrow('SELECT', '', 'down'), true);
+  assert.equal(shouldKeepArrow('INPUT', 'number', 'up'), true);
+  assert.equal(shouldKeepArrow('INPUT', 'range', 'left'), true);
+});
+
+test('buttons, switches and contenteditable are handled correctly', () => {
+  assert.equal(shouldKeepArrow('BUTTON', '', 'down'), false);
+  assert.equal(shouldKeepArrow('INPUT', 'checkbox', 'down'), false);
+  assert.equal(shouldKeepArrow('DIV', '', 'down', true), true);
 });
