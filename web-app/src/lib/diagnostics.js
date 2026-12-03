@@ -1,5 +1,6 @@
 // User-facing error explanations and a sanitized, copy-paste diagnostic bundle.
-// No credentials, camera names, DIDs, full IPs or MACs ever leave the device.
+// No credentials, tokens, MACs or full IPs leave the device. Stream names and
+// the 4-digit DID tail are kept on purpose — they're what makes a report useful.
 
 import { copyText, timeoutSignal } from './utils.js';
 import { loadJSON } from './storage.js';
@@ -166,7 +167,7 @@ const GENERIC_STREAM = {
   steps: ['点卡片上的「失败」重试', '切换画质后重试', '用「复制诊断信息」反馈'],
 };
 
-export function explainDeviceError(error, ctx = {}) {
+export function explainDeviceError(error) {
   const info = pick(error?.message || error, error?.status, DEVICE_RULES, GENERIC_DEVICE);
   recordError(info.code, { status: error?.status || 0 });
   return info;
@@ -194,6 +195,17 @@ function sanitize(value) {
     .replace(/\b(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}\b/g, '$1.*')
     .replace(/\b([0-9a-f]{2}:){5}[0-9a-f]{2}\b/gi, '**:**:**:**:**:**')
     .replace(/\b(V1:|passToken=|serviceToken=|ssecurity=)[^\s&]+/gi, '$1***');
+}
+
+// sanitize() only knows URL-shaped secrets; engines log bare values ("did 1234567890",
+// account ids) too. Replace every occurrence of the values this install actually uses.
+function maskKnownValues(text, values) {
+  let out = String(text || '');
+  for (const v of values) {
+    const s = String(v ?? '');
+    if (s.length >= 4) out = out.split(s).join('***');
+  }
+  return out;
 }
 
 function tail(text, maxLines = 200, maxChars = 30000) {
@@ -262,7 +274,8 @@ function ipCompareLines(streams, rooms) {
     const tag = `${fact.model || '型号未知'}${fact.did ? `，did 尾号 ${fact.did.slice(-4)}` : ''}`;
     const cfg = maskIp(fact.ip);
     const dev = fact.did ? byDid.get(fact.did) : null;
-    if (!cfg) return `- 流${i + 1}（${tag}）: 流配置里没有 IP，无法对照`;
+    if (!fact.ip) return `- 流${i + 1}（${tag}）: 流配置里没有 IP，无法对照`;
+    if (!cfg) return `- 流${i + 1}（${tag}）: 配置 IP 非 IPv4（已省略），无法对照`;
     if (!dev || !dev.localip) return `- 流${i + 1}（${tag}）: 配置 ${cfg}，云端未返回 localip（旧版助手/网关），无法对照`;
     const cloud = maskIp(dev.localip) || '未知';
     return dev.localip === fact.ip
@@ -286,6 +299,11 @@ export async function buildDiagnosticReport(state) {
   recentErrors().forEach((e) => { codes[e.code] = (codes[e.code] || 0) + 1; });
   const counts = Object.entries(codes).map(([code, n]) => `${code}×${n}`).join(', ') || '无';
   const streamNames = Object.keys(streams || {});
+  const secretValues = [
+    state?.user,
+    ...streamFacts(streams).map((f) => f.did),
+    ...(Array.isArray(rooms?.devices) ? rooms.devices.map((d) => d?.did) : []),
+  ];
   const streamLines = streamNames.length
     ? streamNames.map((name) => {
         const item = streams[name] || {};
@@ -321,7 +339,7 @@ export async function buildDiagnosticReport(state) {
     '',
     '### 最近日志（最多 200 行）',
     '```text',
-    tail(sanitize(logs)),
+    tail(sanitize(maskKnownValues(logs, secretValues))),
     '```',
     '',
     '> 发 issue 时可直接粘贴本段；请勿另外附 go2rtc.yaml 原文。',
@@ -329,6 +347,7 @@ export async function buildDiagnosticReport(state) {
 }
 
 function showManualCopy(text, toast) {
+  document.querySelector('.manual-copy')?.remove();
   const wrap = document.createElement('div');
   wrap.className = 'manual-copy';
   const label = document.createElement('p');

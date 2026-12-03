@@ -15,10 +15,18 @@ export function openExternal(url) {
   const win = window.open(url, '_blank');
   if (win) {
     try { win.opener = null; } catch { /* noop */ }
-  } else {
-    // Electron / popup blockers may return null; navigate in place so user always has an exit.
-    location.href = url;
+    return;
   }
+  // Popup blocked / window.open unavailable: an anchor click still leaves in the
+  // same user gesture, while location.href would navigate the app away from itself.
+  // APK and Electron intercept external navigation and open the system browser.
+  const a = document.createElement('a');
+  a.href = url;
+  a.target = '_blank';
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
 }
 
 export function openReleases(url = RELEASES_PAGE) {

@@ -223,7 +223,7 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
         : '这个账号下没有摄像头');
     } catch (e) {
       if (!mountedRef.current || seq !== seqRef.current) return;
-      const info = explainDeviceError(e, { region: activeRegion });
+      const info = explainDeviceError(e);
       setPickStatus(info.title);
       setPickError(info);
     } finally {

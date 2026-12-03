@@ -1097,6 +1097,8 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // /rooms 信任边界=局域网：无独立鉴权，同网段可读 did/房间/localip。
+    // 令牌只留在本进程，绝不出现在响应里（与 fpk/gateway/qr.go 同一约定）。
     if (url.pathname === '/rooms') {
       const tokens = readXiaomiTokens();
       const user = url.searchParams.get('id') || Object.keys(tokens)[0] || '';

@@ -1587,6 +1587,8 @@ func (s *qrService) register(mux *http.ServeMux) {
 		s.sendJSON(w, r, 200, map[string]any{"ok": true})
 	})
 
+	// /rooms 面向本机/同网段的 IMI-LAN 前端，无独立鉴权（信任边界=局域网）：
+	// 任何同网段设备都能读到 did/房间/在线/localip。登录令牌只留在服务端，绝不下发。
 	mux.HandleFunc("/rooms", func(w http.ResponseWriter, r *http.Request) {
 		tokens := s.readXiaomiTokens()
 		user := r.URL.Query().Get("id")
