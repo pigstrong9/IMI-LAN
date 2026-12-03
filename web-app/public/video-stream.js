@@ -76,13 +76,19 @@ class VideoStream extends VideoRTC {
     onopen() {
         console.debug('stream.onopen');
         const result = super.onopen();
+        // 主通道是优先尝试的传输(有 MediaSource 时是 mse)。副通道(例如 mse
+        // 正常播放时 webrtc 不支持 H.265)的失败不应冒到界面上。
+        const primary = (result && result[0]) || '';
 
         this.onmessage['stream'] = msg => {
             console.debug('stream.onmessge', msg);
             switch (msg.type) {
-                case 'error':
+                case 'error': {
+                    const prefix = String(msg.value).split(':', 1)[0];
+                    if (primary && prefix !== primary) return;
                     this.divError = msg.value;
                     break;
+                }
                 case 'mse':
                 case 'hls':
                 case 'mp4':
