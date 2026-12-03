@@ -54,7 +54,7 @@ function Signal({ level = 0, ip = '', rate = null }) {
   );
 }
 
-function CameraCard({ camera, compact = false, containMedia = false, onOpen, onStateChange, onDelete, onQuality, onOpenPtz, demo = false }) {
+function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, onQuality, onOpenPtz, demo = false }) {
   const { toast, state, dispatch } = useApp();
   const playerRef = useRef(null);
   const [status, setStatus] = useState('connecting'); // connecting | live | err | timeout
@@ -283,7 +283,7 @@ function CameraCard({ camera, compact = false, containMedia = false, onOpen, onS
               media={muted ? 'video' : 'video,audio'}
               muted={muted}
               visibilityCheck={state.settings.keepAlive === false}
-              contain={state.settings.display === 'fit' || containMedia}
+              contain={state.settings.display === 'fit'}
               reloadKey={attempt}
               onStatus={handleStatus}
               onMode={handleMode}

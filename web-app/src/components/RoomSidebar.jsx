@@ -6,7 +6,7 @@ import {
   IconSettings, IconSort, IconSun, IconVolume,
   roomIcon,
 } from './Icons.jsx';
-import { roomLabel } from '../lib/rooms.js';
+import { groupCameras, roomLabel } from '../lib/rooms.js';
 
 export default function RoomSidebar({
   cameras,
@@ -23,15 +23,7 @@ export default function RoomSidebar({
   const ThemeIcon = themeMode === 'auto' ? IconAuto : themeMode === 'light' ? IconSun : IconMoon;
 
   // cameras: [{name, online, ...}] provided by the parent grid controller.
-  const groups = useMemo(() => {
-    const map = new Map();
-    for (const cam of cameras) {
-      const label = roomLabel(state, cam.name);
-      if (!map.has(label)) map.set(label, []);
-      map.get(label).push(cam);
-    }
-    return [...map.entries()];
-  }, [cameras, state]);
+  const groups = useMemo(() => groupCameras(cameras, state), [cameras, state]);
 
   const scopeAll = state.settings.scope === 'all';
   const activeRoom = scopeAll ? '' : (state.settings.single ? roomLabel(state, state.settings.single) : '');

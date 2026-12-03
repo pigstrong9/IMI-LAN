@@ -27,3 +27,15 @@ export function cameraOnline(state, name, liveState) {
   if (device) return !!device.online;
   return true;
 }
+
+/** Group cameras by room label -> [label, cameras[]], shared by the sidebar and
+ *  the phone room menu so both always show the same rooms and counts. */
+export function groupCameras(cameras, state) {
+  const map = new Map();
+  for (const cam of cameras) {
+    const label = roomLabel(state, cam.name);
+    if (!map.has(label)) map.set(label, []);
+    map.get(label).push(cam);
+  }
+  return [...map.entries()];
+}

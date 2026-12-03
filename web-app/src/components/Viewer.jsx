@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import VideoStreamElement, { pickPlayerMode } from '../player/VideoStreamElement.jsx';
 import PtzPad from './PtzPad.jsx';
-import { IS_TAURI, IS_PHONE, HAS_SHELL, setNativeFullscreen, exitWebFullscreen, requestWebFullscreen, holdLandscape } from '../lib/platform.js';
+import { IS_TAURI, IS_PHONE, HAS_SHELL, setNativeFullscreen, exitWebFullscreen, requestWebFullscreen } from '../lib/platform.js';
 import { snapshot, download, safeFile, stamp } from '../lib/utils.js';
 import { getStill, rememberStill } from '../lib/stills.js';
 import { getCardVideo } from '../lib/liveVideos.js';
@@ -293,9 +293,8 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
     };
   }, []);
 
-  // Phones: watch a single camera in landscape (released on close, and
-  // ref-counted so wall mode underneath keeps its own lock).
-  useEffect(() => holdLandscape(), []);
+  // Phones stay portrait (the shell locks the activity), so the viewer simply
+  // fills the screen; no orientation juggling here.
 
   // Single tap toggles chrome visibility; double-tap exits fullscreen (or resets zoom).
   // Guard the first 350ms after mount so a trailing tap from opening via double-tap

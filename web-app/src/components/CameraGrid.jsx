@@ -6,17 +6,45 @@ import { useApp } from '../state/AppContext.jsx';
 import { usePhoneLayout } from '../state/useAppFeatures.js';
 import { CARD_BAR_H, gridCardMetrics, gridRows, layoutSpec } from '../lib/layout.js';
 
+/** Wall grid: pick the column count that keeps cells closest to 16:9 while
+ *  filling every slot (4 cameras -> 2x2, 6 -> 2x3, …), so no empty cells. */
+function autoColumns(count, width, height) {
+  if (count <= 1 || !width || !height) return Math.max(1, count);
+  let best = 1;
+  let bestErr = Infinity;
+  for (let c = 1; c <= count; c += 1) {
+    const rows = Math.ceil(count / c);
+    const cellAr = (width / c) / (height / rows);
+    const err = Math.abs(Math.log(cellAr / (16 / 9)));
+    if (err < bestErr - 1e-6) { bestErr = err; best = c; }
+  }
+  return best;
+}
+
 export default function CameraGrid({ cameras, layout, wall = false, onOpen, onOpenPtz, onAdd, onCardState, onDelete, onQuality, demo = false }) {
   const { state } = useApp();
   const phone = usePhoneLayout();
   const spec = layoutSpec(layout);
-  const cols = spec.cols;
-  const rows = gridRows(spec, cameras.length);
+  const [hostSize, setHostSize] = useState({ w: 0, h: 0 });
+  const cols = wall ? autoColumns(cameras.length, hostSize.w, hostSize.h) : spec.cols;
+  const rows = wall ? Math.ceil(cameras.length / Math.max(1, cols)) : gridRows(spec, cameras.length);
   const box = state.settings.box || '16:9';
   const fit = (state.settings.display || 'fill') === 'fit' && box !== 'auto';
   const ar = box === '4:3' ? 4 / 3 : 16 / 9;
   const hostRef = useRef(null);
   const [fitW, setFitW] = useState(0);
+
+  // Wall mode needs the grid's own box to choose a column count.
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return undefined;
+    const measure = () => setHostSize({ w: host.clientWidth, h: host.clientHeight });
+    measure();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    ro?.observe(host);
+    window.addEventListener('resize', measure);
+    return () => { ro?.disconnect(); window.removeEventListener('resize', measure); };
+  }, [wall, cameras.length]);
 
   // Legacy fitGrid: keep the media at the chosen ratio and centre the grid.
   useEffect(() => {
@@ -55,7 +83,7 @@ export default function CameraGrid({ cameras, layout, wall = false, onOpen, onOp
   return (
     <div
       ref={hostRef}
-      className={`camera-grid${spec.limit ? ' fixed-slots' : ''}${fit ? ' fit' : ''}`}
+      className={`camera-grid${!wall && spec.limit ? ' fixed-slots' : ''}${fit ? ' fit' : ''}`}
       data-layout={layout}
       data-fit={fit ? box : ''}
       style={{
@@ -69,8 +97,7 @@ export default function CameraGrid({ cameras, layout, wall = false, onOpen, onOp
         <CameraCard
           key={cam.name}
           camera={cam}
-          compact={phone || layout !== '1x1'}
-          containMedia={phone && layout === '1x1'}
+          compact={layout !== '1x1'}
           onOpen={onOpen}
           onOpenPtz={onOpenPtz}
           onStateChange={onCardState}

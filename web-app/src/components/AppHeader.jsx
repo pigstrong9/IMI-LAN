@@ -5,7 +5,12 @@ import { IMI_WIN } from '../lib/platform.js';
 import { IconChevron, IconIris, IconPlus, LAYOUT_ICONS } from './Icons.jsx';
 import { LAYOUT_KEYS, LAYOUT_LABELS } from '../lib/layout.js';
 
-export default function AppHeader({ onAdd, onLayoutChange, title = '', subtitle = '' }) {
+const ROOM_ALL = '__all__';
+
+export default function AppHeader({
+  onAdd, onLayoutChange, title = '', subtitle = '',
+  rooms = [], activeRoom = '', onSelectRoom,
+}) {
   const { state, dispatch } = useApp();
   const [maximized, setMaximized] = useState(false);
   const layout = state.settings.layout;
@@ -31,19 +36,36 @@ export default function AppHeader({ onAdd, onLayoutChange, title = '', subtitle 
         <span className="brand-text"><b>IMI-LAN</b><em>局域网直连</em></span>
       </div>
 
-      {/* Phones drop the wordmark and use the space for the current view:
-          the header replaces both the stage title row and the status bar. */}
-      {(title || subtitle) && (
-        <div className="header-title">
-          {title && <b>{title}</b>}
-          {subtitle && <em>{subtitle}</em>}
-        </div>
-      )}
+      {/* Phones: the view title doubles as the room switcher (a menu instead of
+          a row of chips). Hidden on tablet/desktop, where the stage shows it. */}
+      <Dropdown>
+        <Button variant="ghost" size="sm" className="room-trigger" aria-label="切换房间">
+          <span className="header-title">
+            {title && <b>{title}</b>}
+            {subtitle && <em>{subtitle}</em>}
+          </span>
+          <IconChevron size={14} className="room-trigger-chevron" />
+        </Button>
+        <Dropdown.Popover placement="bottom start">
+          <Dropdown.Menu aria-label="切换房间" onAction={(key) => onSelectRoom?.(key === ROOM_ALL ? '' : String(key))}>
+            <Dropdown.Item id={ROOM_ALL} textValue="全部摄像头">
+              <span className="room-menu-item"><b>全部摄像头</b><em>全部画面</em></span>
+            </Dropdown.Item>
+            {rooms.map((room) => (
+              <Dropdown.Item key={room.label} id={room.label} textValue={room.label}>
+                <span className="room-menu-item">
+                  <b>{room.label}</b><em>{room.live}/{room.total}</em>
+                </span>
+              </Dropdown.Item>
+            ))}
+          </Dropdown.Menu>
+        </Dropdown.Popover>
+      </Dropdown>
 
       <span className="header-spacer" />
 
       <Dropdown>
-        <Button variant="outline" size="sm" aria-label="窗口数量">
+        <Button variant="outline" size="sm" aria-label="窗口数量" className="layout-trigger-btn">
           <span className="layout-trigger">
             <LayoutIcon size={15} />
             <span className="layout-trigger-label">{LAYOUT_LABELS[layout] || '布局'}</span>

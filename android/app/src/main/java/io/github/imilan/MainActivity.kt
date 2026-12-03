@@ -119,6 +119,7 @@ class MainActivity : Activity() {
 
         setupEdgeToEdge()
         applySystemBarInsets()
+        lockOrientationForFormFactor()
         applyDarkChrome(isNightMode())
 
         configureWebView(web)
@@ -136,6 +137,20 @@ class MainActivity : Activity() {
         EngineService.start(this)
         registerNetworkWatch()
         handler.post(pollState)
+    }
+
+    /**
+     * 手机固定竖屏，平板跟随传感器。
+     * 判定用 smallestScreenWidthDp（与网页 IS_PHONE 的 600dp 阈值一致）：
+     * 手机横屏看竖屏布局本来就不成立，之前还会在横屏后留下系统栏白条。
+     */
+    private fun lockOrientationForFormFactor() {
+        val tablet = resources.configuration.smallestScreenWidthDp >= 600
+        requestedOrientation = if (tablet) {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
     }
 
     /**
@@ -475,6 +490,15 @@ class MainActivity : Activity() {
 
     private fun hideSystemBars() {
         immersive = true
+        // 全屏时任何残留的内边距都会露出浅色 window 底色（横屏左右、竖屏顶部都出现过），
+        // 所以把三层底色都压成纯黑，并重新派发一次 insets 让 padding 归零。
+        val black = ColorDrawable(Color.BLACK)
+        window.setBackgroundDrawable(black)
+        if (::root.isInitialized) {
+            root.setBackgroundColor(Color.BLACK)
+            root.requestApplyInsets()
+        }
+        if (::web.isInitialized) web.setBackgroundColor(Color.BLACK)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.insetsController?.let {
                 it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -497,6 +521,7 @@ class MainActivity : Activity() {
         immersive = false
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.insetsController?.show(WindowInsets.Type.systemBars())
+            applyDarkChrome(isNightMode())
         } else {
             @Suppress("DEPRECATION")
             // 退出全屏时不能把浅色状态栏图标的 flag 一起冲掉，
@@ -508,6 +533,7 @@ class MainActivity : Activity() {
                     or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                     or light
                 )
+            applyDarkChrome(isNightMode())
         }
     }
 
@@ -573,22 +599,6 @@ class MainActivity : Activity() {
                     window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 } else {
                     window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                }
-            }
-        }
-
-        /**
-         * 单路全屏 / 墙模式自动横屏：网页通过桥接要求屏幕方向，退出时回到跟随系统。
-         * WebView 里的 Screen Orientation API 只有在网页全屏会话里才被允许，
-         * APK 内直接转 Activity 更可靠；SENSOR_* 让用户还能左右各转 180°。
-         */
-        @JavascriptInterface
-        fun setOrientation(mode: String) {
-            runOnUiThread {
-                requestedOrientation = when (mode) {
-                    "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                    "portrait" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                    else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                 }
             }
         }

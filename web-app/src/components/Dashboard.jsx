@@ -4,7 +4,6 @@ import RoomSidebar from './RoomSidebar.jsx';
 import CameraGrid from './CameraGrid.jsx';
 import StatusBar from './StatusBar.jsx';
 import Viewer from './Viewer.jsx';
-import { IconCamera } from './Icons.jsx';
 import SettingsDrawer from './SettingsDrawer.jsx';
 import { AddCameraModal, ConfirmDialog, SortModal } from './Modals.jsx';
 import { useApp } from '../state/AppContext.jsx';
@@ -13,9 +12,9 @@ import { useAppFeatures, useSwipeSwitch, useWallMode, usePhoneLayout } from '../
 import { applyQuality } from '../lib/quality.js';
 import { checkUpdate, openReleases, RELEASES_PAGE } from '../lib/update.js';
 import { LAYOUT_LABELS, layoutSpec, pickVisibleCameras } from '../lib/layout.js';
-import { cameraOnline, roomLabel } from '../lib/rooms.js';
+import { cameraOnline, groupCameras, roomLabel } from '../lib/rooms.js';
 import { hasAddableDevice, mergeDeviceMeta } from '../lib/devices.js';
-import { clearStills, getStill } from '../lib/stills.js';
+import { clearStills } from '../lib/stills.js';
 import { saveMeta } from '../lib/storage.js';
 import { isBatteryModel } from '../lib/utils.js';
 
@@ -110,6 +109,9 @@ export default function Dashboard() {
 
   const { wall, exit: exitWall, toggle: toggleWall } = useWallMode();
   const phone = usePhoneLayout();
+  // Phones ignore the stored window layout entirely: every camera is listed and
+  // wall mode derives its grid from the camera count (no empty slots).
+  const effectiveLayout = phone ? 'all' : state.settings.layout;
 
   // Android shell back button hook (MainActivity.kt calls window.__imiBack()).
   const backStateRef = useRef({});
@@ -165,12 +167,13 @@ export default function Dashboard() {
     return scoped.length ? scoped : camerasWithState;
   }, [camerasWithState, roomKey, state]);
 
-  const visible = useMemo(() => pickVisibleCameras(camerasWithState, {
+  // Phones have no window-count setting: always show every camera in scope.
+  const visible = useMemo(() => (phone ? scopedCameras : pickVisibleCameras(camerasWithState, {
     layout: state.settings.layout,
     single: state.settings.single,
     roomKey,
     roomLabel: (name) => roomLabel(state, name),
-  }), [camerasWithState, roomKey, state]);
+  })), [camerasWithState, roomKey, state, phone, scopedCameras]);
 
   // Keep the selected camera inside the current room / stream list.
   useEffect(() => {
@@ -192,7 +195,7 @@ export default function Dashboard() {
     const next = list[(Math.max(0, i) + dir + list.length) % list.length];
     dispatch({ type: 'settings', patch: { single: next.name } });
   }, [scopedCameras, dispatch, state.settings.single]);
-  const singleActive = state.settings.layout === '1x1'
+  const singleActive = effectiveLayout === '1x1'
     && viewerIndex === null && !showSettings && !addModal && !showSort && !confirm;
   useSwipeSwitch({ enabled: singleActive, onStep: swipeStep, containerRef: stageBodyRef });
 
@@ -374,7 +377,7 @@ export default function Dashboard() {
       return;
     }
     const key = roomLabel(state, name);
-    const narrow = typeof matchMedia !== 'undefined' && matchMedia('(max-width: 900px)').matches;
+    const narrow = !phone && typeof matchMedia !== 'undefined' && matchMedia('(max-width: 900px)').matches;
     const next = (narrow || s.layout === '1x1') ? '1x1' : (layouts[key] || s.gridLayout || s.layout);
     dispatch({ type: 'settings', patch: { scope: 'room', single: name, layout: next, gridLayout: next, roomLayouts: layouts } });
     toast(`已切换到：${key}`);
@@ -400,12 +403,12 @@ export default function Dashboard() {
   const title = state.settings.scope === 'all'
     ? '全部摄像头'
     : (state.settings.single ? roomLabel(state, state.settings.single) : '摄像头');
-  const spec = layoutSpec(state.settings.layout);
+  const spec = layoutSpec(effectiveLayout);
   const slotHint = spec.limit && scopedCameras.length > visible.length
     ? `显示 ${visible.length}/${scopedCameras.length} 路`
     : `${visible.length} 路`;
   // In 1x1 layout, let the viewer step across all cameras in the active scope.
-  const viewerList = state.settings.layout === '1x1'
+  const viewerList = effectiveLayout === '1x1'
     ? (scopedCameras.length ? scopedCameras : cameras)
     : (visible.length ? visible : cameras);
 
@@ -434,9 +437,12 @@ export default function Dashboard() {
 
   // In the phone's single view the header shows the camera itself (the room /
   // scope title is already highlighted in the bottom bar).
-  const singleCam = state.settings.layout === '1x1'
+  const singleCam = effectiveLayout === '1x1'
     ? (scopedCameras.find((cam) => cam.name === state.settings.single) || scopedCameras[0] || null)
     : null;
+  const headerRooms = useMemo(() => groupCameras(camerasWithState, state)
+    .map(([label, group]) => ({ label, total: group.length, live: group.filter((c) => c.online).length })),
+  [camerasWithState, state]);
   const headerTitle = singleCam ? (state.meta[singleCam.name]?.name || singleCam.name) : title;
   const headerSubtitle = singleCam
     ? `${roomLabel(state, singleCam.name)} · ${singleCam.online ? '在线' : '离线'}`
@@ -447,6 +453,9 @@ export default function Dashboard() {
       <AppHeader
         title={headerTitle}
         subtitle={headerSubtitle}
+        rooms={headerRooms}
+        activeRoom={state.settings.scope === 'all' ? '' : roomLabel(state, state.settings.single || '')}
+        onSelectRoom={selectRoom}
         onAdd={openAdd}
         onLayoutChange={(next) => toast(`已切换为${LAYOUT_LABELS[next] || next}`)}
       />
@@ -454,14 +463,14 @@ export default function Dashboard() {
         <RoomSidebar
           cameras={camerasWithState}
           onSelectRoom={selectRoom}
-          showSort={state.settings.layout !== '1x1'}
+          showSort={effectiveLayout !== '1x1'}
           onSort={() => setShowSort(true)}
           wall={wall}
           onToggleWall={toggleWall}
           onSettings={() => setShowSettings(true)}
           hasUpdate={!!updateInfo?.available}
         />
-        <section className={`stage${phone && state.settings.layout === '1x1' ? ' single' : ''}`}>
+        <section className={`stage${effectiveLayout === '1x1' ? ' single' : ''}`}>
           <div className="stage-head">
             <h1>{title}</h1>
             <p>{scopedCameras.length} 台设备 · {scopedOnlineCount} 台在线 · {slotHint}</p>
@@ -469,7 +478,7 @@ export default function Dashboard() {
           <div className="stage-body" ref={stageBodyRef}>
             <CameraGrid
               cameras={visible}
-              layout={state.settings.layout}
+              layout={effectiveLayout}
               wall={wall}
               onOpen={openViewer}
               onOpenPtz={openViewerPtz}
@@ -479,30 +488,6 @@ export default function Dashboard() {
               onQuality={changeCameraQuality}
             />
           </div>
-          {/* Phones in single view: the other cameras of the room as still
-              thumbnails, so switching never needs a hidden swipe. */}
-          {phone && state.settings.layout === '1x1' && !wall && scopedCameras.length > 1 && (
-            <div className="camera-strip" role="group" aria-label="房间内摄像头">
-              {scopedCameras.map((cam) => {
-                const still = getStill(cam.name);
-                const active = state.settings.single === cam.name;
-                return (
-                  <button
-                    key={cam.name}
-                    type="button"
-                    className={`strip-cam${active ? ' on' : ''}`}
-                    aria-current={active ? 'true' : 'false'}
-                    onClick={() => dispatch({ type: 'settings', patch: { single: cam.name } })}
-                  >
-                    <span className="strip-thumb" style={still ? { backgroundImage: `url(${still})` } : undefined}>
-                      {!still && <IconCamera size={16} />}
-                    </span>
-                    <b>{state.meta[cam.name]?.name || cam.name}</b>
-                  </button>
-                );
-              })}
-            </div>
-          )}
           <StatusBar onlineCount={onlineCount} totalCount={camerasWithState.length} streamCount={camerasWithState.length} />
         </section>
       </div>
