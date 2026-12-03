@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Button, Dropdown } from '@heroui/react';
 import { useApp } from '../state/AppContext.jsx';
 import { IMI_WIN } from '../lib/platform.js';
-import { IconChevron, IconIris, IconPlus, LAYOUT_ICONS } from './Icons.jsx';
+import { IconChevron, IconIris, IconPlus, IconLogout, LAYOUT_ICONS } from './Icons.jsx';
 import { LAYOUT_KEYS, LAYOUT_LABELS } from '../lib/layout.js';
 
 export default function AppHeader({ onAdd, onLayoutChange }) {
@@ -22,6 +22,11 @@ export default function AppHeader({ onAdd, onLayoutChange }) {
   const setLayout = (next) => {
     dispatch({ type: 'settings', patch: { layout: next, gridLayout: next } });
     onLayoutChange?.(next);
+  };
+
+  const logout = async () => {
+    try { await fetch('/__imi/logout', { cache: 'no-store' }); } catch { /* noop */ }
+    location.reload();
   };
 
   return (
@@ -51,6 +56,12 @@ export default function AppHeader({ onAdd, onLayoutChange }) {
       <Button variant="primary" size="sm" onPress={() => onAdd?.()}>
         <IconPlus size={16} />添加摄像头
       </Button>
+
+      {state.gateway && (
+        <Button isIconOnly variant="outline" size="sm" aria-label="退出登录" title="退出登录" onPress={logout}>
+          <IconLogout size={16} />
+        </Button>
+      )}
 
       {IMI_WIN && (
         <span className="win-controls">

@@ -38,6 +38,7 @@ export const IconMoon = (p) => <Svg {...p}><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4
 export const IconAuto = (p) => <Svg {...p}><circle cx="12" cy="12" r="8" /><path d="M12 4a8 8 0 0 1 0 16Z" fill="currentColor" stroke="none" opacity=".35" /></Svg>;
 export const IconChevron = (p) => <Svg {...p}><path d="M7 10l5 5 5-5" /></Svg>;
 export const IconLock = (p) => <Svg {...p}><rect x="5" y="10" width="14" height="10" rx="2" /><path d="M8 10V7a4 4 0 0 1 8 0v3" /></Svg>;
+export const IconLogout = (p) => <Svg {...p}><path d="M10 5H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h4" /><path d="M15 8l4 4-4 4" /><path d="M19 12H9" /></Svg>;
 export const IconMute = (p) => <Svg {...p}><path d="M4 9.5h3l4-3.5v12l-4-3.5H4v-5Z" /><path d="M16 9l5 6M21 9l-5 6" /></Svg>;
 export const IconVolume = (p) => <Svg {...p}><path d="M4 9.5h3l4-3.5v12l-4-3.5H4v-5Z" /><path d="M15 9a4 4 0 0 1 0 6M17.5 6.5a7.5 7.5 0 0 1 0 11" /></Svg>;
 export const IconShot = (p) => <Svg {...p}><rect x="3.5" y="7" width="17" height="12" rx="2" /><circle cx="12" cy="13" r="2.8" /></Svg>;

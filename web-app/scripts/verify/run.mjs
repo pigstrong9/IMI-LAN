@@ -17,7 +17,7 @@ const SEED = {
   hideBattery: true, cameraOrder: [], ptzFlip: 'none', ptzStep: 1, setTab: 'display',
 };
 
-rmSync(OUT, { recursive: true, force: true });
+rmSync(OUT, { recursive: true, force: true, maxRetries: 20, retryDelay: 150 });
 mkdirSync(SHOTS, { recursive: true });
 
 const results = [];
@@ -354,6 +354,29 @@ async function s_add_camera() {
   record('添加后网格出现设备', (await cards()) === 2, `cards=${await cards()}`);
 }
 
+async function s_add_camera_retry() {
+  await resetMock(true);
+  await api('/__mock/streams/clear');
+  await seed();
+  await api('/__mock/user?enabled=0');
+  await api('/__mock/xiaomi-fail?n=2');
+  await clickText('button', '添加摄像头');
+  await session.waitFor(`!!document.querySelector('.login-card')`);
+  await clickText('.login-card .set-tabs button', '账号密码');
+  await sleep(300);
+  await setInput('.pass-pane input', 0, 'verify-user');
+  await setInput('.pass-pane input', 1, 'verify-pass');
+  const seq = await maxSeq();
+  await clickText('.pass-pane button', '登录');
+  const picker = await session.waitFor(`!!document.querySelector('.device-list .device')`, 12000);
+  const gets = (await logSince(seq)).filter((e) => e.method === 'GET' && e.path === '/api/xiaomi' && /id=/.test(e.query));
+  const devices = await js(`document.querySelectorAll('.device-list .device').length`);
+  record('瞬态 500 重试后进入设备选择', picker === true && devices === 2, `gets=${gets.length} devices=${devices}`);
+  record('瞬态 500 共请求 3 次', gets.length === 3, JSON.stringify(gets.map((g) => g.query)));
+  const toastText = await js(`document.querySelector('.toast-host')?.textContent || ''`);
+  record('不提示读取设备失败', !/读取设备失败/.test(toastText), toastText);
+}
+
 async function s_delete_camera() {
   await resetMock(true);
   await seed();
@@ -542,11 +565,27 @@ async function s_gateway() {
   await openSettings();
   await clickTab('其他');
   await sleep(400);
-  const hasLogout = await js(`[...document.querySelectorAll('[data-testid="settings-drawer"] button')].some(b=>b.textContent.includes('退出登录'))`);
-  record('网关模式识别', hasLogout === true);
-  if (hasLogout) {
+  const headerLogout = await js(`!!document.querySelector('.app-header [aria-label="退出登录"]')`);
+  record('网关模式顶栏显示退出登录', headerLogout === true);
+
+  const hasPwd = await js(`document.querySelectorAll('[data-testid="settings-drawer"] .pwd-form input').length === 3`);
+  record('网关模式显示访问密码表单', hasPwd === true);
+  if (hasPwd) {
+    const seqPwd = await maxSeq();
+    await setInput('.pwd-form input', 0, 'oldpass');
+    await setInput('.pwd-form input', 1, 'newpass1');
+    await setInput('.pwd-form input', 2, 'newpass1');
+    await clickText('[data-testid="settings-drawer"] button', '修改密码');
+    await sleep(700);
+    const posts = (await logSince(seqPwd)).filter((e) => e.method === 'POST' && e.path === '/__imi/password');
+    record('提交修改密码请求', posts.length === 1 && /"next":"newpass1"/.test(posts[0].body || ''), posts[0]?.body || '');
+    const toastText = await js(`document.querySelector('.toast-host')?.textContent || ''`);
+    record('改密码成功提示', /已修改|重新登录/.test(toastText), toastText);
+  }
+
+  if (headerLogout) {
     const seq = await maxSeq();
-    await clickText('[data-testid="settings-drawer"] button', '退出登录');
+    await js(`document.querySelector('.app-header [aria-label="退出登录"]')?.click()`);
     await sleep(800);
     const out = (await logSince(seq)).filter((e) => e.path === '/__imi/logout');
     record('网关登出请求', out.length >= 1);
@@ -732,6 +771,7 @@ async function s_dead_controls() {
   await closeDialog();
 }
 
+const ONLY = (process.env.VERIFY_ONLY || '').split(',').map((s) => s.trim()).filter(Boolean);
 const scenarios = [
   ['mount', s_mount],
   ['layout header', s_layout_header],
@@ -743,6 +783,7 @@ const scenarios = [
   ['transcode', s_transcode],
   ['sort', s_sort],
   ['add camera', s_add_camera],
+  ['add camera retry', s_add_camera_retry],
   ['delete camera', s_delete_camera],
   ['pause camera', s_pause_camera],
   ['viewer', s_viewer],
@@ -759,7 +800,7 @@ const scenarios = [
   ['reimport', s_reimport],
   ['update check', s_update],
   ['dead controls', s_dead_controls],
-];
+].filter(([name]) => !ONLY.length || ONLY.includes(name));
 
 const failedScenarios = [];
 for (const [name, fn] of scenarios) {

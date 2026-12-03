@@ -1398,6 +1398,13 @@ func (s *qrService) loadRooms(user, region, key string) (*roomsData, error) {
 
 // ---------------------------------------------------------------- 引擎重启
 
+// restartEngine 通过 go2rtc 的 /api/restart 重启引擎，并确认「旧进程已退出、
+// 新进程已加载刚写入的凭据」后才返回。
+//
+// 历史问题：原来 POST 后立刻 GET /api，只要 status<500 就认为重启完成。但
+// go2rtc 是异步重启，旧进程在退出前仍会响应 200，前端据此立刻去读设备列表，
+// 旧进程内存里还没有新 token，/api/xiaomi 返回 500 —— 首次登录高概率复现。
+// 这里改成两阶段：先等旧实例失效，再要求新实例连续多次探测成功。
 func (s *qrService) restartEngine() bool {
 	s.infof("restarting go2rtc via api")
 	req, err := http.NewRequest("POST", s.apiBase+"/api/restart", nil)
@@ -1407,18 +1414,47 @@ func (s *qrService) restartEngine() bool {
 			_ = res.Body.Close()
 		}
 	}
+
 	client := s.apiClient(1500 * time.Millisecond)
-	for i := 0; i < 60; i++ {
+	probe := func() bool {
 		res, derr := client.Get(s.apiBase + "/api")
-		if derr == nil {
-			_, _ = io.Copy(io.Discard, res.Body)
-			_ = res.Body.Close()
-			if res.StatusCode < 500 {
-				s.infof("go2rtc is up")
+		if derr != nil {
+			return false
+		}
+		_, _ = io.Copy(io.Discard, res.Body)
+		_ = res.Body.Close()
+		return res.StatusCode < 500
+	}
+
+	// 阶段 1：等旧进程退出。连续 2 次探测失败才认为旧实例已失效。
+	// 若 8s 内没观察到空窗（个别实现重启极快），直接进入阶段 2，避免卡死。
+	down := 0
+	for i := 0; i < 40; i++ { // 40 * 200ms = 8s
+		if !probe() {
+			down++
+			if down >= 2 {
+				s.infof("old go2rtc instance is gone")
+				break
+			}
+		} else {
+			down = 0
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	// 阶段 2：等新进程稳定。连续 3 次成功才算就绪（约 1.2s）。
+	up := 0
+	for i := 0; i < 75; i++ { // 75 * 400ms = 30s
+		if probe() {
+			up++
+			if up >= 3 {
+				s.infof("go2rtc is up (new instance ready)")
 				return true
 			}
+		} else {
+			up = 0
 		}
-		time.Sleep(500 * time.Millisecond)
+		time.Sleep(400 * time.Millisecond)
 	}
 	s.infof("go2rtc did not come up")
 	return false

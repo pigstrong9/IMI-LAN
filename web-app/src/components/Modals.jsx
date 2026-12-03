@@ -180,11 +180,22 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
       if (!uid) throw new Error('没有读到账号信息');
       rememberUser(uid);
 
-      const res = await fetch(`/api/xiaomi?id=${encodeURIComponent(uid)}&region=${encodeURIComponent(activeRegion)}`, { cache: 'no-store', signal: timeoutSignal(20000) });
-      if (!mountedRef.current || seq !== seqRef.current) return;
-      if (res.status === 404) throw new Error('该区域下没有可用摄像头');
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json().catch(() => null);
+      // 引擎刚重启时 /api/xiaomi 可能短暂 500/502/503（旧实例还没有新凭据）。
+      // 有限重试并重新确认引擎在线，消除首次登录偶发「读取设备失败：HTTP 500」。
+      let res, data;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        res = await fetch(`/api/xiaomi?id=${encodeURIComponent(uid)}&region=${encodeURIComponent(activeRegion)}`, { cache: 'no-store', signal: timeoutSignal(20000) });
+        if (!mountedRef.current || seq !== seqRef.current) return;
+        if (res.status === 404) throw new Error('该区域下没有可用摄像头');
+        if (res.ok) {
+          data = await res.json().catch(() => null);
+          break;
+        }
+        const transient = res.status === 500 || res.status === 502 || res.status === 503;
+        if (!transient || attempt === 2) throw new Error(`HTTP ${res.status}`);
+        await sleep(1000);
+        if (!(await waitEngine(seq))) throw new Error('引擎未恢复');
+      }
       if (!mountedRef.current || seq !== seqRef.current) return;
       const curState = stateRef.current;
       const rows = prepareDeviceRows(data?.sources, {

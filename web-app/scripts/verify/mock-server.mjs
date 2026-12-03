@@ -44,6 +44,7 @@ const state = {
   roomMode: 'default',
   gateway: false,
   user: true, // false: GET /api/xiaomi without id returns [] (reaches the login step)
+  xiaomiFails: 0, // next N id-based /api/xiaomi GETs answer 500 (engine restart window)
   log: [],
 };
 let logSeq = 0;
@@ -54,6 +55,7 @@ function reset() {
   state.roomMode = 'default';
   state.gateway = false;
   state.user = true;
+  state.xiaomiFails = 0;
   state.log = [];
   logSeq = 0;
 }
@@ -109,12 +111,22 @@ function startWeb() {
         if (p === '/__mock/gateway') { state.gateway = url.searchParams.get('enabled') !== '0'; return send(res, 200, 'application/json', JSON.stringify({ gateway: state.gateway })); }
         if (p === '/__mock/user') { state.user = url.searchParams.get('enabled') !== '0'; return send(res, 200, 'application/json', JSON.stringify({ enabled: state.user })); }
         if (p === '/__mock/streams/clear') { state.streams = {}; return send(res, 200, 'application/json', '{"ok":true}'); }
+        if (p === '/__mock/xiaomi-fail') { state.xiaomiFails = Number(url.searchParams.get('n') || 0); return send(res, 200, 'application/json', '{"ok":true}'); }
         if (p === '/__mock/log') return send(res, 200, 'application/json', JSON.stringify(state.log));
         if (p === '/__mock/clear') { state.log = []; return send(res, 200, 'application/json', '{"ok":true}'); }
         return send(res, 404, 'application/json', '{"ok":false}');
       }
       if (p === '/api') return send(res, 200, 'application/json', JSON.stringify({ version: '1.9.15-verify' }));
       if (p === '/api/config') return send(res, 200, 'text/yaml; charset=utf-8', configText());
+      if (p === '/__imi/password') {
+        let body = '';
+        req.on('data', (c) => { body += c; });
+        req.on('end', () => {
+          state.log.push({ seq: ++logSeq, t: Date.now(), source: 'engine', method: req.method, path: p, query: '', body });
+          send(res, 200, 'application/json', '{"ok":true}');
+        });
+        return;
+      }
       if (p === '/api/streams') {
         logRequest('engine', req, url);
         if (req.method === 'DELETE') {
@@ -143,6 +155,10 @@ function startWeb() {
         if (req.method === 'GET') {
           const id = url.searchParams.get('id');
           if (!id) return send(res, 200, 'application/json', JSON.stringify(state.user ? ['verify-user'] : []));
+          if (state.xiaomiFails > 0) {
+            state.xiaomiFails -= 1;
+            return send(res, 500, 'text/plain', 'engine restarting');
+          }
           return send(res, 200, 'application/json', JSON.stringify({ sources: SOURCES }));
         }
         let body = '';

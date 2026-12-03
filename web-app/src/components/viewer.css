@@ -204,6 +204,10 @@
 .settings-row b { font-weight: 600; }
 .engine-ok { color: var(--success-soft-fg); font-weight: 600; }
 .settings-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 18px; }
+.pwd-form { display: flex; flex-direction: column; gap: 8px; }
+.pwd-form input { min-height: 36px; padding: 0 12px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--field-background); color: var(--foreground); font-size: 12.5px; }
+.pwd-form input:focus { outline: none; border-color: var(--accent); }
+.pwd-actions { display: flex; justify-content: flex-end; margin-top: 2px; }
 .link-btn { border: 0; background: transparent; color: var(--accent); font-size: 12px; cursor: pointer; }
 .muted { color: var(--muted); } .small { font-size: 10.5px; }
 

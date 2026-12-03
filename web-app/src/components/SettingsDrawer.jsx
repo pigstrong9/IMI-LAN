@@ -56,6 +56,32 @@ export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, o
   const [tab, setTab] = useState(state.settings.setTab || 'display');
   const s = state.settings;
   const patch = (p) => dispatch({ type: 'settings', patch: p });
+  const [pwd, setPwd] = useState({ cur: '', next: '', confirm: '', busy: false });
+  const changePassword = async () => {
+    if (pwd.busy) return;
+    if (!pwd.cur) { toast('请输入当前密码', true); return; }
+    if (pwd.next.length < 6) { toast('新密码至少 6 位', true); return; }
+    if (pwd.next !== pwd.confirm) { toast('两次输入的新密码不一致', true); return; }
+    setPwd((p) => ({ ...p, busy: true }));
+    try {
+      const res = await fetch('/__imi/password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ current: pwd.cur, next: pwd.next }),
+      });
+      if (!res.ok) {
+        const text = await res.text().catch(() => '');
+        toast(text || `修改失败（HTTP ${res.status}）`, true);
+        setPwd((p) => ({ ...p, busy: false }));
+        return;
+      }
+      setPwd({ cur: '', next: '', confirm: '', busy: false });
+      toast('访问密码已修改，其它设备需要重新登录');
+    } catch {
+      setPwd((p) => ({ ...p, busy: false }));
+      toast('修改失败，请检查网络', true);
+    }
+  };
   const drawerRef = React.useRef(null);
   useFocusTrap(true, drawerRef, onClose);
 
@@ -193,14 +219,6 @@ export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, o
               <div className="settings-row"><span>账号区域</span>
                 <button type="button" className="link-btn" onClick={() => copyText(state.region, toast)}>{{ cn: '中国大陆', de: '欧洲', i2: '印度', ru: '俄罗斯', sg: '新加坡', us: '美国' }[state.region] || state.region}</button>
               </div>
-              {state.gateway && (
-                <div className="settings-row"><span>网关账号</span>
-                  <button type="button" className="link-btn" onClick={async () => {
-                    try { await fetch('/__imi/logout', { cache: 'no-store' }); } catch { /* noop */ }
-                    location.reload();
-                  }}>退出登录</button>
-                </div>
-              )}
               <div className="settings-row"><span>过滤门铃/电池设备</span>
                 <Toggle label="过滤门铃/电池设备" checked={s.hideBattery !== false}
                   onChange={(v) => patch({ hideBattery: v })} />
@@ -218,6 +236,21 @@ export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, o
                   onChange={(v) => patch({ keepScreen: v })} />
               </div>}
             </div>
+            {state.gateway && !HAS_SHELL && (
+              <Section title="访问密码" hint="修改后，其它已登录设备需要重新输入密码。">
+                <div className="pwd-form">
+                  <input type="password" placeholder="当前密码" autoComplete="current-password"
+                    value={pwd.cur} onChange={(e) => setPwd((p) => ({ ...p, cur: e.target.value }))} />
+                  <input type="password" placeholder="新密码（至少 6 位）" autoComplete="new-password"
+                    value={pwd.next} onChange={(e) => setPwd((p) => ({ ...p, next: e.target.value }))} />
+                  <input type="password" placeholder="确认新密码" autoComplete="new-password"
+                    value={pwd.confirm} onChange={(e) => setPwd((p) => ({ ...p, confirm: e.target.value }))} />
+                  <div className="pwd-actions">
+                    <Button size="sm" variant="outline" isDisabled={pwd.busy} onPress={changePassword}>修改密码</Button>
+                  </div>
+                </div>
+              </Section>
+            )}
             <div className="settings-actions">
               <Button variant="outline" size="sm" onPress={onReimport}><IconRefresh size={14} />重新读取设备</Button>
               <Button variant="danger" size="sm" onPress={onClear}>清空所有摄像头</Button>

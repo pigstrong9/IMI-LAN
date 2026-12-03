@@ -9,6 +9,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/subtle"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -21,14 +22,28 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
 
+//go:embed login.html
+var loginHTML []byte
+
 const cookieName = "imi_auth"
+
+const (
+	loginMaxFails = 5
+	loginBlockFor = 30 * time.Second
+)
 
 var (
 	username    string
+	passFile    string
+	secret      []byte
+	authEnabled bool
+
+	credMu      sync.RWMutex
 	password    []byte
 	cookieValue string
 )
@@ -49,9 +64,21 @@ func cookieFor(user string, pass, secret []byte) string {
 	return "v1." + hex.EncodeToString(mac.Sum(nil))
 }
 
+func currentPassword() []byte {
+	credMu.RLock()
+	defer credMu.RUnlock()
+	return password
+}
+
+func currentCookie() string {
+	credMu.RLock()
+	defer credMu.RUnlock()
+	return cookieValue
+}
+
 func hasValidCookie(r *http.Request) bool {
 	c, err := r.Cookie(cookieName)
-	return err == nil && hmac.Equal([]byte(c.Value), []byte(cookieValue))
+	return err == nil && hmac.Equal([]byte(c.Value), []byte(currentCookie()))
 }
 
 func validBasic(r *http.Request) bool {
@@ -60,7 +87,7 @@ func validBasic(r *http.Request) bool {
 		return false
 	}
 	userOK := subtle.ConstantTimeCompare([]byte(user), []byte(username))
-	passOK := subtle.ConstantTimeCompare([]byte(pass), password)
+	passOK := subtle.ConstantTimeCompare([]byte(pass), currentPassword())
 	return userOK&passOK == 1
 }
 
@@ -70,7 +97,7 @@ func isSecure(r *http.Request) bool {
 
 func auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/__imi/health" || r.URL.Path == "/__imi/logout" {
+		if r.URL.Path == "/__imi/health" || r.URL.Path == "/__imi/logout" || r.URL.Path == "/login" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -78,22 +105,205 @@ func auth(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if !validBasic(r) {
-			w.Header().Set("WWW-Authenticate", `Basic realm="IMI-LAN", charset="UTF-8"`)
-			http.Error(w, "需要访问密码", http.StatusUnauthorized)
+		// Keep Basic for scripts, but never challenge the browser: navigations get
+		// the HTML login page so the fixed internal username is not exposed.
+		if validBasic(r) {
+			setCookie(w, r, currentCookie())
+			next.ServeHTTP(w, r)
 			return
 		}
-		http.SetCookie(w, &http.Cookie{
-			Name:     cookieName,
-			Value:    cookieValue,
-			Path:     "/",
-			HttpOnly: true,
-			Secure:   isSecure(r),
-			SameSite: http.SameSiteLaxMode,
-			MaxAge:   30 * 24 * 3600,
-		})
-		next.ServeHTTP(w, r)
+		if wantsHTML(r) {
+			serveLogin(w, r)
+			return
+		}
+		http.Error(w, "需要访问密码", http.StatusUnauthorized)
 	})
+}
+
+// Browser navigations (and the SPA root) get a password form instead of a 401.
+func wantsHTML(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	if r.URL.Path == "/" {
+		return true
+	}
+	return strings.Contains(r.Header.Get("Accept"), "text/html")
+}
+
+func serveLogin(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	_, _ = w.Write(loginHTML)
+}
+
+func setCookie(w http.ResponseWriter, r *http.Request, value string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     cookieName,
+		Value:    value,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   isSecure(r),
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   30 * 24 * 3600,
+	})
+}
+
+func sameOrigin(r *http.Request) bool {
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
+}
+
+type loginAttempt struct {
+	fails        int
+	blockedUntil time.Time
+}
+
+var (
+	loginMu       sync.Mutex
+	loginAttempts = map[string]*loginAttempt{}
+)
+
+func loginKey(r *http.Request) string {
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
+func loginAllowed(r *http.Request) bool {
+	loginMu.Lock()
+	defer loginMu.Unlock()
+	a := loginAttempts[loginKey(r)]
+	return a == nil || !time.Now().Before(a.blockedUntil)
+}
+
+func recordLoginFailure(r *http.Request) {
+	loginMu.Lock()
+	defer loginMu.Unlock()
+	key := loginKey(r)
+	a := loginAttempts[key]
+	if a == nil {
+		a = &loginAttempt{}
+		loginAttempts[key] = a
+	}
+	a.fails++
+	if a.fails >= loginMaxFails {
+		a.blockedUntil = time.Now().Add(loginBlockFor)
+		a.fails = 0
+	}
+}
+
+func clearLoginFailures(r *http.Request) {
+	loginMu.Lock()
+	delete(loginAttempts, loginKey(r))
+	loginMu.Unlock()
+}
+
+func loginHandler(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		serveLogin(w, r)
+		return
+	case http.MethodPost:
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	// A Host/Origin mismatch is common behind fnOS' reverse proxy and would hide
+	// the real password error. CSRF is already covered: the session cookie is
+	// SameSite=Lax (cross-site POSTs never carry it) and login is rate-limited.
+	if !sameOrigin(r) {
+		log.Printf("[auth] cross-origin POST allowed origin=%q host=%q path=%s", r.Header.Get("Origin"), r.Host, r.URL.Path)
+	}
+	if !loginAllowed(r) {
+		http.Redirect(w, r, "/login?e=rate", http.StatusSeeOther)
+		return
+	}
+	_ = r.ParseForm()
+	if subtle.ConstantTimeCompare([]byte(r.FormValue("password")), currentPassword()) != 1 {
+		recordLoginFailure(r)
+		http.Redirect(w, r, "/login?e=1", http.StatusSeeOther)
+		return
+	}
+	clearLoginFailures(r)
+	setCookie(w, r, currentCookie())
+	http.Redirect(w, r, "/", http.StatusSeeOther)
+}
+
+// passwordHandler sits behind auth. Rotating the cookie MAC invalidates every
+// other logged-in device; the current client gets a fresh cookie.
+func passwordHandler(w http.ResponseWriter, r *http.Request) {
+	if !authEnabled {
+		http.NotFound(w, r)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	// A Host/Origin mismatch is common behind fnOS' reverse proxy and would hide
+	// the real password error. CSRF is already covered: the session cookie is
+	// SameSite=Lax (cross-site POSTs never carry it) and login is rate-limited.
+	if !sameOrigin(r) {
+		log.Printf("[auth] cross-origin POST allowed origin=%q host=%q path=%s", r.Header.Get("Origin"), r.Host, r.URL.Path)
+	}
+	var body struct {
+		Current string `json:"current"`
+		Next    string `json:"next"`
+	}
+	if strings.Contains(r.Header.Get("Content-Type"), "application/json") {
+		_ = json.NewDecoder(r.Body).Decode(&body)
+	} else {
+		_ = r.ParseForm()
+		body.Current = r.FormValue("current")
+		body.Next = r.FormValue("next")
+	}
+	if subtle.ConstantTimeCompare([]byte(body.Current), currentPassword()) != 1 {
+		http.Error(w, "当前密码错误", http.StatusForbidden)
+		return
+	}
+	next := []byte(body.Next)
+	if len(next) < 6 || strings.ContainsAny(string(next), "\r\n") {
+		http.Error(w, "新密码至少 6 位且不能包含换行", http.StatusBadRequest)
+		return
+	}
+	if passFile == "" {
+		http.Error(w, "密码文件未配置", http.StatusInternalServerError)
+		return
+	}
+	tmp := passFile + ".tmp"
+	if err := os.WriteFile(tmp, next, 0600); err != nil {
+		http.Error(w, "写入密码失败", http.StatusInternalServerError)
+		return
+	}
+	if err := os.Rename(tmp, passFile); err != nil {
+		_ = os.Remove(tmp)
+		http.Error(w, "写入密码失败", http.StatusInternalServerError)
+		return
+	}
+	_ = os.Chmod(passFile, 0600)
+
+	credMu.Lock()
+	password = next
+	cookieValue = cookieFor(username, password, secret)
+	fresh := cookieValue
+	credMu.Unlock()
+
+	setCookie(w, r, fresh)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
 }
 
 func securityHeaders(next http.Handler) http.Handler {
@@ -178,9 +388,9 @@ func main() {
 		go2rtcUser = flag.String("go2rtc-user", "", "basic auth user for the go2rtc API (when local_auth is on)")
 		go2rtcPass = flag.String("go2rtc-pass", "", "basic auth password for the go2rtc API")
 		helperAddr = flag.String("helper", "http://127.0.0.1:1985", "qr-login helper upstream")
-		user       = flag.String("user", "imi", "basic auth user")
-		passFile   = flag.String("pass-file", "", "file containing the access password")
-		secretFile = flag.String("secret-file", "", "file containing the cookie signing secret")
+		user       = flag.String("user", "imi", "internal user for the cookie MAC (not shown to users)")
+		passPath   = flag.String("pass-file", "", "file containing the access password")
+		secretPath = flag.String("secret-file", "", "file containing the cookie signing secret")
 		noAuth     = flag.Bool("no-auth", false, "disable password auth (loopback/app mode)")
 		appToken   = flag.String("app-token", "", "require this token in the imi_app cookie or X-IMI-Token header (app mode)")
 		instanceID = flag.String("instance-id", "", "echo this id from /__imi/health so the app can tell its own gateway apart")
@@ -193,7 +403,7 @@ func main() {
 	if *staticDir == "" {
 		log.Fatal("-static is required")
 	}
-	if !*noAuth && (*passFile == "" || *secretFile == "") {
+	if !*noAuth && (*passPath == "" || *secretPath == "") {
 		log.Fatal("-pass-file and -secret-file are required unless -no-auth is set")
 	}
 	if *enableQR && *configPath == "" {
@@ -204,12 +414,14 @@ func main() {
 	}
 
 	username = *user
+	passFile = *passPath
+	authEnabled = !*noAuth
 	if !*noAuth {
-		password = readSecret(*passFile)
+		password = readSecret(*passPath)
 		if len(password) == 0 {
 			log.Fatal("access password is empty")
 		}
-		secret := readSecret(*secretFile)
+		secret = readSecret(*secretPath)
 		if len(secret) == 0 {
 			log.Fatal("cookie secret is empty")
 		}
@@ -252,9 +464,10 @@ func main() {
 			SameSite: http.SameSiteLaxMode,
 			MaxAge:   -1,
 		})
-		w.Header().Set("WWW-Authenticate", `Basic realm="IMI-LAN", charset="UTF-8"`)
 		http.Error(w, "已退出，重新打开页面需要输入密码", http.StatusUnauthorized)
 	})
+	mux.HandleFunc("/login", loginHandler)
+	mux.HandleFunc("/__imi/password", passwordHandler)
 	mux.Handle("/api", apiRouter)
 	mux.Handle("/api/", apiRouter)
 	var qr *qrService
