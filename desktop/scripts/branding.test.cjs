@@ -40,7 +40,6 @@ test('config backup is wiped from temp right after the restore', () => {
 test('runtime source and packaged metadata have no Xiaomi branding text', () => {
   for (const file of [
     'qr-login.js',
-    'tauri/src-tauri/src/xiaomi.rs',
     'fpk/gateway/qr.go',
     'fpk/gateway/ptz.go',
     'fpk/patches/xiaomi-login.patch',
@@ -49,7 +48,6 @@ test('runtime source and packaged metadata have no Xiaomi branding text', () => 
     'desktop/go2rtc.win.yaml',
     'desktop/go2rtc.mac.yaml',
     'android/app/src/main/res/values/strings.xml',
-    'tauri/src-tauri/tauri.conf.json',
     'fpk/manifest',
     'fpk/app/ui/config',
     'fpk/wizard/uninstall',

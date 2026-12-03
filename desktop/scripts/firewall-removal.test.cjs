@@ -11,9 +11,6 @@ test('Electron does not prompt for or repair Windows Firewall', () => {
   assert.doesNotMatch(source, /ensureFirewall|repairFirewall|firewallRuleOk|修复网络权限/);
 });
 
-test('Tauri does not prompt for or repair Windows Firewall', () => {
-  assert.doesNotMatch(read('tauri/src-tauri/src/main.rs'), /mod firewall|firewall::ensure/);
-  assert.doesNotMatch(read('tauri/src-tauri/src/window.rs'), /修复网络权限|"firewall"/);
-  assert.doesNotMatch(read('tauri/src-tauri/src/prefs.rs'), /firewall_for|firewallFor/);
-  assert.equal(fs.existsSync(path.join(root, 'tauri/src-tauri/src/firewall.rs')), false);
+test('no Tauri source tree remains', () => {
+  assert.equal(fs.existsSync(path.join(root, 'tauri')), false);
 });
