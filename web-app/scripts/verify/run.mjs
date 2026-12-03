@@ -961,6 +961,19 @@ async function s_tv() {
   })()`);
   await js(`location.href = location.pathname`);
   await sleep(2200);
+
+  // Tablet regression: some tablets declare leanback, so the shell reports
+  // isTv() while the device still has a touchscreen. That must keep the
+  // normal dashboard instead of the 10-foot skin.
+  const initId = await session.addInitScript(`
+    Object.defineProperty(navigator, 'maxTouchPoints', { get: () => 5 });
+    window.IMIShell = { isTv: () => true, setFullscreen: () => {} };
+  `);
+  await js(`location.href = location.pathname`);
+  await sleep(2200);
+  const tabletTv = await js(`document.body.classList.contains('is-tv')`);
+  record('触屏设备不套 TV 皮肤', tabletTv === false);
+  await session.removeInitScript(initId);
 }
 
 const ONLY = (process.env.VERIFY_ONLY || '').split(',').map((s) => s.trim()).filter(Boolean);

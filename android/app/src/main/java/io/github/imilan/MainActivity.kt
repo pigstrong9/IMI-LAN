@@ -188,6 +188,8 @@ class MainActivity : Activity() {
 
     /** Android TV, leanback launcher or a TV-box UI mode. */
     private fun isTvDevice(): Boolean {
+        // Some tablets declare leanback; a touchscreen always means handheld.
+        if (packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)) return false
         if (packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)) return true
         if (packageManager.hasSystemFeature(PackageManager.FEATURE_TELEVISION)) return true
         val uiMode = getSystemService(UiModeManager::class.java)

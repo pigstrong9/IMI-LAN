@@ -1,6 +1,7 @@
 // Platform detection — ported verbatim from the top of web/app.js.
 // These flags decide player mode, QR helper origin, fullscreen API and window chrome.
 import { timeoutSignal } from './utils.js';
+import { resolveTvMode } from './tvMode.js';
 
 const params = new URLSearchParams(location.search);
 
@@ -27,8 +28,13 @@ export const PREFER_SD = !!(window.IMIAndroid?.preferSD?.());
 export const HAS_SHELL = !!(window.IMIShell?.setFullscreen);
 
 // Android TV / TV box: leanback or television UI mode. `?tv=1` forces it for
-// desktop testing of the D-pad focus layer and 10-foot styles.
-export const IS_TV = params.get('tv') === '1' || !!(window.IMIShell?.isTv?.());
+// desktop testing of the D-pad focus layer and 10-foot styles. Touch devices
+// never get the TV skin (some tablets report leanback by mistake).
+export const IS_TV = resolveTvMode({
+  forced: params.get('tv') === '1',
+  shellTv: !!(window.IMIShell?.isTv?.()),
+  maxTouchPoints: navigator.maxTouchPoints || 0,
+});
 if (IS_TV) document.body.classList.add('is-tv');
 
 // Electron borderless window: preload injects IMIWin for drag region / window buttons.
