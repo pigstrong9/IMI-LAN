@@ -83,3 +83,46 @@ export function requestWebFullscreen(el) {
 export function exitWebFullscreen() {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
 }
+
+/* ------------------------------------------------------------------
+   Immersive views may rotate to landscape on phones: the main screen is
+   locked portrait by the shell, and only the single-camera viewer and wall
+   mode ask for landscape — releasing returns to portrait (not "auto", or the
+   list would start rotating with the device).
+   Ref-counted so the viewer can open on top of wall mode without unlocking.
+   ------------------------------------------------------------------ */
+let landscapeHolds = 0;
+let landscapeOwnsFs = false;
+
+function applyLandscape(on) {
+  if (window.IMIShell?.setOrientation) {
+    try { window.IMIShell.setOrientation(on ? 'landscape' : 'portrait'); return; } catch { /* fall through */ }
+  }
+  try {
+    if (!on) {
+      screen.orientation?.unlock?.();
+      if (landscapeOwnsFs && document.fullscreenElement) exitWebFullscreen();
+      landscapeOwnsFs = false;
+      return;
+    }
+    const el = document.documentElement;
+    const enter = (!document.fullscreenElement && el.requestFullscreen)
+      ? el.requestFullscreen({ navigationUI: 'hide' }).then(() => { landscapeOwnsFs = true; }, () => {})
+      : Promise.resolve();
+    enter.then(() => screen.orientation?.lock?.('landscape')).catch(() => { /* gesture denied */ });
+  } catch { /* no Screen Orientation API */ }
+}
+
+/** Hold landscape until the returned release() runs (phones only). */
+export function holdLandscape() {
+  if (!IS_PHONE) return () => {};
+  landscapeHolds += 1;
+  if (landscapeHolds === 1) applyLandscape(true);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    landscapeHolds = Math.max(0, landscapeHolds - 1);
+    if (landscapeHolds === 0) applyLandscape(false);
+  };
+}

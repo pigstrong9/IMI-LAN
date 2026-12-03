@@ -6,17 +6,20 @@ import { useApp } from '../state/AppContext.jsx';
 import { usePhoneLayout } from '../state/useAppFeatures.js';
 import { CARD_BAR_H, gridCardMetrics, gridRows, layoutSpec } from '../lib/layout.js';
 
-/** Wall grid: pick the column count that keeps cells closest to 16:9 while
- *  filling every slot (4 cameras -> 2x2, 6 -> 2x3, …), so no empty cells. */
+/** Wall grid: pick the column count that keeps cells closest to 16:9 AND avoids
+ *  empty slots (4 cameras -> 2x2, 6 -> 3x2, 4 on a portrait phone -> 1x4). */
 function autoColumns(count, width, height) {
-  if (count <= 1 || !width || !height) return Math.max(1, count);
+  if (count <= 1) return 1;
+  if (!width || !height) return Math.ceil(Math.sqrt(count));
   let best = 1;
-  let bestErr = Infinity;
+  let bestScore = Infinity;
   for (let c = 1; c <= count; c += 1) {
     const rows = Math.ceil(count / c);
     const cellAr = (width / c) / (height / rows);
-    const err = Math.abs(Math.log(cellAr / (16 / 9)));
-    if (err < bestErr - 1e-6) { bestErr = err; best = c; }
+    const empty = c * rows - count;
+    // 0.3 per empty cell: a slightly off ratio beats leaving holes in the wall.
+    const score = Math.abs(Math.log(cellAr / (16 / 9))) + empty * 0.3;
+    if (score < bestScore - 1e-6) { bestScore = score; best = c; }
   }
   return best;
 }

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp } from './AppContext.jsx';
 import { checkUpdate } from '../lib/update.js';
 import { detectGatewayMode } from '../lib/api.js';
-import { IS_PHONE } from '../lib/platform.js';
+import { IS_PHONE, HAS_SHELL, holdLandscape } from '../lib/platform.js';
 
 const BACKGROUND_IDLE_MS = 2 * 60 * 1000;
 const HIDDEN_GRACE_MS = 4000;
@@ -96,6 +96,9 @@ export function useWallMode() {
   const enter = useCallback(() => {
     setWall(true);
     try { window.IMIShell?.setFullscreen?.(true); } catch {}
+    // In the APK the shell owns fullscreen; the DOM request only fought with
+    // WebChromeClient.onShowCustomView and left the status bar hidden on exit.
+    if (HAS_SHELL) return;
     document.documentElement.requestFullscreen?.().then(() => {
       enteredFsRef.current = true;
     }).catch(() => {});
@@ -104,7 +107,7 @@ export function useWallMode() {
     enteredFsRef.current = false;
     setWall(false);
     try { window.IMIShell?.setFullscreen?.(false); } catch {}
-    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    if (!HAS_SHELL && document.fullscreenElement) document.exitFullscreen().catch(() => {});
   }, []);
   useEffect(() => {
     const onKey = (e) => { if (wall && e.key === 'Escape') { e.preventDefault(); exit(); } };
@@ -122,6 +125,9 @@ export function useWallMode() {
       document.removeEventListener('fullscreenchange', onFsChange);
     };
   }, [wall, exit]);
+
+  // Wall mode is an immersive view: landscape on phones, portrait on exit.
+  useEffect(() => (wall ? holdLandscape() : undefined), [wall]);
 
   return { wall, enter, exit, toggle: () => (wall ? exit() : enter()) };
 }

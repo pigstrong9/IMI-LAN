@@ -527,7 +527,7 @@ export default function Dashboard() {
       <ConfirmDialog message={confirm}
         onCancel={() => { setConfirm(''); setConfirmAction(null); }}
         onConfirm={() => { const a = confirmAction; setConfirm(''); setConfirmAction(null); a?.(); }} />
-      {updateBannerOpen && updateInfo?.available && (
+      {updateBannerOpen && updateInfo?.available && viewerIndex === null && (
         <div className="update-toast">
           <span>发现新版本 {updateInfo.tag}（当前 {updateInfo.current}）</span>
           <button type="button" onClick={() => openReleases(updateInfo.url)}>查看更新</button>
