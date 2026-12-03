@@ -43,6 +43,17 @@
               "size": 11232007
             }
           }
+        },
+        "2.0.1": {
+          "updated_at": "2026-12-03T13:00:00+08:00",
+          "changelog": "网页登录改为密码登录并支持在线修改；新增服务端 H.265→H.264 转码开关；修复添加设备偶发失败、引擎重启等待与编码不兼容提示。",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/pigstrong9/IMI-LAN/releases/download/v2.0.1/imi-lan_2.0.1_x86.fpk",
+              "sha256": "90fc231af35b44d1234f4b3bc880aac2ed1f451a8cfa8337e45038ae48309398",
+              "size": 11638918
+            }
+          }
         }
       }
     }
