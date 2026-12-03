@@ -1,9 +1,9 @@
 @echo off
 setlocal
-cd /d "%~dp0"
+cd /d "%~dp0.."
 
-set "PROJECT=%~dp0"
-if "%PROJECT:~-1%"=="\" set "PROJECT=%PROJECT:~0,-1%"
+rem Script lives in web/ (or web-app/public/); runtime root is the parent dir.
+for %%i in ("%~dp0..") do set "PROJECT=%%~fi"
 
 rem One runtime for both launch methods: portable build first, project root fallback.
 set "USING_PORTABLE=1"
