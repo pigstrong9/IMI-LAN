@@ -144,9 +144,15 @@ class MainActivity : Activity() {
      * 手机固定竖屏，平板跟随传感器。
      * 判定用 smallestScreenWidthDp（与网页 IS_PHONE 的 600dp 阈值一致）：
      * 手机横屏看竖屏布局本来就不成立，之前还会在横屏后留下系统栏白条。
+     * 只在形态真的变了（折叠屏展开/合上）才重设：每次旋转都重设会把
+     * 沉浸视图通过 IMIShell.setOrientation 请求的横屏锁抢回去。
      */
+    private var tabletForm: Boolean? = null
+
     private fun lockOrientationForFormFactor() {
         val tablet = resources.configuration.smallestScreenWidthDp >= 600
+        if (tabletForm == tablet) return
+        tabletForm = tablet
         requestedOrientation = if (tablet) {
             ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         } else {
@@ -229,6 +235,8 @@ class MainActivity : Activity() {
      */
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        // 折叠屏展开/合上会改 smallestScreenWidthDp，形态类别要跟着重判（同形态时内部直接返回）
+        lockOrientationForFormFactor()
         val night = (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
         // 已经挂上网页时不要自己算：网页若是「手动暗色」，推过去之后它会用

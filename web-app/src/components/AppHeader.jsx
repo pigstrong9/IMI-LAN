@@ -54,12 +54,16 @@ export default function AppHeader({
         <Dropdown.Popover placement="bottom start">
           <Dropdown.Menu aria-label="切换房间" onAction={(key) => onSelectRoom?.(key === ROOM_ALL ? '' : String(key))}>
             <Dropdown.Item id={ROOM_ALL} textValue="全部摄像头">
-              <span className="room-menu-item"><b>全部摄像头</b><em>全部画面</em></span>
+              <span className="room-menu-item">
+                <b>全部摄像头</b><em>全部画面</em>
+                {!activeRoom && <span className="room-menu-check" aria-hidden="true">✓</span>}
+              </span>
             </Dropdown.Item>
             {rooms.map((room) => (
               <Dropdown.Item key={room.label} id={room.label} textValue={room.label}>
                 <span className="room-menu-item">
                   <b>{room.label}</b><em>{room.live}/{room.total}</em>
+                  {room.label === activeRoom && <span className="room-menu-check" aria-hidden="true">✓</span>}
                 </span>
               </Dropdown.Item>
             ))}

@@ -439,6 +439,14 @@ body.is-electron .viewer { -webkit-app-region: no-drag; }
    (column count comes from CameraGrid's auto fit), so 4 cameras show 4 tiles
    and 6 show 6 — no empty slots. */
 .app-shell.wall { background: #05080b; }
+/* Wall is pure video: every bar goes away on all platforms (this was lost in
+   the phone rework — .wall-exit / D-pad back / Esc are the only exits now). */
+.app-shell.wall .app-header, .app-shell.wall .sidebar,
+.app-shell.wall .stage-head, .app-shell.wall .status-bar,
+.app-shell.wall .card-bar { display: none; }
+.app-shell.wall .app-body { grid-template-columns: 1fr; }
+.app-shell.wall .stage { padding: 4px; gap: 0; }
+.app-shell.wall .camera-card:hover { transform: none; }
 .app-shell.wall .camera-grid:not(.fit) {
   display: grid;
   grid-template-columns: repeat(var(--grid-cols, 2), minmax(0, 1fr));

@@ -272,13 +272,23 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
     ? explainStreamError('i/o timeout')
     : (helpInfo || explainStreamError(errorText));
 
+  // Phones hide the .card-sub help link (the bar is too tight), so the error
+  // pill becomes the guided-help entry there; ErrorHelp carries its own 重试.
+  const phoneNarrow = typeof matchMedia !== 'undefined' && matchMedia('(max-width: 640px)').matches;
+  const openErrorHelp = () => { setHelpInfo(shownError); setHelpOpen(true); };
+
   const badge = paused
     ? <span className="state-pill">已暂停</span>
     : status === 'live'
     ? (compact ? null : <span className="live-pill"><i />LIVE</span>)
     : status === 'err' || status === 'timeout'
       ? (
-        <button type="button" className="state-pill err" title={`${errorText || '连接超时'}，点击重试`} onClick={retry}>
+        <button
+          type="button"
+          className="state-pill err"
+          title={`${errorText || '连接超时'}，${phoneNarrow ? '点击查看处理步骤' : '点击重试'}`}
+          onClick={phoneNarrow ? openErrorHelp : retry}
+        >
           {status === 'timeout' ? '超时' : '失败'}
         </button>
       )

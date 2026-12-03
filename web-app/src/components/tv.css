@@ -100,4 +100,3 @@ body.is-tv .pass-pane label { font-size: 13px; }
 body.is-tv .pass-pane input { min-height: 46px; font-size: 15px; }
 body.is-tv [role="menuitem"] { min-height: 44px; font-size: 15px; }
 body.is-tv .card-menu-item { font-size: 15px; gap: 10px; }
-body.is-tv .update-toast { font-size: 14px; }

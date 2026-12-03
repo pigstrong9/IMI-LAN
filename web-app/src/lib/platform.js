@@ -56,7 +56,6 @@ export const IS_PHONE = (() => {
   } catch { return false; }
 })();
 
-
 // Electron borderless window: preload injects IMIWin for drag region / window buttons.
 export const IMI_WIN = window.IMIWin?.minimize ? window.IMIWin : null;
 if (IMI_WIN) document.body.classList.add('is-electron');

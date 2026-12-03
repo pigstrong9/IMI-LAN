@@ -13,7 +13,7 @@ import { useTvNav } from '../state/useTvNav.js';
 import { IS_TV } from '../lib/platform.js';
 import { applyQuality } from '../lib/quality.js';
 import { putStream, streamSources, transcodeOn } from '../lib/transcode.js';
-import { checkUpdate, openReleases, RELEASES_PAGE } from '../lib/update.js';
+import { checkUpdate, RELEASES_PAGE } from '../lib/update.js';
 import { LAYOUT_LABELS, layoutSpec, pickVisibleCameras } from '../lib/layout.js';
 import { cameraOnline, groupCameras, roomLabel } from '../lib/rooms.js';
 import { hasAddableDevice, mergeDeviceMeta } from '../lib/devices.js';
