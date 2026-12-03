@@ -51,7 +51,7 @@ function Section({ title, children, hint }) {
   );
 }
 
-export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, onQuality, onCheckUpdate, onRelogin, updateInfo }) {
+export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, onQuality, onTranscode, transcodeOn, onCheckUpdate, onRelogin, updateInfo }) {
   const { state, dispatch, applyTheme, toast } = useApp();
   const [tab, setTab] = useState(state.settings.setTab || 'display');
   const s = state.settings;
@@ -139,6 +139,13 @@ export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, o
               <Seg label="默认画质" value={s.quality} options={[['sd','流畅'],['hd','高清']]}
                 onChange={(v) => onQuality ? onQuality(v) : patch({ quality: v })} />
             </Section>
+            {state.gateway && !HAS_SHELL && (
+              <Section title="服务端转码" hint="仅对无法解码 H.265 的浏览器生效：NAS 实时转为 H.264；支持 H.265 的设备仍直连，不额外占用 CPU。会增加 NAS 的 CPU/内存占用。">
+                <div className="settings-row"><span>H.265 转 H.264</span>
+                  <Toggle label="服务端转码" checked={!!transcodeOn} onChange={(v) => onTranscode?.(v)} />
+                </div>
+              </Section>
+            )}
           </>}
 
           {tab === 'ptz' && <>

@@ -21,6 +21,7 @@ function initialState() {
     engineOK: false,
     gateway: false,
     streams: {},
+    reloadEpoch: 0,       // bumped when stream config changes, forces player reconnect
     meta: loadJSON('imi.meta', {}),
     region: loadString('imi.region', 'cn'),
     user: loadString('imi.user', ''),
@@ -78,6 +79,8 @@ function reducer(state, action) {
     }
     case 'streams':
       return { ...state, streams: action.streams || {} };
+    case 'reload':
+      return { ...state, reloadEpoch: (state.reloadEpoch || 0) + 1 };
     case 'streamUrls':
       return { ...state, streamUrls: action.urls || {} };
     case 'card': {

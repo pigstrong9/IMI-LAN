@@ -124,10 +124,15 @@ function startWeb() {
         }
         if (req.method === 'PUT') {
           const name = url.searchParams.get('name') || '';
-          const src = url.searchParams.get('src') || '';
-          if (name && src) {
-            if (!state.streams[name]) state.streams[name] = { producers: [{ url: src, protocol: 'xiaomi', bytes_recv: 0 }] };
-            else state.streams[name].producers[0].url = src;
+          const srcs = url.searchParams.getAll('src').filter(Boolean);
+          if (name && srcs.length) {
+            const producers = srcs.map((src) => ({
+              url: src,
+              protocol: src.startsWith('ffmpeg:') ? 'ffmpeg' : 'xiaomi',
+              bytes_recv: 0,
+            }));
+            if (!state.streams[name]) state.streams[name] = { producers };
+            else state.streams[name].producers = producers;
           }
           return send(res, 200, 'application/json', '{"ok":true}');
         }

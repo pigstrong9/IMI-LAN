@@ -91,6 +91,15 @@ const switchByLabel = (label) => js(`(() => {
   const el=d && [...d.querySelectorAll('[role="switch"]')].find(x=>x.getAttribute('aria-label')===${JSON.stringify(label)});
   if(!el) return false; el.click(); return true;
 })()`);
+const switchChecked = (label) => js(`(() => {
+  const d=document.querySelector('[data-testid="settings-drawer"]');
+  const el=d && [...d.querySelectorAll('[role="switch"]')].find(x=>x.getAttribute('aria-label')===${JSON.stringify(label)});
+  if(!el) return null;
+  if (el.tagName === 'INPUT') return !!el.checked;
+  const input=el.querySelector('input');
+  if (input) return !!input.checked;
+  return el.getAttribute('aria-checked')==='true' || el.getAttribute('data-selected')==='true';
+})()`);
 const clearLog = () => api('/__mock/clear');
 const logSince = async (seq) => (await api('/__mock/log')).filter((e) => e.seq > seq);
 const maxSeq = async () => (await api('/__mock/log')).reduce((m, e) => Math.max(m, e.seq), 0);
@@ -231,6 +240,61 @@ async function s_quality() {
   record('画质持久化', (await settings()).quality === 'hd');
   record('高清 subtype 映射', puts.some((p) => /subtype=3/.test(decodeURIComponent(p.query))), puts.map((p) => decodeURIComponent(p.query)).join(' | '));
   await closeDialog();
+}
+
+async function s_transcode() {
+  await resetMock(true);
+  await api('/__mock/gateway?enabled=1');
+  await seed();
+  await openSettings();
+  await clickTab('显示');
+  await sleep(300);
+  const visible = await js(`!!document.querySelector('[data-testid="settings-drawer"] [role="switch"][aria-label="服务端转码"]')`);
+  record('网关模式显示转码开关', visible === true);
+  if (visible) {
+    const seq = await maxSeq();
+    await switchByLabel('服务端转码');
+    await sleep(900);
+    const puts = (await logSince(seq)).filter((e) => e.method === 'PUT' && e.path === '/api/streams');
+    const dual = puts.length >= 2 && puts.every((p) => {
+      const count = (p.query.match(/src=/g) || []).length;
+      return count === 2 && /ffmpeg%3A[^&]*%23video%3Dh264/.test(p.query);
+    });
+    record('转码开启 → 每路追加 ffmpeg producer', dual, JSON.stringify(puts.map((p) => decodeURIComponent(p.query))));
+    record('多窗口 → 720p 转码', puts.length >= 2 && puts.every((p) => /width%3D1280/.test(p.query)), JSON.stringify(puts.map((p) => decodeURIComponent(p.query))));
+    await sleep(2600);
+    record('开关回读为开', (await switchChecked('服务端转码')) === true);
+
+    const seqLayout = await maxSeq();
+    await js(`document.querySelector('[data-testid="settings-drawer"] [data-layout="1x1"]')?.click()`);
+    await sleep(1400);
+    const putsLayout = (await logSince(seqLayout)).filter((e) => e.method === 'PUT' && e.path === '/api/streams');
+    const fullRes = putsLayout.length >= 1 && putsLayout.every((p) => {
+      const count = (p.query.match(/src=/g) || []).length;
+      return count === 2 && !/width%3D1280/.test(p.query);
+    });
+    record('1x1 → 原分辨率转码', fullRes, JSON.stringify(putsLayout.map((p) => decodeURIComponent(p.query))));
+
+    const seq2 = await maxSeq();
+    await switchByLabel('服务端转码');
+    await sleep(900);
+    const puts2 = (await logSince(seq2)).filter((e) => e.method === 'PUT' && e.path === '/api/streams');
+    const single = puts2.length >= 2 && puts2.every((p) => (p.query.match(/src=/g) || []).length === 1);
+    record('转码关闭 → 恢复单 producer', single, JSON.stringify(puts2.map((p) => decodeURIComponent(p.query))));
+    await sleep(2600);
+    record('开关回读为关', (await switchChecked('服务端转码')) === false);
+  }
+  await closeDialog();
+
+  await resetMock(true);
+  await seed();
+  await openSettings();
+  await clickTab('显示');
+  await sleep(300);
+  const hidden = await js(`!document.querySelector('[data-testid="settings-drawer"] [role="switch"][aria-label="服务端转码"]')`);
+  record('非网关模式隐藏转码开关', hidden === true);
+  await closeDialog();
+  await resetMock(true);
 }
 
 async function s_sort() {
@@ -676,6 +740,7 @@ const scenarios = [
   ['rooms missing', s_rooms_missing],
   ['switches', s_switches],
   ['quality', s_quality],
+  ['transcode', s_transcode],
   ['sort', s_sort],
   ['add camera', s_add_camera],
   ['delete camera', s_delete_camera],

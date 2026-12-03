@@ -5,6 +5,7 @@ import { useFocusTrap } from '../state/useAppFeatures.js';
 import { QR_ORIGIN, wakeHelper, PREFER_SD } from '../lib/platform.js';
 import { prepareDeviceRows } from '../lib/devices.js';
 import { withSubtype } from '../lib/quality.js';
+import { putStream, streamSources, transcodeOn } from '../lib/transcode.js';
 import { timeoutSignal } from '../lib/utils.js';
 
 const REGIONS = [
@@ -353,10 +354,11 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
       const metaPatch = {};
       const uid = stateRef.current.user || (() => { try { return localStorage.getItem('imi.user') || ''; } catch { return ''; } })();
       const activeRegion = regionRef.current || 'cn';
+      const transcode = transcodeOn(stateRef.current.streams);
+      const transcodeFull = stateRef.current.settings.layout === '1x1';
       for (const d of picked) {
         const src = PREFER_SD ? withSubtype(d.url, 'sd', d.model) : d.url;
-        const res = await fetch(`/api/streams?name=${encodeURIComponent(d.streamName)}&src=${encodeURIComponent(src)}`, { method: 'PUT' });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        await putStream(d.streamName, streamSources(d.streamName, src, transcode, transcodeFull));
         metaPatch[d.streamName] = {
           name: d.title, model: d.model, ip: d.ip, mac: d.mac, did: d.did,
           src, user: uid, region: activeRegion, addedAt: Date.now(),

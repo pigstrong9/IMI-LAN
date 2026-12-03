@@ -10,6 +10,7 @@ import { useApp } from '../state/AppContext.jsx';
 import { useAppEngine } from '../state/useAppEngine.js';
 import { useAppFeatures, useSwipeSwitch, useWallMode } from '../state/useAppFeatures.js';
 import { applyQuality } from '../lib/quality.js';
+import { putStream, streamSources, transcodeOn } from '../lib/transcode.js';
 import { checkUpdate, openReleases, RELEASES_PAGE } from '../lib/update.js';
 import { LAYOUT_LABELS, layoutSpec, pickVisibleCameras } from '../lib/layout.js';
 import { cameraOnline, roomLabel } from '../lib/rooms.js';
@@ -42,11 +43,30 @@ function streamMeta(producer, saved) {
   };
 }
 
+/** First unmasked xiaomi source for a stream (masked API urls must not be PUT back). */
+function streamSource(cur, name) {
+  const candidates = [
+    cur.streamUrls?.[name],
+    cur.meta?.[name]?.src,
+    ...(cur.streams?.[name]?.producers || []).map((p) => p?.url),
+  ];
+  for (const src of candidates) {
+    if (typeof src === 'string' && src.startsWith('xiaomi:') && !src.includes('***')) return src;
+  }
+  return '';
+}
+
+/** Full-resolution transcode when a single camera fills the stage or the fullscreen viewer is open. */
+function transcodeFullFor(name, layout, viewerOpen, viewerCam) {
+  return viewerOpen ? name === viewerCam : layout === '1x1';
+}
+
 export default function Dashboard() {
   const { toast, state, stateRef, dispatch } = useApp();
   const [cameras, setCameras] = useState([]);
   const [liveStates, setLiveStates] = useState({});
   const [viewerIndex, setViewerIndex] = useState(null);
+  const [viewerCam, setViewerCam] = useState('');
   const [viewerPtz, setViewerPtz] = useState(false);
   const [viewerChromeHidden, setViewerChromeHidden] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -58,6 +78,10 @@ export default function Dashboard() {
   const [updateBannerOpen, setUpdateBannerOpen] = useState(false);
   const stageBodyRef = useRef(null);
   const prevRowsRef = useRef(new Map());
+  const viewerStateRef = useRef({ open: false, name: '' });
+  viewerStateRef.current = { open: viewerIndex !== null, name: viewerCam };
+  const transcodeCapsRef = useRef({}); // stream name -> full-resolution transcode active
+  const transcodeSyncRef = useRef(0);
 
   const onStreams = useCallback((data) => {
     const names = Object.keys(data || {});
@@ -212,22 +236,26 @@ export default function Dashboard() {
     return () => window.removeEventListener('keydown', onKey);
   }, [singleActive, swipeStep]);
 
+  // Server-side transcode fallback is active when any stream has the ffmpeg producer.
+  const transcodeActive = useMemo(() => transcodeOn(state.streams), [state.streams]);
+
   // Quality switch: apply to all cameras via PUT /api/streams (legacy ensureDefaultQuality/applyQuality).
   const changeQuality = useCallback(async (q) => {
     dispatch({ type: 'settings', patch: { quality: q } });
+    const transcode = transcodeOn(state.streams);
+    const { open: viewerOpen, name: viewerCamera } = viewerStateRef.current;
     for (const cam of cameras) {
-      const src = state.streamUrls[cam.name]
-        || state.meta[cam.name]?.src
-        || state.streams[cam.name]?.producers?.[0]?.url
-        || '';
-      if (!src || !src.startsWith('xiaomi:')) continue;
+      const src = streamSource(state, cam.name);
+      if (!src) continue;
+      const full = transcodeFullFor(cam.name, state.settings.layout, viewerOpen, viewerCamera);
       try {
-        const r = await applyQuality(cam.name, q, cam.model || state.meta[cam.name]?.model, src);
+        const r = await applyQuality(cam.name, q, cam.model || state.meta[cam.name]?.model, src, transcode, full);
         dispatch({ type: 'meta', patch: { [cam.name]: { ...(state.meta[cam.name] || {}), src: r.src, quality: q, model: cam.model } }, persist: true });
       } catch { /* keep old quality for this camera */ }
     }
+    dispatch({ type: 'reload' });
     toast(q === 'hd' ? '已切换高清' : '已切换流畅');
-  }, [cameras, dispatch, state.meta, state.streamUrls, state.streams, toast]);
+  }, [cameras, dispatch, state, toast]);
 
   // Read through stateRef so the identity stays stable across 2s polls
   // (this prop reaches memoized cards; per-poll identity would defeat it).
@@ -235,16 +263,74 @@ export default function Dashboard() {
     if (!cam?.name) return;
     const cur = stateRef.current;
     const meta = cur.meta[cam.name] || {};
-    const src = cur.streamUrls[cam.name] || meta.src || cur.streams[cam.name]?.producers?.[0]?.url || '';
-    if (!src.startsWith('xiaomi:')) { toast('该摄像头暂不支持切换画质', true); return; }
+    const src = streamSource(cur, cam.name);
+    if (!src) { toast('该摄像头暂不支持切换画质', true); return; }
+    const { open: viewerOpen, name: viewerCamera } = viewerStateRef.current;
+    const full = transcodeFullFor(cam.name, cur.settings.layout, viewerOpen, viewerCamera);
     try {
-      const r = await applyQuality(cam.name, q, cam.model || meta.model, src);
+      const r = await applyQuality(cam.name, q, cam.model || meta.model, src, transcodeOn(cur.streams), full);
       dispatch({ type: 'meta', patch: { [cam.name]: { ...meta, src: r.src, quality: q, model: cam.model } }, persist: true });
+      dispatch({ type: 'reload' });
       toast(q === 'hd' ? '已切换高清' : '已切换流畅');
     } catch (e) {
       toast('切换失败：' + (e.message || '未知错误'), true);
     }
   }, [stateRef, dispatch, toast]);
+
+  // Global H.265 -> H.264 fallback: add/remove the ffmpeg producer on every stream.
+  // HEVC-capable clients keep the direct producer; only browsers without HEVC
+  // decoding match the transcoded one, so this does not force transcoding.
+  const changeTranscode = useCallback(async (on) => {
+    const cur = stateRef.current;
+    const { open: viewerOpen, name: viewerCamera } = viewerStateRef.current;
+    let ok = 0, fail = 0;
+    for (const cam of cameras) {
+      const src = streamSource(cur, cam.name);
+      if (!src) continue;
+      const full = transcodeFullFor(cam.name, cur.settings.layout, viewerOpen, viewerCamera);
+      try {
+        await putStream(cam.name, streamSources(cam.name, src, on, full));
+        if (on) transcodeCapsRef.current[cam.name] = full;
+        ok += 1;
+      } catch { fail += 1; }
+    }
+    if (!on) transcodeCapsRef.current = {};
+    dispatch({ type: 'reload' });
+    if (fail) toast(`转码设置失败 ${fail} 路`, true);
+    else if (!ok) toast('没有可配置的摄像头', true);
+    else toast(on ? '已开启服务端转码（仅对不支持 H.265 的浏览器生效）' : '已关闭服务端转码');
+  }, [cameras, dispatch, stateRef, toast]);
+
+  // Multi-window transcodes at 720p; 1x1 and the fullscreen viewer run the active
+  // camera at source resolution. Shared stream config, so only changed streams are
+  // rewritten (and the mode policy follows the client that changed it last).
+  const cameraNames = useMemo(() => cameras.map((c) => c.name).join('|'), [cameras]);
+  const viewerOpen = viewerIndex !== null;
+  useEffect(() => {
+    if (!transcodeActive) { transcodeCapsRef.current = {}; return; }
+    const names = cameraNames ? cameraNames.split('|') : [];
+    const live = new Set(names);
+    for (const key of Object.keys(transcodeCapsRef.current)) {
+      if (!live.has(key)) delete transcodeCapsRef.current[key];
+    }
+    const id = ++transcodeSyncRef.current;
+    (async () => {
+      let changed = false;
+      for (const name of names) {
+        const full = transcodeFullFor(name, state.settings.layout, viewerOpen, viewerCam);
+        if (transcodeCapsRef.current[name] === full) continue;
+        const src = streamSource(stateRef.current, name);
+        if (!src) continue;
+        try {
+          await putStream(name, streamSources(name, src, true, full));
+          if (id !== transcodeSyncRef.current) return;
+          transcodeCapsRef.current[name] = full;
+          changed = true;
+        } catch { /* keep previous profile */ }
+      }
+      if (changed && id === transcodeSyncRef.current) dispatch({ type: 'reload' });
+    })();
+  }, [transcodeActive, cameraNames, state.settings.layout, viewerOpen, viewerCam, dispatch]);
 
   // Clear all streams (real: DELETE each).
   const doClear = useCallback(async () => {
@@ -416,6 +502,7 @@ export default function Dashboard() {
     if (idx < 0) return;
     setViewerPtz(false);
     setViewerChromeHidden(source === 'surface');
+    setViewerCam(cam.name);
     setViewerIndex(idx);
   }, []);
   const openViewerPtz = useCallback((cam) => {
@@ -423,6 +510,7 @@ export default function Dashboard() {
     if (idx < 0) return;
     setViewerPtz(true);
     setViewerChromeHidden(false);
+    setViewerCam(cam.name);
     setViewerIndex(idx);
   }, []);
 
@@ -468,7 +556,8 @@ export default function Dashboard() {
       {viewerIndex !== null && viewerList[viewerIndex] && (
         <Viewer cameras={viewerList} initialIndex={viewerIndex} initialPtzOpen={viewerPtz}
           initialChromeHidden={viewerChromeHidden}
-          onClose={() => setViewerIndex(null)} onQuality={changeCameraQuality} />
+          onActiveChange={setViewerCam}
+          onClose={() => { setViewerIndex(null); setViewerCam(''); }} onQuality={changeCameraQuality} />
       )}
       {showSettings && (
         <SettingsDrawer
@@ -478,6 +567,8 @@ export default function Dashboard() {
           onCheckUpdate={doCheckUpdate}
           onClear={() => askConfirm('确定清空所有摄像头？此操作不可撤销。', doClear)}
           onQuality={changeQuality}
+          transcodeOn={transcodeActive}
+          onTranscode={changeTranscode}
           onRelogin={openRelogin}
           updateInfo={updateInfo}
         />

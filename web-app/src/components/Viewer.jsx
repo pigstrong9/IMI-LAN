@@ -42,7 +42,7 @@ function acquireCardStream(cardVideo, { muted, allowCapture }) {
  * Fullscreen single-camera viewer.
  * Mirrors openViewer/stepViewer/closeViewer and the global keydown handler.
  */
-export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = false, initialChromeHidden = false, onClose, onQuality, demo = false }) {
+export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = false, initialChromeHidden = false, onClose, onQuality, onActiveChange, demo = false }) {
   const { state, toast, dispatch } = useApp();
   const [index, setIndex] = useState(initialIndex);
   // Double-click entry starts immersive (hidden chrome); single taps toggle
@@ -79,6 +79,11 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
 
   const safeIndex = cameras.length ? Math.min(Math.max(0, index), cameras.length - 1) : 0;
   const camera = cameras[safeIndex];
+  // Let the dashboard know which camera the fullscreen viewer shows, so the
+  // transcoded stream can run at full resolution for that camera only.
+  useEffect(() => {
+    onActiveChange?.(camera?.name || '');
+  }, [camera?.name, onActiveChange]);
   const displayName = state.meta[camera?.name]?.name || camera?.name || '摄像头';
   const ptzSpec = usePtzProbe(camera?.name);
   const ptzOk = !!ptzSpec?.spec?.supported && Array.isArray(ptzSpec.spec.dirs) && ptzSpec.spec.dirs.length > 0;
@@ -388,6 +393,7 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
               name={camera.name}
               mode={pickPlayerMode({ isTauri: IS_TAURI, hasShell: HAS_SHELL })}
               media={muted ? 'video' : 'video,audio'}
+              reloadKey={state.reloadEpoch || 0}
               muted={muted}
               visibilityCheck={state.settings.keepAlive === false}
               contain={contain}

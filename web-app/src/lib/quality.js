@@ -1,5 +1,7 @@
 // Quality/subtype mapping — ported verbatim from legacy app.js.
 // Different camera models map HD/SD to different xiaomi subtype numbers.
+import { putStream, transcodeSrc } from './transcode.js';
+
 export const QUALITY_BY_MODEL = {
   'chuangmi.camera.039c01': { hd: 3, sd: 1 },
   // 029a02: st0/st1 are 640x360 center-crop (view shifts unpredictably);
@@ -25,12 +27,11 @@ export function withSubtype(src, q, model) {
 }
 
 /** Apply a quality tier to a stream via go2rtc PUT /api/streams. */
-export async function applyQuality(name, q, model, src) {
+export async function applyQuality(name, q, model, src, transcode = false, full = false) {
   if (!src) throw new Error('missing stream url');
   const map = qualityMap(model);
   const subtype = map[q] ?? map.hd;
   const next = withSubtype(src, q, model);
-  const res = await fetch(`/api/streams?name=${encodeURIComponent(name)}&src=${encodeURIComponent(next)}`, { method: 'PUT' });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  await putStream(name, transcode ? [next, transcodeSrc(name, full)] : [next]);
   return { src: next, subtype };
 }

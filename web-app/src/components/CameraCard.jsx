@@ -27,8 +27,20 @@ function friendlyError(text) {
   const value = String(text || '');
   if (/i\/o timeout|timed? ?out/i.test(value)) return '摄像头无响应（局域网 UDP 超时）';
   if (/401|unauthorized|token|登录/i.test(value)) return '登录已失效，请重新登录';
-  if (/codecs not matched/i.test(value)) return '编码不兼容，试试「流畅」画质';
+  if (/codecs not matched/i.test(value)) return '浏览器无法解码 H.265';
   return value.slice(0, 48);
+}
+
+/** Codec the player is actually decoding (MSE mime or the WebRTC answer SDP). */
+function playerCodec(el) {
+  if (!el) return '';
+  const mse = String(el.mseCodecs || '');
+  if (/hvc1|hev1/i.test(mse)) return 'H265';
+  if (/avc1/i.test(mse)) return 'H264';
+  const sdp = el.pc?.remoteDescription?.sdp || '';
+  if (/H265\/90000/.test(sdp)) return 'H265';
+  if (/H264\/90000/.test(sdp)) return 'H264';
+  return '';
 }
 
 function ScenePlaceholder({ variant, name }) {
@@ -60,6 +72,7 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
   const [status, setStatus] = useState('connecting'); // connecting | live | err | timeout
   const [errorText, setErrorText] = useState('');
   const [mode, setMode] = useState('');
+  const [codec, setCodec] = useState('');
   const [ready, setReady] = useState(false);
   const [slow, setSlow] = useState(false);
   const [signal, setSignal] = useState(0);
@@ -119,6 +132,7 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
     setSlow(false);
     setStatus('connecting');
     setErrorText('');
+    setCodec('');
     setAttempt((n) => n + 1);
   }, []);
 
@@ -128,12 +142,14 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
     setSlow(false);
     setErrorText(String(text));
     setReady(false);
+    setCodec('');
     unregisterCardVideo(camera.name, playerRef.current?.video);
   }, [camera.name]);
 
   const handleMode = useCallback((text) => {
     const m = String(text || '').toUpperCase();
     setMode(m === 'LOADING' ? '' : m);
+    setCodec(playerCodec(playerRef.current?.el));
   }, []);
 
   const handleReady = useCallback(() => {
@@ -141,6 +157,7 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
     setSlow(false);
     setStatus('live');
     setErrorText('');
+    setCodec(playerCodec(playerRef.current?.el));
     const v = playerRef.current?.video;
     if (v) {
       registerCardVideo(camera.name, v);
@@ -153,6 +170,7 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
     setSlow(false);
     setErrorText('播放器加载失败');
     setReady(false);
+    setCodec('');
     unregisterCardVideo(camera.name, playerRef.current?.video);
   }, [camera.name]);
 
@@ -175,6 +193,7 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
     setReady(false);
     setStatus('connecting');
     setErrorText('');
+    setCodec('');
     if (!paused) setAttempt((n) => n + 1);
   }, [paused, camera.name]);
 
@@ -204,6 +223,7 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
     setReady(false);
     setStatus('connecting');
     setErrorText('');
+    setCodec('');
   }, [attempt]);
 
   // Live bitrate / signal from the engine EMA tick.
@@ -281,7 +301,7 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
               muted={muted}
               visibilityCheck={state.settings.keepAlive === false}
               contain={state.settings.display === 'fit'}
-              reloadKey={attempt}
+              reloadKey={`${attempt}:${state.reloadEpoch || 0}`}
               onStatus={handleStatus}
               onMode={handleMode}
               onReady={handleReady}
@@ -308,7 +328,7 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
 
       <div className="card-bar">
         <div className="card-info">
-          <div className="card-title" title={camera.ip ? `${displayName} · IP ${camera.ip}${mode ? ` · ${mode}` : ''}` : displayName}>
+          <div className="card-title" title={[displayName, camera.ip ? `IP ${camera.ip}` : '', mode, codec].filter(Boolean).join(' · ')}>
             {compact && status === 'live' && !paused && <i className="card-live-dot" aria-label="在线" />}
             <b>{displayName}</b>
             {status === 'err' && errorText ? (
