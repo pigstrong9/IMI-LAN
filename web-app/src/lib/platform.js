@@ -38,6 +38,25 @@ export const IS_TV = resolveTvMode({
 });
 if (IS_TV) document.body.classList.add('is-tv');
 
+// The APK root view already pads for the status bar / nav bar, so the page must
+// not add safe-area insets on top of that (it double-counted on real devices).
+if (HAS_SHELL) document.documentElement.classList.add('shell-inset');
+
+// Device class by screen size, not window width: phones are locked to portrait
+// by the shell, tablets keep the desktop-ish layout and may rotate.
+// < 600dp on the short side (≈ every phone, incl. foldables folded) is a phone;
+// ≥ 600dp (7"+) is a tablet, matching Android's smallestScreenWidthDp rule.
+export const IS_PHONE = (() => {
+  try {
+    if (typeof matchMedia !== 'undefined' && !matchMedia('(pointer: coarse)').matches) return false;
+    const w = Math.round(screen.width || window.innerWidth || 0);
+    const h = Math.round(screen.height || window.innerHeight || 0);
+    const shortSide = Math.min(w, h);
+    return shortSide > 0 && shortSide < 600;
+  } catch { return false; }
+})();
+
+
 // Electron borderless window: preload injects IMIWin for drag region / window buttons.
 export const IMI_WIN = window.IMIWin?.minimize ? window.IMIWin : null;
 if (IMI_WIN) document.body.classList.add('is-electron');
@@ -76,4 +95,47 @@ export function requestWebFullscreen(el) {
 
 export function exitWebFullscreen() {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+}
+
+/* ------------------------------------------------------------------
+   Immersive views may rotate to landscape on phones: the main screen is
+   locked portrait by the shell, and only the single-camera viewer and wall
+   mode ask for landscape — releasing returns to portrait (not "auto", or the
+   list would start rotating with the device).
+   Ref-counted so the viewer can open on top of wall mode without unlocking.
+   ------------------------------------------------------------------ */
+let landscapeHolds = 0;
+let landscapeOwnsFs = false;
+
+function applyLandscape(on) {
+  if (window.IMIShell?.setOrientation) {
+    try { window.IMIShell.setOrientation(on ? 'landscape' : 'portrait'); return; } catch { /* fall through */ }
+  }
+  try {
+    if (!on) {
+      screen.orientation?.unlock?.();
+      if (landscapeOwnsFs && document.fullscreenElement) exitWebFullscreen();
+      landscapeOwnsFs = false;
+      return;
+    }
+    const el = document.documentElement;
+    const enter = (!document.fullscreenElement && el.requestFullscreen)
+      ? el.requestFullscreen({ navigationUI: 'hide' }).then(() => { landscapeOwnsFs = true; }, () => {})
+      : Promise.resolve();
+    enter.then(() => screen.orientation?.lock?.('landscape')).catch(() => { /* gesture denied */ });
+  } catch { /* no Screen Orientation API */ }
+}
+
+/** Hold landscape until the returned release() runs (phones only). */
+export function holdLandscape() {
+  if (!IS_PHONE) return () => {};
+  landscapeHolds += 1;
+  if (landscapeHolds === 1) applyLandscape(true);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    landscapeHolds = Math.max(0, landscapeHolds - 1);
+    if (landscapeHolds === 0) applyLandscape(false);
+  };
 }

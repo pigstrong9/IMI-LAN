@@ -28,6 +28,10 @@
 .brand-text b { display: block; font-size: 14px; font-weight: 700; letter-spacing: -.2px; }
 .brand-text em { display: block; font-style: normal; font-size: 10px; color: var(--muted); margin-top: 1px; }
 .header-divider { width: 1px; height: 24px; background: var(--border); flex: none; }
+/* View title lives in the stage head on desktop and in the header on phones. */
+.header-title { display: none; }
+/* Phones turn the title into the room menu; tablet/desktop keep the stage head. */
+.room-trigger { display: none; }
 .header-spacer { flex: 1; }
 .layout-trigger { display: inline-flex; align-items: center; gap: 7px; }
 .settings-trigger { position: relative; }
@@ -50,8 +54,6 @@ body.is-electron .app-header { -webkit-app-region: drag; }
 body.is-electron .app-header button,
 body.is-electron .app-header .win-controls,
 body.is-electron .app-header [role="button"],
-body.is-electron .update-toast,
-body.is-electron .update-toast button,
 body.is-electron .modal-backdrop,
 body.is-electron .viewer { -webkit-app-region: no-drag; }
 
@@ -102,6 +104,10 @@ body.is-electron .viewer { -webkit-app-region: no-drag; }
   border: 1px solid var(--border);
   border-radius: var(--r-lg);
 }
+/* Wall-mode shortcut only exists in the phone bottom bar (see ≤640px block). */
+.sidebar-wall-btn { display: none; }
+/* Floating escape hatch for wall mode on touch screens (no Esc / back hook). */
+.wall-exit { display: none; }
 .sidebar-actions {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
@@ -295,7 +301,173 @@ body.is-electron .viewer { -webkit-app-region: no-drag; }
 .sub-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--success); flex: none; }
 .sub-dot.err { background: var(--danger); }
 
-/* "完整" fill mode: keep 16:9 / 4:3 media and centre the grid. */
-.camera-grid.fit { grid-template-rows: repeat(var(--grid-rows, 1), auto); align-content: center; justify-content: center; }
-.camera-grid.fit .camera-card { height: auto; }
-.camera-grid.fit .card-media { flex: none; aspect-ratio: var(--card-ar, 1.7778); }
+/* ===================================================================
+   Phone layout (≤640px)
+   Phones are portrait-locked by the APK shell and get a fixed structure:
+   [logo] [room menu ▾ / 在线数]        [+]
+   16:9 cards in one scrolling column (every camera, no window setting)
+   [静音] [墙模式] [设置] at the bottom.
+   Tablet (coarse pointer, ≥641px) and desktop rules are untouched.
+   =================================================================== */
+@media (max-width: 640px) {
+  .app-shell {
+    /* 100dvh keeps the bottom bar visible under mobile browser chrome;
+       100vh is the fallback for WebViews without dvh support. */
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .app-shell button, .app-shell [role="button"] { touch-action: manipulation; }
+
+  .app-body {
+    display: flex; flex-direction: column-reverse;
+    flex: 1; min-height: 0;
+  }
+
+  /* ---- header: 44px, the view title is the room switcher ---- */
+  .app-header {
+    flex: none;
+    height: calc(44px + var(--inset-top));
+    padding: var(--inset-top) calc(10px + var(--inset-right)) 0 calc(10px + var(--inset-left));
+    gap: 2px;
+  }
+  .brand-logo { width: 24px; height: 24px; border-radius: 7px; }
+  .brand-text, .header-divider, .header-spacer { display: none; }
+  .app-header .button {
+    height: 38px; min-height: 38px; padding: 0 8px;
+    border-radius: 10px; font-size: 12.5px;
+  }
+  .room-trigger {
+    display: flex; flex: 1; min-width: 0; justify-content: flex-start;
+    gap: 1px; padding: 0 4px 0 6px !important;
+    background: transparent !important;
+  }
+  .room-trigger .header-title {
+    display: flex; flex-direction: column; align-items: flex-start;
+    justify-content: center; min-width: 0; margin-left: 2px;
+  }
+  .header-title b {
+    font-size: 13.5px; font-weight: 680; letter-spacing: -.2px; line-height: 1.15;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+  }
+  .header-title em {
+    font-style: normal; font-size: 9.5px; line-height: 1.2; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+  }
+  .room-trigger-chevron { color: var(--muted); flex: none; margin-left: 3px; }
+  /* No window-count control on phones: everything is shown. */
+  .layout-trigger-btn { display: none !important; }
+  .desk-only { display: none !important; }
+  .add-camera-label { display: none; }
+  .add-camera-btn {
+    width: 38px; min-width: 38px; padding: 0 !important;
+    border-radius: 50% !important; justify-content: center;
+  }
+
+  /* ---- stage: no title row, no status bar (both live in the header) ---- */
+  .stage { flex: 1; min-height: 0; padding: 2px 8px 0; gap: 0; }
+  .stage-head, .status-bar { display: none; }
+
+  /* ---- feed: one column, 16:9 cards, scrolls vertically ---- */
+  .camera-grid, .camera-grid.fixed-slots {
+    display: flex; flex-direction: column;
+    gap: 10px; padding: 2px 0 6px;
+    overflow-x: hidden; overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+  .camera-card {
+    flex: none; height: auto;
+    border-radius: 14px;
+    box-shadow: none;
+  }
+  .camera-card:hover { transform: none; border-color: var(--border); box-shadow: none; }
+  .card-media { flex: none; aspect-ratio: 16 / 9; }
+
+  /* ---- card bar: 40px tall, touch-sized controls ---- */
+  .card-bar, .app-shell.no-pin .card-bar {
+    position: static; transform: none; opacity: 1; pointer-events: auto;
+    height: 40px; min-height: 40px; padding: 0 8px; gap: 4px;
+  }
+  .card-bar .card-title b { font-size: 12.5px; }
+  .card-bar .card-title .card-ip, .card-meta { display: none; }
+  /* The raw engine error is too long for a phone bar and squeezed the name;
+     the 失败 pill (tap = retry) carries the state instead. */
+  .card-bar .card-sub { display: none; }
+  .card-info { min-width: 0; gap: 5px; }
+  .card-info .live-pill, .card-info .state-pill { height: 19px; padding: 0 7px; font-size: 9.5px; }
+  .card-actions { gap: 0; }
+  .card-actions button, .card-actions .card-more-btn { width: 36px; height: 36px; border-radius: 9px; }
+  .card-actions button.quality-tool { width: auto; min-width: 42px; height: 32px; padding: 0 7px; font-size: 11px; }
+
+  /* ---- bottom bar: 静音 / 墙模式 / 设置 (rooms moved into the header) ---- */
+  .sidebar {
+    flex: none;
+    padding: 4px calc(6px + var(--inset-right)) calc(4px + var(--inset-bottom)) calc(6px + var(--inset-left));
+    border-right: 0; border-top: 1px solid var(--border);
+    flex-direction: row; align-items: stretch;
+    background: color-mix(in oklab, var(--surface) 90%, transparent);
+    backdrop-filter: blur(14px);
+  }
+  .sidebar-section, .sidebar-actions { display: none; }
+  .sidebar-foot { flex: 1; flex-direction: row; margin: 0; padding: 0; border: 0; }
+  .sidebar-icon-row { display: flex; width: 100%; gap: 6px; }
+  .sidebar-icon-btn {
+    flex: 1; width: auto !important; height: 48px !important;
+    flex-direction: column; gap: 3px;
+    border: 0 !important; border-radius: 12px !important;
+    background: transparent !important;
+  }
+  .sidebar-icon-btn:active { background: var(--surface-2) !important; }
+  .sidebar-icon-btn::after {
+    content: attr(aria-label);
+    font-size: 10px; line-height: 1; color: var(--muted); font-weight: 500;
+  }
+  /* keep the dot on the glyph, not on the wide flex cell */
+  .sidebar-icon-btn { position: relative; }
+  .sidebar-icon-btn .update-dot { top: 9px; left: 50%; right: auto; margin-left: 9px; }
+  .sidebar-theme-btn { display: none; }
+  .sidebar-wall-btn { display: inline-flex; }
+
+  .grid-empty { padding: 24px 18px; }
+  .grid-empty h2 { font-size: 16px; }
+}
+
+/* Wall mode: fill the screen with exactly as many cells as there are cameras
+   (column count comes from CameraGrid's auto fit), so 4 cameras show 4 tiles
+   and 6 show 6 — no empty slots. */
+.app-shell.wall { background: #05080b; }
+.app-shell.wall .camera-grid:not(.fit) {
+  display: grid;
+  grid-template-columns: repeat(var(--grid-cols, 2), minmax(0, 1fr));
+  grid-template-rows: repeat(var(--grid-rows, 1), minmax(0, 1fr));
+  gap: 4px; padding: 0;
+  overflow: hidden;
+}
+.app-shell.wall .camera-grid:not(.fit) .camera-card { height: 100%; min-height: 0; border-radius: 0; }
+.app-shell.wall .camera-grid:not(.fit) .card-media { flex: 1 1 auto; aspect-ratio: auto; min-height: 0; }
+
+/* Wall mode has no chrome: one floating button to get back out. Shown on
+   portrait AND landscape phones (a browser tab has no Esc / back button). */
+@media (max-width: 640px), (pointer: coarse) and (max-height: 520px) {
+  .wall-exit {
+    position: fixed; z-index: 1200;
+    top: calc(12px + var(--inset-top));
+    right: calc(12px + var(--inset-right));
+    width: 40px; height: 40px;
+    display: grid; place-items: center;
+    border: 1px solid rgba(255,255,255,.22); border-radius: 50%;
+    background: rgba(10,10,12,.55); color: #fff;
+    backdrop-filter: blur(8px);
+  }
+  .wall-exit:active { background: rgba(40,40,46,.75); }
+}
+
+/* The header room trigger and its menu are navigation, not form controls:
+   the browser focus ring reads as a stray blue box on touch. */
+.room-trigger:focus, .room-trigger:focus-visible, .room-trigger[data-focus-visible] {
+  outline: none !important;
+  box-shadow: none !important;
+}
