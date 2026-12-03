@@ -54,6 +54,17 @@
               "size": 11638918
             }
           }
+        },
+        "2.1.0": {
+          "updated_at": "2026-12-03T23:08:34+08:00",
+          "changelog": "新增 TV 遥控器导航界面；手机端全面重排（固定竖屏、房间下拉、墙模式自适应横屏）；高频错误改为原因说明与自助处理，支持一键复制脱敏诊断信息；独占音源（同时只允许一路摄像头出声）；更新提示改为设置页红点。",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/pigstrong9/IMI-LAN/releases/download/v2.1.0/imi-lan_2.1.0_x86.fpk",
+              "sha256": "b351f8fafacddc8835d291d94cbc4eec663c6bec52b8bd7c3587a34328837a37",
+              "size": 11926406
+            }
+          }
         }
       }
     }
