@@ -140,6 +140,42 @@ func TestCrossOriginLoginAllowed(t *testing.T) {
 	}
 }
 
+func TestPasswordChangeRateLimit(t *testing.T) {
+	setupAuth(t)
+	h := newAuthHandler()
+	cookie := loginCookie(t, h)
+
+	// Failed "current password" checks share the login rate limiter:
+	// loginMaxFails wrong attempts succeed in reaching the 403 path, then the
+	// limiter locks the source and further attempts get 429.
+	for i := 0; i < loginMaxFails; i++ {
+		body, _ := json.Marshal(map[string]string{"current": "nope", "next": "newpass1"})
+		req := httptest.NewRequest(http.MethodPost, "/__imi/password", strings.NewReader(string(body)))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("wrong current password #%d = %d, want 403", i+1, rec.Code)
+		}
+	}
+	body, _ := json.Marshal(map[string]string{"current": "nope", "next": "newpass1"})
+	req := httptest.NewRequest(http.MethodPost, "/__imi/password", strings.NewReader(string(body)))
+	req.Header.Set("Content-Type", "application/json")
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("rate limited password change = %d, want 429", rec.Code)
+	}
+
+	// The lockout also covers /login for the same source.
+	r := doForm(h, http.MethodPost, "/login", url.Values{"password": {"secret123"}})
+	if r.Code != http.StatusSeeOther || r.Header().Get("Location") != "/login?e=rate" {
+		t.Fatalf("expected shared rate limit on login, got %d %q", r.Code, r.Header().Get("Location"))
+	}
+}
+
 func TestPasswordChange(t *testing.T) {
 	passPath := setupAuth(t)
 	h := newAuthHandler()

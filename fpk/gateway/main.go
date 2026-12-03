@@ -35,6 +35,11 @@ const cookieName = "imi_auth"
 const (
 	loginMaxFails = 5
 	loginBlockFor = 30 * time.Second
+
+	// 失败记录的保留时长与触发清理的条目上限：只有失败的 IP 会进表，
+	// 正常流量不会增长；到达上限后惰性清理过期条目，防止无界增长。
+	attemptTTL     = 10 * time.Minute
+	attemptMaxKeys = 4096
 )
 
 var (
@@ -167,6 +172,7 @@ func sameOrigin(r *http.Request) bool {
 
 type loginAttempt struct {
 	fails        int
+	lastSeen     time.Time
 	blockedUntil time.Time
 }
 
@@ -175,11 +181,37 @@ var (
 	loginAttempts = map[string]*loginAttempt{}
 )
 
+// trustProxy 只在网关确实位于可信反向代理之后时由 -trust-proxy 打开：
+// 此时按 X-Forwarded-For 的第一跳限速。默认关闭——代理后所有请求共享
+// 代理地址一个桶，而直接暴露时 XFF 可被任意伪造来绕过限速。
+var trustProxy bool
+
 func loginKey(r *http.Request) string {
+	if trustProxy {
+		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+			if i := strings.IndexByte(xff, ','); i >= 0 {
+				xff = xff[:i]
+			}
+			if xff = strings.TrimSpace(xff); xff != "" {
+				return xff
+			}
+		}
+	}
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return host
 	}
 	return r.RemoteAddr
+}
+
+func purgeAttemptsLocked(now time.Time) {
+	if len(loginAttempts) < attemptMaxKeys {
+		return
+	}
+	for k, a := range loginAttempts {
+		if now.Sub(a.lastSeen) > attemptTTL && now.After(a.blockedUntil) {
+			delete(loginAttempts, k)
+		}
+	}
 }
 
 func loginAllowed(r *http.Request) bool {
@@ -192,17 +224,20 @@ func loginAllowed(r *http.Request) bool {
 func recordLoginFailure(r *http.Request) {
 	loginMu.Lock()
 	defer loginMu.Unlock()
+	now := time.Now()
 	key := loginKey(r)
 	a := loginAttempts[key]
 	if a == nil {
 		a = &loginAttempt{}
 		loginAttempts[key] = a
 	}
+	a.lastSeen = now
 	a.fails++
 	if a.fails >= loginMaxFails {
-		a.blockedUntil = time.Now().Add(loginBlockFor)
+		a.blockedUntil = now.Add(loginBlockFor)
 		a.fails = 0
 	}
+	purgeAttemptsLocked(now)
 }
 
 func clearLoginFailures(r *http.Request) {
@@ -259,6 +294,13 @@ func passwordHandler(w http.ResponseWriter, r *http.Request) {
 	if !sameOrigin(r) {
 		log.Printf("[auth] cross-origin POST allowed origin=%q host=%q path=%s", r.Header.Get("Origin"), r.Host, r.URL.Path)
 	}
+	// 「当前密码」校验与登录共用同一套限速：持有会话的攻击者（如共用设备）
+	// 不能无限次爆破当前密码。错误当前密码也计入登录失败次数。
+	if !loginAllowed(r) {
+		http.Error(w, "尝试次数过多，请稍后再试", http.StatusTooManyRequests)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
 	var body struct {
 		Current string `json:"current"`
 		Next    string `json:"next"`
@@ -271,9 +313,11 @@ func passwordHandler(w http.ResponseWriter, r *http.Request) {
 		body.Next = r.FormValue("next")
 	}
 	if subtle.ConstantTimeCompare([]byte(body.Current), currentPassword()) != 1 {
+		recordLoginFailure(r)
 		http.Error(w, "当前密码错误", http.StatusForbidden)
 		return
 	}
+	clearLoginFailures(r)
 	next := []byte(body.Next)
 	if len(next) < 6 || strings.ContainsAny(string(next), "\r\n") {
 		http.Error(w, "新密码至少 6 位且不能包含换行", http.StatusBadRequest)
@@ -398,6 +442,8 @@ func main() {
 		configPath = flag.String("config", "", "go2rtc.yaml path (required with -qr; enables PTZ otherwise)")
 		logDir     = flag.String("log-dir", "", "directory for qr-login.log (default: next to -config)")
 	)
+	// 限速键选择：仅在可信反向代理后才按 X-Forwarded-For 限速（见 trustProxy 注释）。
+	flag.BoolVar(&trustProxy, "trust-proxy", false, "rate-limit by X-Forwarded-For (only behind a trusted reverse proxy)")
 	flag.Parse()
 
 	if *staticDir == "" {
