@@ -54,8 +54,6 @@ body.is-electron .app-header { -webkit-app-region: drag; }
 body.is-electron .app-header button,
 body.is-electron .app-header .win-controls,
 body.is-electron .app-header [role="button"],
-body.is-electron .update-toast,
-body.is-electron .update-toast button,
 body.is-electron .modal-backdrop,
 body.is-electron .viewer { -webkit-app-region: no-drag; }
 
@@ -367,7 +365,6 @@ body.is-electron .viewer { -webkit-app-region: no-drag; }
     width: 38px; min-width: 38px; padding: 0 !important;
     border-radius: 50% !important; justify-content: center;
   }
-  .update-toast { top: calc(52px + var(--inset-top)); }
 
   /* ---- stage: no title row, no status bar (both live in the header) ---- */
   .stage { flex: 1; min-height: 0; padding: 2px 8px 0; gap: 0; }
@@ -428,7 +425,9 @@ body.is-electron .viewer { -webkit-app-region: no-drag; }
     content: attr(aria-label);
     font-size: 10px; line-height: 1; color: var(--muted); font-weight: 500;
   }
-  .sidebar-icon-btn .update-dot { top: 8px; right: 18px; }
+  /* keep the dot on the glyph, not on the wide flex cell */
+  .sidebar-icon-btn { position: relative; }
+  .sidebar-icon-btn .update-dot { top: 9px; left: 50%; right: auto; margin-left: 9px; }
   .sidebar-theme-btn { display: none; }
   .sidebar-wall-btn { display: inline-flex; }
 
@@ -472,6 +471,3 @@ body.is-electron .viewer { -webkit-app-region: no-drag; }
   outline: none !important;
   box-shadow: none !important;
 }
-
-/* A pending-update bubble must not sit on top of the wall or the viewer. */
-.app-shell.wall .update-toast { display: none; }

@@ -55,7 +55,6 @@ export default function Dashboard() {
   const [confirm, setConfirm] = useState('');
   const [confirmAction, setConfirmAction] = useState(null);
   const [updateInfo, setUpdateInfo] = useState(null);
-  const [updateBannerOpen, setUpdateBannerOpen] = useState(false);
   const stageBodyRef = useRef(null);
   const prevRowsRef = useRef(new Map());
 
@@ -97,12 +96,9 @@ export default function Dashboard() {
   }, []);
   useAppFeatures({ onBgSleep, onBgWake });
 
-  // Silent update notification (only when a newer release exists).
+  // Silent update check: only feeds the red dot on 设置 (no auto-popup banner).
   useEffect(() => {
-    const onUpdate = (e) => {
-      setUpdateInfo(e.detail);
-      setUpdateBannerOpen(true);
-    };
+    const onUpdate = (e) => setUpdateInfo(e.detail);
     window.addEventListener('imi-update', onUpdate);
     return () => window.removeEventListener('imi-update', onUpdate);
   }, []);
@@ -272,14 +268,12 @@ export default function Dashboard() {
       const r = await checkUpdate();
       if (r.available) {
         setUpdateInfo(r);
-        setUpdateBannerOpen(true);
-        toast(`发现新版本 ${r.tag}`);
+        toast(`发现新版本 ${r.tag}，可在 设置 → 检查更新 查看`);
       } else if (r.reason === 'no-local-version') {
         setUpdateInfo({ available: false, fallback: true, url: r.url || RELEASES_PAGE });
         toast('当前环境无法自动比对版本，可点击前往发布页');
       } else {
         setUpdateInfo(null);
-        setUpdateBannerOpen(false);
         toast('已是最新版本');
       }
     } catch (e) {
@@ -527,13 +521,6 @@ export default function Dashboard() {
       <ConfirmDialog message={confirm}
         onCancel={() => { setConfirm(''); setConfirmAction(null); }}
         onConfirm={() => { const a = confirmAction; setConfirm(''); setConfirmAction(null); a?.(); }} />
-      {updateBannerOpen && updateInfo?.available && viewerIndex === null && (
-        <div className="update-toast">
-          <span>发现新版本 {updateInfo.tag}（当前 {updateInfo.current}）</span>
-          <button type="button" onClick={() => openReleases(updateInfo.url)}>查看更新</button>
-          <button type="button" aria-label="关闭" onClick={() => setUpdateBannerOpen(false)}>✕</button>
-        </div>
-      )}
       {/* Phones: wall mode hides every bar, and a browser tab has no Esc or
           system back button — keep one visible way out. */}
       {wall && (
