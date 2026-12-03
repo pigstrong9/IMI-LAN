@@ -5,7 +5,8 @@ import { resolveTvMode } from './tvMode.js';
 
 const params = new URLSearchParams(location.search);
 
-// Tauri: helper moved into the Rust backend, same-origin — no 19841/ctl port.
+// Vestigial: Tauri client removed (2026-12-03), nothing passes shell=tauri
+// anymore; the flag stays so such URLs keep the same-origin path below.
 export const IS_TAURI = params.get('shell') === 'tauri';
 
 // NAS gateway proxies the QR helper same-origin; desktop still uses 127.0.0.1:19841.

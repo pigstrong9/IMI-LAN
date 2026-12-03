@@ -242,8 +242,8 @@ export default VideoStreamElement;
 
 /**
  * Platform-aware mode picker, extracted from makePlayer:
- * Tauri / shell wrappers must skip WebRTC (WebView2 H.265 + Android tablet
- * MSE-channel issue), so they start at MSE with MJPEG fallback.
+ * shell WebViews (Android) must skip WebRTC (tablet MSE-channel issue), so
+ * they start at MSE with MJPEG fallback. isTauri is vestigial — see platform.js.
  */
 export function pickPlayerMode({ isTauri = false, hasShell = false } = {}) {
   return (isTauri || hasShell) ? 'mse,mjpeg' : 'webrtc,mse,mjpeg';
