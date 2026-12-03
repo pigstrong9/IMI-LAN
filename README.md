@@ -84,9 +84,21 @@
 | **Windows**（64 位） | `IMI-LAN-Setup-<版本>-win-x64.exe` | 双击安装，无需管理员权限，支持托盘常驻与开机自启 |
 | **macOS**（M 系列芯片） | `IMI-LAN-<版本>-mac-arm64.dmg` | 拖进「应用程序」即可（仅支持 Apple Silicon） |
 | **安卓手机 / 平板** | `imi-lan_<版本>_arm64_release.apk` | 直接侧载安装（arm64-v8a），无需电脑或 NAS |
-| **飞牛 fnOS**（x86 NAS） | `imi-lan_<版本>_x86.fpk` | 在飞牛应用中心选「手动安装」，装完访问 `http://<飞牛IP>:1984` |
+| **飞牛 fnOS**（x86 NAS） | `imi-lan_<版本>_x86.fpk` | 飞牛应用中心「手动安装」，或通过 FnDepot 源安装（见下）；装完访问 `http://<飞牛IP>:1984` |
 
 > 每个版本同时附带 `SHA256SUMS.txt` 校验文件，下载后可自行核对完整性。
+
+### 通过 FnDepot 商店安装（飞牛 fnOS）
+
+不想每次手动上传 FPK，可以用社区第三方商店 [FnDepot](https://github.com/EWEDLCM/FnDepot) 添加本项目的应用源，之后直接在商店里安装和升级：
+
+1. 先在飞牛「应用中心 → 手动安装」装上 `fndepot.fpk`（从 [FnDepot 仓库](https://github.com/EWEDLCM/FnDepot) 下载），客户端版本需 **> 0.0.7**。
+2. 打开 FnDepot → **「添加外部源」**，填入本仓库地址 `https://github.com/pigstrong9/IMI-LAN`。
+3. 在源里找到 **IMI-LAN** 并安装；装完访问 `http://<飞牛IP>:1984`，用户名 `imi`，密码为安装向导里设置的密码。
+
+源索引是本仓库根目录的 [`fnpack.json`](fnpack.json)；也可以直接添加 JSON 直链 `https://raw.githubusercontent.com/pigstrong9/IMI-LAN/main/fnpack.json`。国内访问 GitHub raw 不稳定时，可在直链前加 `https://gh-proxy.com/` 代理前缀。
+
+> FnDepot 是社区第三方商店，非飞牛官方；本项目源目前只提供 **x86** 架构的飞牛包。使用第三方商店请自行评估风险并做好数据备份。
 
 ### 三步开始使用
 
