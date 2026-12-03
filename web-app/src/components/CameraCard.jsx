@@ -104,25 +104,27 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
   const displayName = state.meta[camera.name]?.name || camera.name;
   const togglePause = () => dispatch({ type: 'paused', name: camera.name, add: !paused });
 
-  // Double-click (desktop) or double-tap (touch) enters fullscreen with chrome hidden.
-  const lastTapRef = useRef(0);
+  // Desktop: double-click opens. Touch: a single tap opens, but only when the
+  // finger didn't travel (scrolling the feed / swiping cameras must not open).
   const openFromSurface = (e) => {
     if (zoomOn || cardZoomed) return;
     if (e?.target?.closest?.('button, .card-actions, .paused-mask, .zoom-hud')) return;
-    lastTapRef.current = 0;
     onOpen?.(camera, 'surface');
+  };
+  const touchStartRef = useRef(null);
+  const handleTouchStart = (e) => {
+    const t = e.touches?.[0];
+    touchStartRef.current = t ? { x: t.clientX, y: t.clientY } : null;
   };
   const handleTouchTap = (e) => {
     if (zoomOn || cardZoomed) return;
     if (e?.target?.closest?.('button, .card-actions, .paused-mask, .zoom-hud')) return;
     if (typeof matchMedia === 'undefined' || !matchMedia('(pointer: coarse)').matches) return;
-    const now = Date.now();
-    if (now - lastTapRef.current < 340) {
-      lastTapRef.current = 0;
-      onOpen?.(camera, 'surface');
-    } else {
-      lastTapRef.current = now;
-    }
+    const s = touchStartRef.current;
+    touchStartRef.current = null;
+    const t = e.changedTouches?.[0];
+    if (s && t && Math.hypot(t.clientX - s.x, t.clientY - s.y) > 12) return;
+    onOpen?.(camera, 'surface');
   };
 
   const retry = useCallback(() => {
@@ -307,7 +309,8 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
 
   return (
     <article className={`camera-card${status === 'live' ? ' live' : ''}${paused ? ' paused' : ''}`} data-name={camera.name}>
-      <div ref={zoomSurfaceRef} className="card-media" {...tvMedia} onDoubleClick={openFromSurface} onClick={handleTouchTap}>
+      <div ref={zoomSurfaceRef} className="card-media" {...tvMedia} onDoubleClick={openFromSurface}
+        onTouchStart={handleTouchStart} onClick={handleTouchTap}>
         <div ref={zoomTargetRef} className="card-zoom-surface">
           {!demo && !paused && (
             <VideoStreamElement

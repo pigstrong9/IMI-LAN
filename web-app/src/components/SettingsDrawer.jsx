@@ -42,9 +42,9 @@ function Seg({ value, options, onChange, label }) {
   );
 }
 
-function Section({ title, children, hint }) {
+function Section({ title, children, hint, className = '' }) {
   return (
-    <section className="set-sec">
+    <section className={`set-sec${className ? ` ${className}` : ''}`}>
       {title && <label className="set-label">{title}</label>}
       {children}
       {hint && <p className="set-hint">{hint}</p>}
@@ -136,7 +136,7 @@ export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, o
                 onChange={applyTheme} />
               <p className="set-hint">{s.theme === 'auto' ? '自动：跟随系统深色模式' : s.theme === 'light' ? '始终亮色' : '始终暗色'}</p>
             </Section>
-            <Section title="窗口数量">
+            <Section title="窗口数量" className="desk-only">
               <div className="layout-tiles">
                 {LAYOUT_KEYS.map((key) => {
                   const Ico = LAYOUT_ICONS[key];

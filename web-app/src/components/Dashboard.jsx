@@ -8,14 +8,14 @@ import SettingsDrawer from './SettingsDrawer.jsx';
 import { AddCameraModal, ConfirmDialog, SortModal } from './Modals.jsx';
 import { useApp } from '../state/AppContext.jsx';
 import { useAppEngine } from '../state/useAppEngine.js';
-import { useAppFeatures, useSwipeSwitch, useWallMode } from '../state/useAppFeatures.js';
+import { useAppFeatures, useSwipeSwitch, useWallMode, usePhoneLayout } from '../state/useAppFeatures.js';
 import { useTvNav } from '../state/useTvNav.js';
 import { IS_TV } from '../lib/platform.js';
 import { applyQuality } from '../lib/quality.js';
 import { putStream, streamSources, transcodeOn } from '../lib/transcode.js';
 import { checkUpdate, openReleases, RELEASES_PAGE } from '../lib/update.js';
 import { LAYOUT_LABELS, layoutSpec, pickVisibleCameras } from '../lib/layout.js';
-import { cameraOnline, roomLabel } from '../lib/rooms.js';
+import { cameraOnline, groupCameras, roomLabel } from '../lib/rooms.js';
 import { hasAddableDevice, mergeDeviceMeta } from '../lib/devices.js';
 import { clearStills } from '../lib/stills.js';
 import { saveMeta } from '../lib/storage.js';
@@ -77,7 +77,6 @@ export default function Dashboard() {
   const [confirm, setConfirm] = useState('');
   const [confirmAction, setConfirmAction] = useState(null);
   const [updateInfo, setUpdateInfo] = useState(null);
-  const [updateBannerOpen, setUpdateBannerOpen] = useState(false);
   const stageBodyRef = useRef(null);
   const prevRowsRef = useRef(new Map());
   const viewerStateRef = useRef({ open: false, name: '' });
@@ -146,17 +145,18 @@ export default function Dashboard() {
     return () => clearTimeout(timer);
   }, [cameras.length]);
 
-  // Silent update notification (only when a newer release exists).
+  // Silent update check: only feeds the red dot on 设置 (no auto-popup banner).
   useEffect(() => {
-    const onUpdate = (e) => {
-      setUpdateInfo(e.detail);
-      setUpdateBannerOpen(true);
-    };
+    const onUpdate = (e) => setUpdateInfo(e.detail);
     window.addEventListener('imi-update', onUpdate);
     return () => window.removeEventListener('imi-update', onUpdate);
   }, []);
 
   const { wall, exit: exitWall, toggle: toggleWall } = useWallMode();
+  const phone = usePhoneLayout();
+  // Phones ignore the stored window layout entirely: every camera is listed and
+  // wall mode derives its grid from the camera count (no empty slots).
+  const effectiveLayout = phone ? 'all' : state.settings.layout;
 
   // TV: returning from the fullscreen viewer should land on the same card.
   const restoreCardFocus = useCallback((name) => {
@@ -226,12 +226,13 @@ export default function Dashboard() {
     return scoped.length ? scoped : camerasWithState;
   }, [camerasWithState, roomKey, state]);
 
-  const visible = useMemo(() => pickVisibleCameras(camerasWithState, {
+  // Phones have no window-count setting: always show every camera in scope.
+  const visible = useMemo(() => (phone ? scopedCameras : pickVisibleCameras(camerasWithState, {
     layout: state.settings.layout,
     single: state.settings.single,
     roomKey,
     roomLabel: (name) => roomLabel(state, name),
-  }), [camerasWithState, roomKey, state]);
+  })), [camerasWithState, roomKey, state, phone, scopedCameras]);
 
   // Keep the selected camera inside the current room / stream list.
   useEffect(() => {
@@ -253,7 +254,7 @@ export default function Dashboard() {
     const next = list[(Math.max(0, i) + dir + list.length) % list.length];
     dispatch({ type: 'settings', patch: { single: next.name } });
   }, [scopedCameras, dispatch, state.settings.single]);
-  const singleActive = state.settings.layout === '1x1'
+  const singleActive = effectiveLayout === '1x1'
     && viewerIndex === null && !showSettings && !addModal && !showSort && !confirm;
   useSwipeSwitch({ enabled: singleActive, onStep: swipeStep, containerRef: stageBodyRef });
 
@@ -398,14 +399,12 @@ export default function Dashboard() {
       const r = await checkUpdate();
       if (r.available) {
         setUpdateInfo(r);
-        setUpdateBannerOpen(true);
-        toast(`发现新版本 ${r.tag}`);
+        toast(`发现新版本 ${r.tag}，可在 设置 → 检查更新 查看`);
       } else if (r.reason === 'no-local-version') {
         setUpdateInfo({ available: false, fallback: true, url: r.url || RELEASES_PAGE });
         toast('当前环境无法自动比对版本，可点击前往发布页');
       } else {
         setUpdateInfo(null);
-        setUpdateBannerOpen(false);
         toast('已是最新版本');
       }
     } catch (e) {
@@ -503,7 +502,7 @@ export default function Dashboard() {
       return;
     }
     const key = roomLabel(state, name);
-    const narrow = typeof matchMedia !== 'undefined' && matchMedia('(max-width: 900px)').matches;
+    const narrow = !phone && typeof matchMedia !== 'undefined' && matchMedia('(max-width: 900px)').matches;
     const next = (narrow || s.layout === '1x1') ? '1x1' : (layouts[key] || s.gridLayout || s.layout);
     dispatch({ type: 'settings', patch: { scope: 'room', single: name, layout: next, gridLayout: next, roomLayouts: layouts } });
     toast(`已切换到：${key}`);
@@ -529,12 +528,12 @@ export default function Dashboard() {
   const title = state.settings.scope === 'all'
     ? '全部摄像头'
     : (state.settings.single ? roomLabel(state, state.settings.single) : '摄像头');
-  const spec = layoutSpec(state.settings.layout);
+  const spec = layoutSpec(effectiveLayout);
   const slotHint = spec.limit && scopedCameras.length > visible.length
     ? `显示 ${visible.length}/${scopedCameras.length} 路`
     : `${visible.length} 路`;
   // In 1x1 layout, let the viewer step across all cameras in the active scope.
-  const viewerList = state.settings.layout === '1x1'
+  const viewerList = effectiveLayout === '1x1'
     ? (scopedCameras.length ? scopedCameras : cameras)
     : (visible.length ? visible : cameras);
 
@@ -543,12 +542,17 @@ export default function Dashboard() {
   const viewerListRef = useRef(viewerList);
   viewerListRef.current = viewerList;
 
+  // Phones open the viewer from a single tap, so land with the chrome visible
+  // (no hidden exit on touch). Desktop keeps the double-click → immersive path.
+  const phoneRef = useRef(phone);
+  phoneRef.current = phone;
   const openViewer = useCallback((cam, source = 'button') => {
     const idx = viewerListRef.current.findIndex((c) => c.name === cam.name);
     if (idx < 0) return;
     setViewerPtz(false);
-    // TV has no touch to reveal hidden chrome; keep the toolbar for the D-pad.
-    setViewerChromeHidden(!IS_TV && source === 'surface');
+    // TV has no touch to reveal hidden chrome, and phones open the viewer with a
+    // single tap — both must land with the toolbar visible.
+    setViewerChromeHidden(!IS_TV && source === 'surface' && !phoneRef.current);
     setViewerCam(cam.name);
     setViewerIndex(idx);
   }, []);
@@ -561,9 +565,27 @@ export default function Dashboard() {
     setViewerIndex(idx);
   }, []);
 
+  // In the phone's single view the header shows the camera itself (the room /
+  // scope title is already highlighted in the bottom bar).
+  const singleCam = effectiveLayout === '1x1'
+    ? (scopedCameras.find((cam) => cam.name === state.settings.single) || scopedCameras[0] || null)
+    : null;
+  const headerRooms = useMemo(() => groupCameras(camerasWithState, state)
+    .map(([label, group]) => ({ label, total: group.length, live: group.filter((c) => c.online).length })),
+  [camerasWithState, state]);
+  const headerTitle = singleCam ? (state.meta[singleCam.name]?.name || singleCam.name) : title;
+  const headerSubtitle = singleCam
+    ? `${roomLabel(state, singleCam.name)} · ${singleCam.online ? '在线' : '离线'}`
+    : `${scopedOnlineCount}/${scopedCameras.length} 在线 · ${slotHint}`;
+
   return (
     <div className={`app-shell${wall ? ' wall' : ''}${state.settings.pinCardControls === false ? ' no-pin' : ''}`}>
       <AppHeader
+        title={headerTitle}
+        subtitle={headerSubtitle}
+        rooms={headerRooms}
+        activeRoom={state.settings.scope === 'all' ? '' : roomLabel(state, state.settings.single || '')}
+        onSelectRoom={selectRoom}
         onAdd={openAdd}
         onLayoutChange={(next) => toast(`已切换为${LAYOUT_LABELS[next] || next}`)}
       />
@@ -571,14 +593,14 @@ export default function Dashboard() {
         <RoomSidebar
           cameras={camerasWithState}
           onSelectRoom={selectRoom}
-          showSort={state.settings.layout !== '1x1'}
+          showSort={effectiveLayout !== '1x1'}
           onSort={() => setShowSort(true)}
           wall={wall}
           onToggleWall={toggleWall}
           onSettings={() => setShowSettings(true)}
           hasUpdate={!!updateInfo?.available}
         />
-        <section className="stage">
+        <section className={`stage${effectiveLayout === '1x1' ? ' single' : ''}`}>
           <div className="stage-head">
             <h1>{title}</h1>
             <p>{scopedCameras.length} 台设备 · {scopedOnlineCount} 台在线 · {slotHint}</p>
@@ -586,7 +608,7 @@ export default function Dashboard() {
           <div className="stage-body" ref={stageBodyRef}>
             <CameraGrid
               cameras={visible}
-              layout={state.settings.layout}
+              layout={effectiveLayout}
               wall={wall}
               onOpen={openViewer}
               onOpenPtz={openViewerPtz}
@@ -638,12 +660,12 @@ export default function Dashboard() {
       <ConfirmDialog message={confirm}
         onCancel={() => { setConfirm(''); setConfirmAction(null); }}
         onConfirm={() => { const a = confirmAction; setConfirm(''); setConfirmAction(null); a?.(); }} />
-      {updateBannerOpen && updateInfo?.available && (
-        <div className="update-toast">
-          <span>发现新版本 {updateInfo.tag}（当前 {updateInfo.current}）</span>
-          <button type="button" onClick={() => openReleases(updateInfo.url)}>查看更新</button>
-          <button type="button" aria-label="关闭" onClick={() => setUpdateBannerOpen(false)}>✕</button>
-        </div>
+      {/* Phones: wall mode hides every bar, and a browser tab has no Esc or
+          system back button — keep one visible way out. */}
+      {wall && (
+        <button type="button" className="wall-exit" aria-label="退出墙模式" title="退出墙模式" onClick={exitWall}>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+        </button>
       )}
     </div>
   );

@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.UiModeManager
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
@@ -119,6 +120,7 @@ class MainActivity : Activity() {
 
         setupEdgeToEdge()
         applySystemBarInsets()
+        lockOrientationForFormFactor()
         applyDarkChrome(isNightMode())
 
         configureWebView(web)
@@ -136,6 +138,20 @@ class MainActivity : Activity() {
         EngineService.start(this)
         registerNetworkWatch()
         handler.post(pollState)
+    }
+
+    /**
+     * 手机固定竖屏，平板跟随传感器。
+     * 判定用 smallestScreenWidthDp（与网页 IS_PHONE 的 600dp 阈值一致）：
+     * 手机横屏看竖屏布局本来就不成立，之前还会在横屏后留下系统栏白条。
+     */
+    private fun lockOrientationForFormFactor() {
+        val tablet = resources.configuration.smallestScreenWidthDp >= 600
+        requestedOrientation = if (tablet) {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
     }
 
     /**
@@ -160,6 +176,12 @@ class MainActivity : Activity() {
         val view = findViewById<View>(R.id.root)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             view.setOnApplyWindowInsetsListener { v, insets ->
+                // 沉浸态一律不补边距：系统栏已经隐藏，此时残留的 inset 会在
+                // 屏幕侧边/顶部留下一条浅色 window 底色（横屏全屏实测过）。
+                if (immersive) {
+                    v.setPadding(0, 0, 0, 0)
+                    return@setOnApplyWindowInsetsListener insets
+                }
                 val bars = insets.getInsets(
                     WindowInsets.Type.systemBars()
                         or WindowInsets.Type.displayCutout()
@@ -171,6 +193,10 @@ class MainActivity : Activity() {
         } else {
             @Suppress("DEPRECATION")
             view.setOnApplyWindowInsetsListener { v, insets ->
+                if (immersive) {
+                    v.setPadding(0, 0, 0, 0)
+                    return@setOnApplyWindowInsetsListener insets
+                }
                 v.setPadding(
                     insets.systemWindowInsetLeft,
                     insets.systemWindowInsetTop,
@@ -230,7 +256,8 @@ class MainActivity : Activity() {
      */
     @Suppress("DEPRECATION")
     private fun applyDarkChrome(night: Boolean) {
-        val bg = Color.parseColor(if (night) "#071018" else "#EDF2F7")
+        // 全屏时网页仍会同步主题，这里必须保持纯黑，否则侧边会露出浅色条。
+        val bg = if (immersive) Color.BLACK else Color.parseColor(if (night) "#071018" else "#EDF2F7")
         window.setBackgroundDrawable(ColorDrawable(bg))
         window.statusBarColor = bg
         window.navigationBarColor = bg
@@ -499,6 +526,16 @@ class MainActivity : Activity() {
 
     private fun hideSystemBars() {
         immersive = true
+        // 全屏时任何残留的内边距都会露出浅色 window 底色（横屏左右、竖屏顶部都出现过），
+        // 所以把三层底色都压成纯黑，并重新派发一次 insets 让 padding 归零。
+        val black = ColorDrawable(Color.BLACK)
+        window.setBackgroundDrawable(black)
+        if (::root.isInitialized) {
+            root.setBackgroundColor(Color.BLACK)
+            root.setPadding(0, 0, 0, 0)
+            root.requestApplyInsets()
+        }
+        if (::web.isInitialized) web.setBackgroundColor(Color.BLACK)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.insetsController?.let {
                 it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -519,8 +556,10 @@ class MainActivity : Activity() {
 
     private fun showSystemBars() {
         immersive = false
+        if (::root.isInitialized) root.requestApplyInsets()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.insetsController?.show(WindowInsets.Type.systemBars())
+            applyDarkChrome(isNightMode())
         } else {
             @Suppress("DEPRECATION")
             // 退出全屏时不能把浅色状态栏图标的 flag 一起冲掉，
@@ -532,6 +571,7 @@ class MainActivity : Activity() {
                     or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                     or light
                 )
+            applyDarkChrome(isNightMode())
         }
     }
 
@@ -602,6 +642,21 @@ class MainActivity : Activity() {
         }
 
         /**
+         * 沉浸视图（单路全屏 / 墙模式）临时横屏：主界面由 lockOrientationForFormFactor()
+         * 固定竖屏，只有这两处允许转横屏，退出时网页会要求回 portrait。
+         */
+        @JavascriptInterface
+        fun setOrientation(mode: String) {
+            runOnUiThread {
+                requestedOrientation = when (mode) {
+                    "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    "portrait" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
+            }
+        }
+
+        /**
          * 网页「外观 → 自动」直接问壳要系统深浅色。configChanges 接管 uiMode 之后
          * WebView 的 prefers-color-scheme 可能一直停在旧值，靠它判断会看着像没生效。
          */
@@ -652,12 +707,18 @@ class MainActivity : Activity() {
             // 先恢复系统栏：网页正在重载/报错时 JS 回调不会执行，
             // 只靠 setFullscreen(false) 会把系统栏永久卡在隐藏态。
             showSystemBars()
-            // 大屏墙可能还开着，让网页决定是否继续隐藏系统栏
-            web.evaluateJavascript(
-                "(function(){var w=document.body.classList.contains('wall')||!!document.fullscreenElement;" +
-                    "window.IMIShell&&window.IMIShell.setFullscreen(w)})()",
-                null,
-            )
+            // 大屏墙可能还开着，让网页决定是否继续隐藏系统栏。
+            // 必须延后一拍：exitFullscreen 过程中 fullscreenElement 还没清空，
+            // 立即查询会把刚恢复的系统栏又藏回去（主界面通知栏消失就是这么来的）。
+            // 墙标记挂在 .app-shell 上，不是 body。
+            handler.postDelayed({
+                if (customView != null) return@postDelayed
+                web.evaluateJavascript(
+                    "(function(){var w=!!document.querySelector('.app-shell.wall');" +
+                        "window.IMIShell&&window.IMIShell.setFullscreen(w)})()",
+                    null,
+                )
+            }, 150)
         }
     }
 }

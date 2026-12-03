@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import VideoStreamElement, { pickPlayerMode } from '../player/VideoStreamElement.jsx';
 import PtzPad from './PtzPad.jsx';
-import { IS_TAURI, HAS_SHELL, IS_TV, setNativeFullscreen, exitWebFullscreen, requestWebFullscreen } from '../lib/platform.js';
+import { IS_TAURI, IS_PHONE, IS_TV, HAS_SHELL, setNativeFullscreen, exitWebFullscreen, requestWebFullscreen, holdLandscape } from '../lib/platform.js';
 import { snapshot, download, safeFile, stamp } from '../lib/utils.js';
 import { getStill, rememberStill } from '../lib/stills.js';
 import { getCardVideo } from '../lib/liveVideos.js';
@@ -72,6 +72,7 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
   const mirrorVideoRef = useRef(null);
   const recorderRef = useRef(null);
   const tapRef = useRef(0);
+  const webFsOwnedRef = useRef(false);
   const [fallbackFor, setFallbackFor] = useState('');
 
   const safeIndex = cameras.length ? Math.min(Math.max(0, index), cameras.length - 1) : 0;
@@ -96,7 +97,9 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
   const ptzSpec = usePtzProbe(camera?.name);
   const ptzOk = !!ptzSpec?.spec?.supported && Array.isArray(ptzSpec.spec.dirs) && ptzSpec.spec.dirs.length > 0;
   const quality = state.meta[camera?.name]?.quality || state.settings.quality || 'sd';
-  const contain = state.settings.display === 'fit';
+  // Phones: the viewer exists to inspect one camera, so show the whole frame
+  // (letterboxed) instead of cropping a 16:9 feed into a 2.2:1 screen.
+  const contain = state.settings.display === 'fit' || IS_PHONE;
 
   const mirrorKey = `${camera?.name || ''}|${muted ? 'm' : 'a'}|${quality}`;
   const mirrorFallback = fallbackFor === mirrorKey;
@@ -264,12 +267,12 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
       else if (ev.key === 'f' || ev.key === 'F') {
         ev.preventDefault();
         if (document.fullscreenElement) exitWebFullscreen();
-        else requestWebFullscreen(stageRef.current);
+        else { requestWebFullscreen(stageRef.current); webFsOwnedRef.current = true; }
       } else if (/^[1-9]$/.test(ev.key) && Number(ev.key) <= cameras.length) {
         ev.preventDefault(); selectIndex(Number(ev.key) - 1);
       } else if (ev.key === 'Escape') {
         ev.preventDefault();
-        if (document.fullscreenElement) exitWebFullscreen();
+        if (document.fullscreenElement) { exitWebFullscreen(); webFsOwnedRef.current = false; }
         else onClose?.();
       }
     };
@@ -305,11 +308,21 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
     return () => clearTimeout(t);
   }, [live, index]);
 
-  // Shell fullscreen + keep-screen on entry; restore on exit
+  // Shell fullscreen + keep-screen on entry; restore on exit.
+  // Only leave page fullscreen when this viewer opened it (F key) — wall mode
+  // owns its own fullscreen session and must keep it after the viewer closes.
   useEffect(() => {
     setNativeFullscreen(true);
-    return () => { setNativeFullscreen(false); if (document.fullscreenElement) exitWebFullscreen(); };
+    return () => {
+      setNativeFullscreen(false);
+      if (webFsOwnedRef.current && document.fullscreenElement) exitWebFullscreen();
+      webFsOwnedRef.current = false;
+    };
   }, []);
+
+  // Phones: the main screen is portrait-locked, so the viewer asks for
+  // landscape itself (released on close → back to portrait).
+  useEffect(() => holdLandscape(), []);
 
   // Single tap toggles chrome visibility; double-tap exits fullscreen (or resets zoom).
   // Guard the first 350ms after mount so a trailing tap from opening via double-tap

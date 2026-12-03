@@ -57,6 +57,10 @@
   color: #fff;
 }
 .viewer-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
+/* The LIVE pill carries `margin-left: auto` from the card overlay; inside the
+   viewer title that would push the whole title to the right edge as soon as
+   the action cluster leaves the flow (phone layout). */
+.viewer-title > .live-pill, .viewer-title > .state-pill { margin-left: 0; }
 .viewer-title b { font-size: 15px; font-weight: 650; white-space: nowrap; }
 .model-chip {
   font-family: var(--font-mono);
@@ -240,11 +244,11 @@
 .pass-pane input { min-height: 38px; padding: 0 12px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--field-background); color: var(--foreground); font-size: 13px; }
 
 /* Mobile: safe areas, touch targets, coarse-pointer chrome */
-@supports (padding: env(safe-area-inset-bottom)) {
-  .status-bar { padding-bottom: env(safe-area-inset-bottom); }
-  .viewer-top { padding-top: calc(18px + env(safe-area-inset-top)); }
-  .viewer-bottom { padding-bottom: calc(18px + env(safe-area-inset-bottom)); }
-  .app-header { padding-left: calc(18px + env(safe-area-inset-left)); padding-right: calc(18px + env(safe-area-inset-right)); }
+@supports (padding: var(--inset-bottom)) {
+  .status-bar { padding-bottom: var(--inset-bottom); }
+  .viewer-top { padding-top: calc(18px + var(--inset-top)); }
+  .viewer-bottom { padding-bottom: calc(18px + var(--inset-bottom)); }
+  .app-header { padding-left: calc(18px + var(--inset-left)); padding-right: calc(18px + var(--inset-right)); }
 }
 @media (pointer: coarse) {
   .card-actions button, .card-actions .card-more-btn { opacity: 1; width: 28px; height: 28px; }
@@ -256,7 +260,6 @@
 @media (pointer: coarse) and (min-width: 641px) {
   .app-header { height: 48px; padding: 0 12px; gap: 8px; }
   .brand-logo { width: 30px; height: 30px; }
-  .update-toast { top: 56px; }
   .app-body { grid-template-columns: 152px minmax(0, 1fr); }
   .sidebar { padding: 10px 8px; gap: 10px; }
   .side-label { margin-bottom: 6px; }
@@ -266,46 +269,6 @@
   .camera-grid { gap: 10px; }
   .status-bar { height: 26px; font-size: 10px; }
 }
-@media (max-width: 640px) {
-  .app-header .brand-text em, .header-divider, .app-header .chip { display: none; }
-  .app-body { display: flex; flex-direction: column-reverse; }
-  .sidebar {
-    flex: none; padding: 8px 10px; border-right: 0; border-top: 1px solid var(--border);
-    gap: 8px; overflow: visible;
-  }
-  .sidebar-section .side-label, .sidebar-actions { display: none; }
-  .room-list { flex-direction: row; overflow-x: auto; gap: 4px; }
-  .room-item { width: auto; min-height: 36px; padding: 0 10px; flex: none; }
-  .sidebar-foot {
-    padding-top: 6px; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px;
-  }
-  .sidebar-icon-row { flex: 1; }
-  .sidebar-icon-btn { width: 100% !important; }
-  .stage { padding: 10px; flex: 1; min-height: 0; }
-  .layout-tiles { grid-template-columns: repeat(3, 1fr); }
-  .settings-drawer, .modal-card { max-height: 92vh; }
-}
-
-/* Wall mode: full-bleed grid, pure video feeds without chrome or card bars */
-.app-shell.wall .app-header, .app-shell.wall .sidebar, .app-shell.wall .stage-head, .app-shell.wall .status-bar, .app-shell.wall .card-bar { display: none; }
-.app-shell.wall .app-body { grid-template-columns: 1fr; }
-.app-shell.wall .stage { padding: 6px; gap: 0; }
-.app-shell.wall .camera-grid { gap: 6px; }
-.app-shell.wall .camera-card { border-radius: 0; }
-.app-shell.wall .camera-card:hover { transform: none; }
-
-/* Update notification — positioned below the 62px header so it never overlaps
-   Electron's frameless drag strip or the header action buttons. */
-.update-toast {
-  position: fixed; z-index: 2500; top: 72px; left: 50%; transform: translateX(-50%);
-  max-width: calc(100vw - 24px);
-  display: flex; align-items: center; gap: 12px;
-  padding: 10px 14px; border-radius: var(--r-lg);
-  background: var(--accent); color: var(--accent-foreground);
-  box-shadow: 0 10px 30px rgba(0,0,0,.3); font-size: 12px;
-  -webkit-app-region: no-drag;
-}
-.update-toast button { border: 1px solid currentColor; border-radius: var(--r-md); background: transparent; color: inherit; padding: 3px 8px; font-size: 11px; cursor: pointer; -webkit-app-region: no-drag; }
 
 .viewer-still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; z-index: 1; }
 .viewer-mirror { position: absolute; inset: 0; width: 100%; height: 100%; display: block; background: transparent; z-index: 1; }
@@ -352,3 +315,20 @@
 .manual-copy p { margin: 0; font-size: 12px; line-height: 1.6; }
 .manual-copy textarea { flex: 1; width: 100%; padding: 10px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--field-background); color: var(--foreground); font: 11px/1.5 var(--font-mono); resize: none; }
 .manual-copy button { align-self: flex-end; padding: 6px 14px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-2); color: var(--foreground); cursor: pointer; }
+
+/* Sheet overrides that must land after the base .login-card / .device /
+   .pick-search rules above (same specificity, so later wins). */
+@media (max-width: 640px) {
+  .login-card.picker { width: 100%; }
+  .device-list { max-height: 42vh; }
+  .device { padding: 11px 10px; }
+  .pick-search { min-height: 44px; font-size: 16px; }
+  .login-region-row select { min-height: 40px; }
+  .pick-toolbar button { min-height: 34px; }
+  .sort-card > .button { width: 100%; }
+}
+
+/* Room menu inside the phone header: name left, count right. */
+.room-menu-item { display: flex; align-items: center; gap: 14px; min-width: 148px; }
+.room-menu-item b { font-size: 12.5px; font-weight: 600; flex: 1; }
+.room-menu-item em { font-style: normal; font-size: 10.5px; color: var(--muted); font-family: var(--font-mono); }
