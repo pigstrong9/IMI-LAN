@@ -77,3 +77,6 @@ web.prev/
 .verify/
 .qoder/
 docs/screenshots/original/
+
+# macOS 目录元数据（Finder 打开目录即生成）
+.DS_Store
