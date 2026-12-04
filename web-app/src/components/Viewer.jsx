@@ -78,6 +78,9 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
   const safeIndex = cameras.length ? Math.min(Math.max(0, index), cameras.length - 1) : 0;
   const camera = cameras[safeIndex];
   const muted = state.audioName !== camera?.name;
+  // 壳里声音由 AudioBridge 出声，这里恒静音，避免开/关声音时重建播放器
+  const elementMuted = (HAS_SHELL || IS_TAURI) ? true : muted;
+  const playerMode = pickPlayerMode({ isTauri: IS_TAURI, hasShell: HAS_SHELL });
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
   // Exclusive audio follows the watched camera: opening or switching the viewer
@@ -297,8 +300,8 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
   useEffect(() => {
     if (canTryMirror) return;
     const v = playerRef.current?.video;
-    if (v) v.muted = muted;
-  }, [muted, live, canTryMirror]);
+    if (v) v.muted = elementMuted;
+  }, [elementMuted, live, canTryMirror]);
 
   // Legacy viewerSlow: after 12s without a picture, say so instead of spinning.
   useEffect(() => {
@@ -426,10 +429,10 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
               ref={playerRef}
               className="player-host"
               name={camera.name}
-              mode={pickPlayerMode({ isTauri: IS_TAURI, hasShell: HAS_SHELL })}
+              mode={playerMode}
               media="video,audio"
               reloadKey={state.reloadEpoch || 0}
-              muted={muted}
+              muted={elementMuted}
               visibilityCheck={state.settings.keepAlive === false}
               contain={contain}
               onStatus={() => setLive(false)}

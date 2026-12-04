@@ -77,6 +77,10 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
   const [attempt, setAttempt] = useState(0);
   const audioOn = state.audioName === camera.name;
   const muted = !audioOn;
+  // 壳里声音由 Dashboard 的 AudioBridge（纯音频 WebRTC）播放，MSE 播放器恒静音：
+  // 这样开/关声音不会重建视频播放器，画面不会闪。
+  const elementMuted = (HAS_SHELL || IS_TAURI) ? true : muted;
+  const playerMode = pickPlayerMode({ isTauri: IS_TAURI, hasShell: HAS_SHELL });
   const paused = state.paused.has(camera.name);
   const quality = state.meta[camera.name]?.quality || state.settings.quality || 'sd';
   const ptzSpec = usePtzProbe(camera.name);
@@ -295,8 +299,8 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
   // ready, because go2rtc may auto-mute when autoplay is initially blocked.
   useEffect(() => {
     const v = playerRef.current?.video;
-    if (v) v.muted = muted;
-  }, [muted, ready, camera.name]);
+    if (v) v.muted = elementMuted;
+  }, [elementMuted, ready, camera.name]);
 
   const shownError = status === 'timeout'
     ? explainStreamError('i/o timeout')
@@ -366,9 +370,9 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
               ref={playerRef}
               className="player-host"
               name={camera.name}
-              mode={pickPlayerMode({ isTauri: IS_TAURI, hasShell: HAS_SHELL })}
+              mode={playerMode}
               media="video,audio"
-              muted={muted}
+              muted={elementMuted}
               visibilityCheck={state.settings.keepAlive === false}
               contain={state.settings.display === 'fit' && !wall}
               reloadKey={`${attempt}:${state.reloadEpoch || 0}`}

@@ -4,6 +4,7 @@ import RoomSidebar from './RoomSidebar.jsx';
 import CameraGrid from './CameraGrid.jsx';
 import StatusBar from './StatusBar.jsx';
 import Viewer from './Viewer.jsx';
+import AudioBridge from './AudioBridge.jsx';
 import SettingsDrawer from './SettingsDrawer.jsx';
 import { AddCameraModal, ConfirmDialog, SortModal } from './Modals.jsx';
 import { useApp } from '../state/AppContext.jsx';
@@ -701,6 +702,8 @@ export default function Dashboard() {
       <ConfirmDialog message={confirm}
         onCancel={() => { setConfirm(''); setConfirmAction(null); }}
         onConfirm={() => { const a = confirmAction; setConfirm(''); setConfirmAction(null); a?.(); }} />
+      {/* 壳里：声音单独走一路纯音频 WebRTC，视频仍走 MSE，切音轨不动画面 */}
+      <AudioBridge name={state.audioName} />
       {/* Phones: wall mode hides every bar, and a browser tab has no Esc or
           system back button — keep one visible way out. */}
       {wall && (
