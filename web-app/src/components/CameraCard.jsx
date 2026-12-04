@@ -405,17 +405,15 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
           <div className="card-title" title={[displayName, camera.ip ? `IP ${camera.ip}` : '', mode, codec].filter(Boolean).join(' · ')}>
             {compact && status === 'live' && !paused && <i className="card-live-dot" aria-label="在线" />}
             <b>{displayName}</b>
-            {status === 'err' && errorText ? (
+            {(status === 'err' && errorText) || status === 'timeout' ? (
+              // 卡栏只放一个固定宽度的错误码徽标：完整原因/步骤在弹窗里看，
+              // 挤压标题或被裁成「E-201 摄像头无响应 ·…」都不再出现。
               <button type="button" className="card-sub err mono help-link"
-                title={`${shownError.reason}\n点击查看处理步骤`}
+                aria-label={`${shownError.code} ${shownError.short}，查看详情`}
+                title={`${shownError.title}：${shownError.reason}\n点击查看详情与处理步骤`}
                 onClick={() => { setHelpInfo(shownError); setHelpOpen(true); }}>
-                {shownError.code} {shownError.short} · 处理
-              </button>
-            ) : status === 'timeout' ? (
-              <button type="button" className="card-sub err mono help-link"
-                title={`${shownError.reason}\n点击查看处理步骤`}
-                onClick={() => { setHelpInfo(shownError); setHelpOpen(true); }}>
-                {shownError.code} 局域网超时 · 处理
+                {shownError.code}
+                {!compact && <span className="card-sub-label">{shownError.short}</span>}
               </button>
             ) : (
               <span className="card-ip mono">{camera.ip || ''}</span>
@@ -479,6 +477,7 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
       </div>
       <ErrorHelp
         info={helpOpen ? helpInfo : null}
+        cameraName={displayName}
         diagnosing={diagnosing}
         onClose={() => setHelpOpen(false)}
         onRetry={retry}

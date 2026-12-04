@@ -1,7 +1,7 @@
 import React from 'react';
 import { Button } from '@heroui/react';
 
-export default function ErrorHelp({ info, onClose, onRetry, onRelogin, onDiagnose, diagnosing = false }) {
+export default function ErrorHelp({ info, cameraName = '', onClose, onRetry, onRelogin, onDiagnose, diagnosing = false }) {
   if (!info) return null;
   return (
     <div className="help-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose?.(); }}>
@@ -11,6 +11,7 @@ export default function ErrorHelp({ info, onClose, onRetry, onRelogin, onDiagnos
           <button type="button" aria-label="关闭" onClick={onClose}>✕</button>
         </div>
         <h3>{info.title}</h3>
+        {cameraName && <p className="help-camera">{cameraName}</p>}
         <p className="help-reason">{info.reason}</p>
         <ol className="help-steps">{info.steps.map((step) => <li key={step}>{step}</li>)}</ol>
         {info.raw && (

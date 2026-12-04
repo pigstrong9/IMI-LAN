@@ -242,6 +242,8 @@ body.is-electron .viewer { -webkit-app-region: no-drag; }
 .card-bar .card-title b {
   color: var(--foreground); text-shadow: none; font-size: 12px; line-height: 1.2;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  /* 名字让位给固定宽度的错误徽标：名字可省略，徽标不许被裁 */
+  min-width: 0; flex: 0 1 auto;
 }
 .card-bar .card-title .card-ip {
   color: var(--muted); text-shadow: none; margin-top: 0; font-size: 10px; white-space: nowrap;
@@ -255,7 +257,23 @@ body.is-electron .viewer { -webkit-app-region: no-drag; }
   color: var(--muted); text-shadow: none; margin-top: 0; font-size: 10px;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.card-bar .card-title .card-sub.err { color: var(--danger); }
+/* 错误徽标：只放错误码（宽卡片带一句短语），完整内容点开弹窗看。
+   注意选择器要盖过 viewer.css 里 .card-sub.help-link 的「去边框/去底色」重置，
+   两者特异性相同、后者在包里更靠后。 */
+.card-bar .card-title .card-sub.err.help-link {
+  flex: none; max-width: 100%;
+  padding: 1px 7px;
+  border: 1px solid color-mix(in oklab, var(--danger) 45%, transparent);
+  border-radius: 999px;
+  background: var(--danger-soft);
+  color: var(--danger-soft-fg);
+  font-size: 9.5px; line-height: 1.55; letter-spacing: .02em;
+}
+/* 短语必须留在徽标内：.card-title span 的基础样式是 block，会把它挤到下一行 */
+.card-bar .card-title .card-sub.err .card-sub-label {
+  display: inline; margin: 0 0 0 4px; font-weight: 600; color: inherit;
+}
+.camera-card .card-title .card-sub.help-link:hover { text-decoration: none; filter: brightness(1.2); }
 .card-meta { flex: none; display: inline-flex; align-items: center; gap: 5px; font-size: 9.5px; color: var(--muted); white-space: nowrap; }
 .camera-grid[data-layout="3x2"] .card-rate,
 .camera-grid[data-layout="3x3"] .card-rate { display: none; }
