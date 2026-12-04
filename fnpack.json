@@ -65,6 +65,17 @@
               "size": 11926406
             }
           }
+        },
+        "2.1.1": {
+          "updated_at": "2026-12-04T23:30:00+08:00",
+          "changelog": "卡片错误信息改为错误码徽标与详情弹窗（弹层挂 body 不再被裁剪）；授权过期自动弹出扫码登录并修正 E-203 分类；手机端墙模式改纯拼接、双击进大屏、系统栏跟随主题；安卓壳用纯音频 WebRTC 补齐声音；macOS UI 适配原生规范。",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/pigstrong9/IMI-LAN/releases/download/v2.1.1/imi-lan_2.1.1_x86.fpk",
+              "sha256": "c194a9da575cd3689b02a04ea10e1927a2e69cc96a12a1c262ddff82a7354f30",
+              "size": 12231897
+            }
+          }
         }
       }
     }
