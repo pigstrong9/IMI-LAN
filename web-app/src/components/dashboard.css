@@ -50,6 +50,55 @@
 }
 .win-controls button:hover { background: var(--surface-2); color: var(--foreground); }
 .win-controls button.win-close:hover { background: #e81123; color: #fff; }
+
+/* macOS traffic lights: 12px filled circles at the LEFT edge of the header.
+   Glyphs stay invisible until the group is hovered, matching AppKit behaviour;
+   the three colours are Apple's official close/minimise/zoom colours. */
+.win-controls.mac { order: -1; gap: 8px; margin-left: 0; margin-right: 8px; }
+.win-controls.mac button {
+  width: 12px; height: 12px; padding: 0;
+  border: 0.5px solid rgba(0, 0, 0, .12);
+  border-radius: 50%;
+  display: grid; place-items: center;
+  color: rgba(0, 0, 0, .62);
+  transition: filter .15s;
+}
+.win-controls.mac button svg {
+  fill: none; stroke: currentColor; stroke-width: 1.6;
+  stroke-linecap: round; stroke-linejoin: round;
+  opacity: 0; transition: opacity .12s;
+}
+.win-controls.mac:hover button svg { opacity: 1; }
+.win-controls.mac .win-close { background: #ff5f57; }
+.win-controls.mac .win-min { background: #febc2e; }
+.win-controls.mac .win-max { background: #28c840; }
+.win-controls.mac .win-close:hover { background: #ff5f57; }
+.win-controls.mac .win-min:hover { background: #febc2e; }
+.win-controls.mac .win-max:hover { background: #28c840; }
+.win-controls.mac button:hover { filter: brightness(.9); }
+/* Desktop toolbar: transparent icon-only buttons, matching the native
+   macOS toolbar look. Text labels and chevrons are hidden but aria-label /
+   title remain on the buttons; mobile keeps full labels for touch targets. */
+body.is-electron .app-header .layout-trigger-btn,
+body.is-electron .app-header .add-camera-btn,
+body.is-electron .app-header .logout-btn {
+  width: 34px !important; min-width: 34px !important; height: 34px !important;
+  padding: 0 !important; border: 0 !important;
+  border-radius: var(--r-md) !important;
+  background: transparent !important; box-shadow: none !important;
+  color: var(--muted) !important; justify-content: center;
+}
+body.is-electron .app-header .layout-trigger-label,
+body.is-electron .app-header .layout-trigger-chevron,
+body.is-electron .app-header .add-camera-label { display: none !important; }
+body.is-electron .app-header .layout-trigger-btn:hover,
+body.is-electron .app-header .add-camera-btn:hover,
+body.is-electron .app-header .logout-btn:hover {
+  background: var(--surface-2) !important; color: var(--foreground) !important;
+}
+body.is-electron .app-header .add-camera-btn { color: var(--accent) !important; }
+body.is-electron .app-header .add-camera-btn:hover { color: var(--accent) !important; }
+
 body.is-electron .app-header { -webkit-app-region: drag; }
 body.is-electron .app-header button,
 body.is-electron .app-header .win-controls,

@@ -99,12 +99,36 @@ export default function AppHeader({
       </Button>
 
       {state.gateway && (
-        <Button isIconOnly variant="outline" size="sm" aria-label="退出登录" title="退出登录" onPress={logout}>
+        <Button isIconOnly variant="outline" size="sm" className="logout-btn" aria-label="退出登录" title="退出登录" onPress={logout}>
           <IconLogout size={16} />
         </Button>
       )}
 
-      {IMI_WIN && (
+      {IMI_WIN && (IMI_WIN.isMac ? (
+        /* macOS: native-style traffic lights on the LEFT (close / min / zoom).
+           Symbols stay hidden until the group is hovered, matching AppKit. */
+        <span className="win-controls mac" aria-label="窗口控制">
+          <button type="button" className="win-close" aria-label="关闭" title="关闭" onClick={() => IMI_WIN.close()}>
+            <svg viewBox="0 0 10 10" width="7" height="7" aria-hidden="true"><path d="M2.4 2.4l5.2 5.2M7.6 2.4l-5.2 5.2" /></svg>
+          </button>
+          <button type="button" className="win-min" aria-label="最小化" title="最小化" onClick={() => IMI_WIN.minimize()}>
+            <svg viewBox="0 0 10 10" width="7" height="7" aria-hidden="true"><path d="M2 5h6" /></svg>
+          </button>
+          <button
+            type="button"
+            className="win-max"
+            aria-label={maximized ? '还原' : '缩放'}
+            title={maximized ? '还原' : '缩放'}
+            onClick={() => IMI_WIN.maximize?.()}
+          >
+            {maximized ? (
+              <svg viewBox="0 0 10 10" width="7" height="7" aria-hidden="true"><path d="M2.5 3.5h4V2M7.5 6.5h-4V8" /></svg>
+            ) : (
+              <svg viewBox="0 0 10 10" width="7" height="7" aria-hidden="true"><path d="M3.5 2h4.5v4.5M6.5 8H2V3.5" /></svg>
+            )}
+          </button>
+        </span>
+      ) : (
         <span className="win-controls">
           <button type="button" aria-label="最小化" title="最小化" onClick={() => IMI_WIN.minimize()}>
             <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.3"><path d="M2 6h8" /></svg>
@@ -130,7 +154,7 @@ export default function AppHeader({
             <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7" /></svg>
           </button>
         </span>
-      )}
+      ))}
     </header>
   );
 }
