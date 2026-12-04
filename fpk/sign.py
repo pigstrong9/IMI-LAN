@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""用飞牛开发者中心签发的证书，对已有的 IMI-LAN .fpk 重新签名打包。
+
+背景：
+  fpk/build.py 自研 tar.gz 打包，产物不含 META-INF/ 签名块，
+  开发者中心会拒绝（"安装文件缺少可信签名信息"）。
+  官方要求用 fnpack 签名打包。本脚本把 build.py 的产物解包成
+  fnpack 标准项目目录，再调用 fnpack 签名，避免重写编译/归档逻辑。
+
+用法：
+  py -3.12 fpk/sign.py \
+    --key C:/Users/pigstrong/.fnos-signing/developer.key \
+    --cert C:/Users/pigstrong/.fnos-signing/developer.crt
+
+默认读取 fpk/dist/imi-lan_<manifest版本>_x86.fpk，
+输出覆盖同名的 .fpk（原包备份为 .unsigned.bak）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import io
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+FPK = ROOT / "fpk"
+DIST = FPK / "dist"
+
+
+def die(msg: str) -> None:
+    print(f"[sign] ERROR: {msg}", file=sys.stderr, flush=True)
+    raise SystemExit(1)
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--key", required=True, help="Developer private key (developer.key)")
+    ap.add_argument("--cert", required=True, help="Platform-issued certificate (developer.crt)")
+    ap.add_argument("--version", default=None, help="Override package version")
+    ap.add_argument("--fnpack", default=None, help="Path to fnpack 1.3.4+ executable")
+    args = ap.parse_args()
+
+    key = Path(args.key).resolve()
+    cert = Path(args.cert).resolve()
+    for name, p in (("key", key), ("cert", cert)):
+        if not p.is_file():
+            die(f"{name} not found: {p}")
+
+    fnpack = args.fnpack or str(ROOT / ".tmp-debug" / "fnpack-1.3.4-windows-amd64.exe")
+    if not Path(fnpack).is_file():
+        found = shutil.which(fnpack)
+        if not found:
+            die(f"fnpack not found: {fnpack}")
+
+    text = (FPK / "manifest").read_text(encoding="utf-8")
+    m = re.search(r"^version\s*=\s*(\S+)", text, flags=re.M)
+    if not m:
+        die("cannot read version from manifest")
+    version = args.version or m.group(1)
+
+    src = DIST / f"imi-lan_{version}_x86.fpk"
+    if not src.is_file():
+        die(f"unsigned package not found: {src}")
+
+    with tempfile.TemporaryDirectory(prefix="imi-lan-sign-") as td:
+        proj = Path(td)
+        (proj / "app").mkdir()
+
+        with tarfile.open(src, "r:gz") as tf:
+            payload = tf.extractfile("app.tgz").read()
+            for name in ("manifest", "ICON.PNG", "ICON_256.PNG"):
+                (proj / name).write_bytes(tf.extractfile(name).read())
+            for sub in ("cmd", "config", "wizard"):
+                for member in tf.getmembers():
+                    if member.name.startswith(sub + "/") and not member.isdir():
+                        target = proj / member.name
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_bytes(tf.extractfile(member).read())
+
+        with tarfile.open(fileobj=io.BytesIO(payload), mode="r:gz") as tf:
+            members = []
+            for member in tf.getmembers():
+                parts = Path(member.name).parts
+                if member.name.startswith("/") or ".." in parts:
+                    die(f"unsafe app.tgz member: {member.name}")
+                members.append(member)
+            try:
+                tf.extractall(proj / "app", members=members, filter="data")
+            except TypeError:
+                tf.extractall(proj / "app", members=members)
+
+        print(f"[sign] signing {src.name} with {cert.name}", flush=True)
+        res = subprocess.run(
+            [fnpack, "build", "--directory", str(proj), "--key", str(key), "--cert", str(cert)],
+            cwd=ROOT,
+        )
+        if res.returncode != 0:
+            die("fnpack build failed")
+
+        signed = ROOT / "imi-lan.fpk"
+        if not signed.is_file():
+            die(f"fnpack output not found: {signed}")
+
+        backup = src.with_suffix(".fpk.unsigned.bak")
+        if not backup.exists():
+            shutil.copy2(src, backup)
+            print(f"[sign] backup: {backup}", flush=True)
+        shutil.move(str(signed), str(src))
+
+    print(f"[sign] signed package: {src}", flush=True)
+    print(f"[sign] sha256: {__import__('hashlib').sha256(src.read_bytes()).hexdigest()}", flush=True)
+
+
+if __name__ == "__main__":
+    main()

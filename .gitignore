@@ -30,9 +30,11 @@ desktop/assets/icon.iconset/
 
 # Tauri 客户端已移除（2026-12-03），只保留 Electron 跨平台壳
 
-# fnOS fpk 构建产物与缓存
+# fnOS fpk 构建产物与缓存；开发者证书为平台签发私钥配套文件，绝不入库
 fpk/.build/
 fpk/dist/
+fpk/developer.crt
+fpk/gateway/gateway.exe
 
 # Android 构建产物与本地配置
 android/local.properties
@@ -69,3 +71,9 @@ web-app/.vite/
 web-app/.release-web/
 web-app/.verify/
 web.prev/
+
+# 真机测试截图缓存（含真实监控画面，绝不入库）与原始截图备份
+# original/ 是尺寸转换前的备份，含真实猫咪/家居画面；对外产物用 mock 画面
+.verify/
+.qoder/
+docs/screenshots/original/

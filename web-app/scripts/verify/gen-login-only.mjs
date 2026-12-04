@@ -1,0 +1,24 @@
+// 单独渲染登录场景（避免多实例共享 mock 的状态干扰）
+import { mkdirSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { startMock } from './mock-server.mjs';
+import { launch } from './edge.mjs';
+const APP = resolve(import.meta.dirname, '../..');
+const OUT = resolve(APP, '.verify', 'phone-scenes');
+mkdirSync(OUT, { recursive: true });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const mock = await startMock();
+const base = `http://127.0.0.1:${mock.webPort}/`;
+const api = (p) => fetch(`http://127.0.0.1:${mock.webPort}${p}`).then((r) => r.json());
+await api('/__mock/user?enabled=0');
+const s = await launch({ port: 9370, profileDir: resolve(OUT, 'pLogin'), url: base, width: 390, height: 844 });
+await s.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+await s.reload();
+await sleep(1800);
+await s.eval(`[...document.querySelectorAll('button')].find(e=>e.getAttribute('aria-label')==='添加摄像头')?.click()`);
+await s.waitFor('!!document.querySelector(".login-card")', 8000);
+await sleep(1400);
+const path = resolve(OUT, '03-login.png');
+await s.screenshot(path);
+console.log('03-login:', path, 'loginVisible:', await s.eval('!!document.querySelector(".login-card")'));
+await s.close(); if (mock.close) await mock.close(); process.exit(0);

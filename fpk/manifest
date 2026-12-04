@@ -1,7 +1,7 @@
 appname               = imi-lan
 version               = 2.1.0
 display_name          = IMI-LAN
-desc                  = 智能摄像头局域网直连，局域网内手机、平板、电视和电脑都能用浏览器观看。
+desc                  = 小米/米家摄像头局域网直连，局域网内手机、平板、电视和电脑都能用浏览器观看。
 platform              = x86
 source                = thirdparty
 maintainer            = pigstrong9
