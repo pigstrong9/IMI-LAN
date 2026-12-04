@@ -10,7 +10,7 @@ import { registerCardVideo, unregisterCardVideo } from '../lib/liveVideos.js';
 import { useApp } from '../state/AppContext.jsx';
 import { usePtzProbe } from '../state/useAppEngine.js';
 import { useZoom } from '../state/useZoom.js';
-import { copyDiagnostic, explainStreamError, recordStreamError } from '../lib/diagnostics.js';
+import { copyDiagnostic, explainStreamError, isAuthExpired, recordStreamError } from '../lib/diagnostics.js';
 import ErrorHelp from './ErrorHelp.jsx';
 
 // Scene placeholder while the real stream is connecting — mirrors the
@@ -150,6 +150,11 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
     setReady(false);
     setCodec('');
     unregisterCardVideo(camera.name, playerRef.current?.video);
+    // 凭据失效只能靠扫码恢复：通知 Dashboard 弹登录框（全局去重）。
+    // 同账号多摄像头会先后失败，事件本身由 Dashboard 侧节流。
+    if (isAuthExpired(info)) {
+      window.dispatchEvent(new CustomEvent('imi-auth-expired', { detail: { name: camera.name } }));
+    }
   }, [camera.name]);
 
   const handleMode = useCallback((text) => {
@@ -449,6 +454,10 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
         diagnosing={diagnosing}
         onClose={() => setHelpOpen(false)}
         onRetry={retry}
+        onRelogin={isAuthExpired(shownError) ? () => {
+          setHelpOpen(false);
+          window.dispatchEvent(new CustomEvent('imi-relogin'));
+        } : null}
         onDiagnose={async () => {
           setDiagnosing(true);
           await copyDiagnostic(state, toast);

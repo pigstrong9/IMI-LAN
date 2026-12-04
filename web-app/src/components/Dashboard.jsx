@@ -73,6 +73,11 @@ export default function Dashboard() {
   const [viewerChromeHidden, setViewerChromeHidden] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [addModal, setAddModal] = useState(null); // null | { step: 'login' } | { step: 'picker', sources }
+  const addModalRef = useRef(null);
+  addModalRef.current = addModal;
+  // 自动弹扫码每次页面生命周期只做一次：多摄像头会接连报 E-203，
+  // 用户关掉后也不该被反复打断；卡片上的「重新扫码」按钮仍可随时手动进入。
+  const authPromptedRef = useRef(false);
   const [showSort, setShowSort] = useState(false);
   const [confirm, setConfirm] = useState('');
   const [confirmAction, setConfirmAction] = useState(null);
@@ -130,6 +135,30 @@ export default function Dashboard() {
     window.addEventListener('imi-bg', onBg);
     return () => window.removeEventListener('imi-bg', onBg);
   }, [dispatch]);
+
+  // Auth expiry can only be recovered by scanning a new QR code. CameraCard
+  // reports E-203 here; open the login modal once, unless the user is already
+  // in an add/relogin flow. The in-card 「重新扫码」 button uses the second
+  // event so an explicit click is never swallowed by the dedupe guard.
+  useEffect(() => {
+    const onExpired = () => {
+      if (authPromptedRef.current || addModalRef.current) return;
+      authPromptedRef.current = true;
+      setShowSettings(false);
+      setAddModal({ step: 'login' });
+      toast('登录凭据已失效，请重新扫码', true);
+    };
+    const onRelogin = () => {
+      setShowSettings(false);
+      setAddModal({ step: 'login' });
+    };
+    window.addEventListener('imi-auth-expired', onExpired);
+    window.addEventListener('imi-relogin', onRelogin);
+    return () => {
+      window.removeEventListener('imi-auth-expired', onExpired);
+      window.removeEventListener('imi-relogin', onRelogin);
+    };
+  }, [toast]);
   useTvNav();
 
   // TV: put the D-pad somewhere useful once the first cards exist.
@@ -653,6 +682,7 @@ export default function Dashboard() {
         onClose={() => setAddModal(null)}
         onDone={() => {
           setAddModal(null);
+          authPromptedRef.current = false; // 重新登录后允许未来的过期事件再次提醒
           window.dispatchEvent(new CustomEvent('imi-refresh', { detail: { force: true } }));
           toast('已添加摄像头');
         }}

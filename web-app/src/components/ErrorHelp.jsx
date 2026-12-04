@@ -1,7 +1,7 @@
 import React from 'react';
 import { Button } from '@heroui/react';
 
-export default function ErrorHelp({ info, onClose, onRetry, onDiagnose, diagnosing = false }) {
+export default function ErrorHelp({ info, onClose, onRetry, onRelogin, onDiagnose, diagnosing = false }) {
   if (!info) return null;
   return (
     <div className="help-backdrop" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose?.(); }}>
@@ -20,7 +20,11 @@ export default function ErrorHelp({ info, onClose, onRetry, onDiagnose, diagnosi
           </details>
         )}
         <div className="help-actions">
-          {onRetry && <Button size="sm" variant="primary" onPress={onRetry}>重试</Button>}
+          {onRelogin ? (
+            <Button size="sm" variant="primary" onPress={onRelogin}>重新扫码</Button>
+          ) : onRetry ? (
+            <Button size="sm" variant="primary" onPress={onRetry}>重试</Button>
+          ) : null}
           {onDiagnose && <Button size="sm" variant="outline" isPending={diagnosing} onPress={onDiagnose}>复制诊断信息</Button>}
           <Button size="sm" variant="ghost" onPress={onClose}>知道了</Button>
         </div>

@@ -91,6 +91,14 @@ const DEVICE_RULES = [
   },
 ];
 
+// Stream errors that can only be fixed by re-authenticating. Kept as a named
+// constant so callers never have to duplicate the Chinese/English matching.
+export const AUTH_EXPIRED_CODE = 'E-203';
+
+export function isAuthExpired(info) {
+  return info?.code === AUTH_EXPIRED_CODE;
+}
+
 const ADD_RULES = [
   {
     code: 'E-110', short: '配置写入失败', title: '摄像头配置写入失败',
@@ -128,10 +136,13 @@ const STREAM_RULES = [
   },
   {
     code: 'E-203', short: '登录凭据失效', title: '摄像头登录凭据失效',
-    test: /401|unauthorized|token|credential|auth/i,
-    reason: '引擎保存的令牌已失效，通常是米家 App 里改过密码或账号在别处下线。',
+    // 引擎侧中文文案是「登录已失效（厂商要求二次验证），请重新扫码」，
+    // 纯英文正则会漏掉它并坠入 E-200 兜底，用户看不到重新登录入口。
+    test: /401|unauthorized|token|credential|auth|登录已失效|二次验证|重新扫码/i,
+    reason: '引擎保存的令牌已失效，通常是厂商要求二次验证（如米家 App 改过密码、账号在别处下线或风控触发）。',
     steps: [
-      '到「设置 → 切换账号 / 重新登录」重新扫码',
+      '点下方「重新扫码」用二维码重新登录',
+      '或到「设置 → 切换账号 / 重新登录」重新扫码',
       '重新登录后点「重新读取设备」刷新流地址',
     ],
   },
