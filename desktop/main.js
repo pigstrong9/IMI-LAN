@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Tray, Menu, dialog, shell, screen, ipcMain } = require('electron');
+const { app, BrowserWindow, Tray, Menu, dialog, shell, screen, ipcMain, nativeImage } = require('electron');
 const { spawn, execFile, execFileSync } = require('child_process');
 const path = require('path');
 const fs = require('fs');
@@ -626,7 +626,12 @@ function scheduleSave() {
 }
 
 function createTray() {
-  const icon = path.join(__dirname, 'assets', 'icon-32.png');
+  // macOS 菜单栏图标必须是单色模板（黑+透明），系统按菜单栏明暗自动反色；
+  // 用彩色带底色的 icon-32.png 会和旁边其它 App 的白色剪影图标格格不入。
+  const icon = IS_MAC
+    ? nativeImage.createFromPath(path.join(__dirname, 'assets', 'trayTemplate.png'))
+    : path.join(__dirname, 'assets', 'icon-32.png');
+  if (IS_MAC) icon.setTemplateImage(true);
   tray = new Tray(icon);
   tray.setToolTip('IMI-LAN');
   tray.setContextMenu(Menu.buildFromTemplate([
