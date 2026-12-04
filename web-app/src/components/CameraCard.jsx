@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Dropdown } from '@heroui/react';
 import VideoStreamElement, { pickPlayerMode } from '../player/VideoStreamElement.jsx';
 import { IS_TAURI, HAS_SHELL, IS_TV } from '../lib/platform.js';
@@ -475,22 +476,28 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
           )}
         </span>
       </div>
-      <ErrorHelp
-        info={helpOpen ? helpInfo : null}
-        cameraName={displayName}
-        diagnosing={diagnosing}
-        onClose={() => setHelpOpen(false)}
-        onRetry={retry}
-        onRelogin={isAuthExpired(shownError) ? () => {
-          setHelpOpen(false);
-          window.dispatchEvent(new CustomEvent('imi-relogin'));
-        } : null}
-        onDiagnose={async () => {
-          setDiagnosing(true);
-          await copyDiagnostic(state, toast);
-          setDiagnosing(false);
-        }}
-      />
+      {helpOpen && helpInfo && createPortal(
+        // 挂到 body：卡片自身是 overflow:hidden，悬停还有 translateY(-2px)，
+        // fixed 子元素会被这张卡片当作包含块并被裁掉——弹窗看起来就像「塞在
+        // 小窗口里」。门户到 body 后才是真正的全屏弹层。
+        <ErrorHelp
+          info={helpInfo}
+          cameraName={displayName}
+          diagnosing={diagnosing}
+          onClose={() => setHelpOpen(false)}
+          onRetry={retry}
+          onRelogin={isAuthExpired(shownError) ? () => {
+            setHelpOpen(false);
+            window.dispatchEvent(new CustomEvent('imi-relogin'));
+          } : null}
+          onDiagnose={async () => {
+            setDiagnosing(true);
+            await copyDiagnostic(state, toast);
+            setDiagnosing(false);
+          }}
+        />,
+        document.body,
+      )}
     </article>
   );
 }
