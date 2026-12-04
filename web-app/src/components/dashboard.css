@@ -155,8 +155,6 @@ body.is-electron .viewer { -webkit-app-region: no-drag; }
 }
 /* Wall-mode shortcut only exists in the phone bottom bar (see ≤640px block). */
 .sidebar-wall-btn { display: none; }
-/* Floating escape hatch for wall mode on touch screens (no Esc / back hook). */
-.wall-exit { display: none; }
 .sidebar-actions {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
@@ -201,7 +199,7 @@ body.is-electron .viewer { -webkit-app-region: no-drag; }
   box-shadow: var(--shadow-lg);
   transform: translateY(-2px);
 }
-.card-media { position: relative; flex: 1; min-height: 0; background: #05080b; overflow: hidden; }
+.card-media { position: relative; flex: 1; min-height: 0; background: #05080b; overflow: hidden; touch-action: manipulation; }
 .card-zoom-surface { position: absolute; inset: 0; }
 .player-host { position: absolute !important; inset: 0; z-index: 1; }
 .card-title b { display: block; font-size: 12.5px; font-weight: 650; text-shadow: 0 1px 4px rgba(0,0,0,.6); }
@@ -506,21 +504,21 @@ body.is-electron .viewer { -webkit-app-region: no-drag; }
 .app-shell.wall .camera-grid:not(.fit) .camera-card { height: 100%; min-height: 0; border-radius: 0; }
 .app-shell.wall .camera-grid:not(.fit) .card-media { flex: 1 1 auto; aspect-ratio: auto; min-height: 0; }
 
-/* Wall mode has no chrome: one floating button to get back out. Shown on
-   portrait AND landscape phones (a browser tab has no Esc / back button). */
-@media (max-width: 640px), (pointer: coarse) and (max-height: 520px) {
-  .wall-exit {
-    position: fixed; z-index: 1200;
-    top: calc(12px + var(--inset-top));
-    right: calc(12px + var(--inset-right));
-    width: 40px; height: 40px;
-    display: grid; place-items: center;
-    border: 1px solid rgba(255,255,255,.22); border-radius: 50%;
-    background: rgba(10,10,12,.55); color: #fff;
-    backdrop-filter: blur(8px);
-  }
-  .wall-exit:active { background: rgba(40,40,46,.75); }
+/* Wall mode has no chrome at all, so this floating button is the only in-app
+   way out (Esc / system back also work). It is rendered only while wall is
+   true, so it must be visible on every platform — a tablet has neither a
+   keyboard nor the phone bottom bar. */
+.wall-exit {
+  position: fixed; z-index: 1200;
+  top: calc(12px + var(--inset-top));
+  right: calc(12px + var(--inset-right));
+  width: 40px; height: 40px;
+  display: grid; place-items: center;
+  border: 1px solid rgba(255,255,255,.22); border-radius: 50%;
+  background: rgba(10,10,12,.55); color: #fff;
+  backdrop-filter: blur(8px);
 }
+.wall-exit:active { background: rgba(40,40,46,.75); }
 
 /* The header room trigger and its menu are navigation, not form controls:
    the browser focus ring reads as a stray blue box on touch. */

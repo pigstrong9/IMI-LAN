@@ -571,16 +571,17 @@ export default function Dashboard() {
   const viewerListRef = useRef(viewerList);
   viewerListRef.current = viewerList;
 
-  // Phones open the viewer from a single tap, so land with the chrome visible
-  // (no hidden exit on touch). Desktop keeps the double-click → immersive path.
+  // Phones/touch devices open the viewer with a double tap, then reveal/hide the
+  // chrome by a single tap, so they must land with the chrome visible (no hidden
+  // exit on touch). Desktop keeps the double-click → immersive path.
   const phoneRef = useRef(phone);
   phoneRef.current = phone;
   const openViewer = useCallback((cam, source = 'button') => {
     const idx = viewerListRef.current.findIndex((c) => c.name === cam.name);
     if (idx < 0) return;
     setViewerPtz(false);
-    // TV has no touch to reveal hidden chrome, and phones open the viewer with a
-    // single tap — both must land with the toolbar visible.
+    // TV has no touch to reveal hidden chrome, and touch devices land with the
+    // toolbar visible — both must not enter the immersive path.
     setViewerChromeHidden(!IS_TV && source === 'surface' && !phoneRef.current);
     setViewerCam(cam.name);
     setViewerIndex(idx);
@@ -608,32 +609,42 @@ export default function Dashboard() {
     : `${scopedOnlineCount}/${scopedCameras.length} 在线 · ${slotHint}`;
 
   return (
+    // 墙模式只留画面：工具栏在 wall 时直接不渲染，而不是靠 CSS 隐藏。
+    // 真机反馈过「进了墙模式还是横屏桌面界面」——那份安装包里的 app.js 比
+    // style.css 新（有 wall-exit 按钮但卡栏/侧栏还在），只靠样式表取胜就会被
+    // 旧 CSS 拖回去。不渲染 + 内联 grid 列数，不依赖任何样式表版本。
     <div className={`app-shell${wall ? ' wall' : ''}${state.settings.pinCardControls === false ? ' no-pin' : ''}`}>
-      <AppHeader
-        title={headerTitle}
-        subtitle={headerSubtitle}
-        rooms={headerRooms}
-        activeRoom={state.settings.scope === 'all' ? '' : roomLabel(state, state.settings.single || '')}
-        onSelectRoom={selectRoom}
-        onAdd={openAdd}
-        onLayoutChange={(next) => toast(`已切换为${LAYOUT_LABELS[next] || next}`)}
-      />
-      <div className="app-body">
-        <RoomSidebar
-          cameras={camerasWithState}
+      {!wall && (
+        <AppHeader
+          title={headerTitle}
+          subtitle={headerSubtitle}
+          rooms={headerRooms}
+          activeRoom={state.settings.scope === 'all' ? '' : roomLabel(state, state.settings.single || '')}
           onSelectRoom={selectRoom}
-          showSort={effectiveLayout !== '1x1'}
-          onSort={() => setShowSort(true)}
-          wall={wall}
-          onToggleWall={toggleWall}
-          onSettings={() => setShowSettings(true)}
-          hasUpdate={!!updateInfo?.available}
+          onAdd={openAdd}
+          onLayoutChange={(next) => toast(`已切换为${LAYOUT_LABELS[next] || next}`)}
         />
+      )}
+      <div className="app-body" style={wall ? { gridTemplateColumns: '1fr' } : undefined}>
+        {!wall && (
+          <RoomSidebar
+            cameras={camerasWithState}
+            onSelectRoom={selectRoom}
+            showSort={effectiveLayout !== '1x1'}
+            onSort={() => setShowSort(true)}
+            wall={wall}
+            onToggleWall={toggleWall}
+            onSettings={() => setShowSettings(true)}
+            hasUpdate={!!updateInfo?.available}
+          />
+        )}
         <section className={`stage${effectiveLayout === '1x1' ? ' single' : ''}`}>
-          <div className="stage-head">
-            <h1>{title}</h1>
-            <p>{scopedCameras.length} 台设备 · {scopedOnlineCount} 台在线 · {slotHint}</p>
-          </div>
+          {!wall && (
+            <div className="stage-head">
+              <h1>{title}</h1>
+              <p>{scopedCameras.length} 台设备 · {scopedOnlineCount} 台在线 · {slotHint}</p>
+            </div>
+          )}
           <div className="stage-body" ref={stageBodyRef}>
             <CameraGrid
               cameras={visible}
@@ -647,7 +658,7 @@ export default function Dashboard() {
               onQuality={changeCameraQuality}
             />
           </div>
-          <StatusBar onlineCount={onlineCount} totalCount={camerasWithState.length} streamCount={camerasWithState.length} />
+          {!wall && <StatusBar onlineCount={onlineCount} totalCount={camerasWithState.length} streamCount={camerasWithState.length} />}
         </section>
       </div>
 

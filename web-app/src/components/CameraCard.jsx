@@ -60,7 +60,7 @@ function Signal({ level = 0, ip = '', rate = null }) {
   );
 }
 
-function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, onQuality, onOpenPtz, demo = false }) {
+function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChange, onDelete, onQuality, onOpenPtz, demo = false }) {
   const { toast, state, dispatch } = useApp();
   const playerRef = useRef(null);
   const [status, setStatus] = useState('connecting'); // connecting | live | err | timeout
@@ -105,27 +105,51 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
   const displayName = state.meta[camera.name]?.name || camera.name;
   const togglePause = () => dispatch({ type: 'paused', name: camera.name, add: !paused });
 
-  // Desktop: double-click opens. Touch: a single tap opens, but only when the
-  // finger didn't travel (scrolling the feed / swiping cameras must not open).
+  // 进入大屏统一要求双击：桌面用 dblclick，触屏「快速点两下」。
+  // 原先触屏单击即打开，滚动列表时手指一滑就跳进全屏查看器；README 与落地页
+  // 一直写的是「双击任意画面进入大屏」，这里按文档口径收敛手势。
+  // 触屏走 touchstart/touchend 自行配对，不用合成 click：WebView 里 dblclick
+  // 不可靠，click 还可能被双指缩放/双击缩放吞掉（.card-media 已加
+  // touch-action:manipulation 关掉双击缩放）。
+  const DOUBLE_TAP_MS = 320;
+  const TAP_MOVE_PX = 12;
+  const TAP_LONG_MS = 400;
+  const lastTapRef = useRef(0);
+  const openedAtRef = useRef(0);
   const openFromSurface = (e) => {
     if (zoomOn || cardZoomed) return;
     if (e?.target?.closest?.('button, .card-actions, .paused-mask, .zoom-hud')) return;
+    // 触屏双击已经打开过：忽略浏览器随后补发的 dblclick，避免重复进入。
+    if (Date.now() - openedAtRef.current < 500) return;
+    openedAtRef.current = Date.now();
     onOpen?.(camera, 'surface');
   };
   const touchStartRef = useRef(null);
   const handleTouchStart = (e) => {
     const t = e.touches?.[0];
-    touchStartRef.current = t ? { x: t.clientX, y: t.clientY } : null;
+    touchStartRef.current = t ? { x: t.clientX, y: t.clientY, at: Date.now() } : null;
   };
-  const handleTouchTap = (e) => {
+  const handleTouchEnd = (e) => {
     if (zoomOn || cardZoomed) return;
     if (e?.target?.closest?.('button, .card-actions, .paused-mask, .zoom-hud')) return;
-    if (typeof matchMedia === 'undefined' || !matchMedia('(pointer: coarse)').matches) return;
     const s = touchStartRef.current;
     touchStartRef.current = null;
+    if (!s) return;
     const t = e.changedTouches?.[0];
-    if (s && t && Math.hypot(t.clientX - s.x, t.clientY - s.y) > 12) return;
-    onOpen?.(camera, 'surface');
+    const multiTouch = (e.touches?.length || 0) > 0 || (e.changedTouches?.length || 0) > 1;
+    const travelled = t ? Math.hypot(t.clientX - s.x, t.clientY - s.y) : 0;
+    // 拖动（滚动列表 / 平移画面）、长按、双指都不算点击。
+    if (multiTouch || travelled > TAP_MOVE_PX || Date.now() - s.at > TAP_LONG_MS) {
+      lastTapRef.current = 0;
+      return;
+    }
+    const now = Date.now();
+    if (now - lastTapRef.current < DOUBLE_TAP_MS) {
+      lastTapRef.current = 0;
+      openFromSurface(e);
+      return;
+    }
+    lastTapRef.current = now;
   };
 
   const retry = useCallback(() => {
@@ -335,7 +359,7 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
   return (
     <article className={`camera-card${status === 'live' ? ' live' : ''}${paused ? ' paused' : ''}`} data-name={camera.name}>
       <div ref={zoomSurfaceRef} className="card-media" {...tvMedia} onDoubleClick={openFromSurface}
-        onTouchStart={handleTouchStart} onClick={handleTouchTap}>
+        onTouchStart={handleTouchStart} onTouchEnd={handleTouchEnd}>
         <div ref={zoomTargetRef} className="card-zoom-surface">
           {!demo && !paused && (
             <VideoStreamElement
@@ -346,7 +370,7 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
               media="video,audio"
               muted={muted}
               visibilityCheck={state.settings.keepAlive === false}
-              contain={state.settings.display === 'fit'}
+              contain={state.settings.display === 'fit' && !wall}
               reloadKey={`${attempt}:${state.reloadEpoch || 0}`}
               onStatus={handleStatus}
               onMode={handleMode}
@@ -372,7 +396,7 @@ function CameraCard({ camera, compact = false, onOpen, onStateChange, onDelete, 
         )}
       </div>
 
-      <div className="card-bar">
+      <div className="card-bar" style={wall ? { display: 'none' } : undefined}>
         <div className="card-info">
           <div className="card-title" title={[displayName, camera.ip ? `IP ${camera.ip}` : '', mode, codec].filter(Boolean).join(' · ')}>
             {compact && status === 'live' && !paused && <i className="card-live-dot" aria-label="在线" />}

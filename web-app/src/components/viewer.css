@@ -164,10 +164,31 @@
 .ptz-pad .ptz-hub i { width: 7px; height: 7px; border-radius: 50%; background: rgba(255,255,255,.5); }
 
 @media (max-width: 900px) {
-  .viewer-top { padding: 12px; flex-wrap: wrap; }
-  .viewer-actions { margin-left: 0; width: 100%; overflow-x: auto; }
+  .viewer-top { padding: 12px; flex-wrap: wrap; row-gap: 8px; }
+  /* 动作条按内容撑开并跟随标题左对齐。原先的 width:100% 会让胶囊横贯整条
+     顶栏，手机横屏全屏（可视宽度 ~900px 以内）时右侧留出一大片死区，
+     看起来像被拉长。内容更宽时才收缩并横向滚动。 */
+  .viewer-actions {
+    margin-left: 0;
+    width: auto;
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+  }
+  .viewer-actions::-webkit-scrollbar { display: none; }
   .viewer-hint { display: none; }
   .ptz-pad { left: 12px; bottom: 66px; width: 112px; height: 112px; }
+}
+
+/* 手机横屏全屏：画面高度紧张，标题与动作条并成一行（标题超长省略），
+   避免两行 chrome 压掉有效画面，也避免动作条被拉伸。 */
+@media (max-width: 900px) and (orientation: landscape) {
+  .viewer-top { flex-wrap: nowrap; gap: 8px; padding: 8px 12px 20px; }
+  .viewer-title { flex: 1 1 auto; min-width: 0; }
+  .viewer-title b { overflow: hidden; text-overflow: ellipsis; }
+  .viewer-title .model-chip { display: none; }
+  .viewer-actions { flex: 0 0 auto; margin-left: auto; overflow: visible; }
 }
 
 /* Modals: settings drawer / sort / confirm / login */
@@ -178,7 +199,7 @@
   padding: 20px;
 }
 .settings-drawer {
-  width: min(560px, 96vw); max-height: min(84vh, 760px);
+  width: min(560px, 100%); max-height: min(84vh, 760px);
   display: flex; flex-direction: column;
   background: var(--overlay); color: var(--overlay-foreground);
   border: 1px solid var(--border); border-radius: var(--r-2xl);
@@ -215,10 +236,10 @@
 .link-btn { border: 0; background: transparent; color: var(--accent); font-size: 12px; cursor: pointer; }
 .muted { color: var(--muted); } .small { font-size: 10.5px; }
 
-.modal-card { width: min(440px, 96vw); background: var(--overlay); color: var(--overlay-foreground); border: 1px solid var(--border); border-radius: var(--r-2xl); padding: 22px; box-shadow: 0 24px 70px rgba(0,0,0,.45); }
+.modal-card { width: min(440px, 100%); background: var(--overlay); color: var(--overlay-foreground); border: 1px solid var(--border); border-radius: var(--r-2xl); padding: 22px; box-shadow: 0 24px 70px rgba(0,0,0,.45); }
 .confirm-card p { margin: 0 0 18px; font-size: 13px; line-height: 1.6; }
 .confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
-.sort-card { width: min(480px, 96vw); }
+.sort-card { width: min(480px, 100%); }
 .sort-head { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 12px; }
 .sort-head h2 { margin: 4px 0 0; font-size: 17px; }
 .sort-head button { margin-left: auto; }
@@ -231,7 +252,7 @@
 .sort-arrows { display: flex; gap: 3px; }
 .sort-arrows button { width: 26px; height: 26px; border: 0; border-radius: var(--r-md); background: var(--surface-2); color: var(--foreground); }
 .sort-arrows button:disabled { opacity: .35; }
-.login-card { width: min(420px, 96vw); }
+.login-card { width: min(420px, 100%); }
 .qr-pane { display: grid; place-items: center; gap: 12px; padding: 16px 0; }
 .qr-frame { width: 180px; height: 180px; display: grid; place-items: center; background: #fff; border-radius: var(--r-xl); overflow: hidden; }
 .qr-frame img { width: 100%; height: 100%; object-fit: contain; }
@@ -277,7 +298,7 @@
 .viewer-slow { position: absolute; left: 50%; bottom: 18%; transform: translateX(-50%); z-index: 5; padding: 7px 14px; border-radius: 999px; background: rgba(0,0,0,.62); color: #fff; font-size: 11.5px; }
 
 /* add-camera: region + device picker */
-.login-card.picker { width: min(560px, 96vw); }
+.login-card.picker { width: min(560px, 100%); }
 .login-region-row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; font-size: 12px; color: var(--muted); }
 .login-region-row select { min-height: 32px; padding: 0 8px; border-radius: var(--r-md); border: 1px solid var(--border); background: var(--field-background); color: var(--foreground); }
 .device-pick { display: flex; flex-direction: column; gap: 10px; }
@@ -298,7 +319,7 @@
 .inline-error { padding: 10px 12px; border: 1px solid var(--danger-soft); border-radius: var(--r-lg); background: var(--danger-soft); }
 .inline-error p { margin: 0 0 6px; font-size: 11.5px; line-height: 1.6; color: var(--danger-soft-fg); }
 .help-backdrop { position: fixed; inset: 0; z-index: 2600; display: grid; place-items: center; padding: 18px; background: rgba(0,0,0,.6); }
-.help-card { width: min(480px, 96vw); max-height: 84vh; overflow: auto; padding: 20px; border: 1px solid var(--border); border-radius: var(--r-2xl); background: var(--overlay); color: var(--overlay-foreground); box-shadow: 0 24px 70px rgba(0,0,0,.45); }
+.help-card { width: min(480px, 100%); max-height: 84vh; overflow: auto; padding: 20px; border: 1px solid var(--border); border-radius: var(--r-2xl); background: var(--overlay); color: var(--overlay-foreground); box-shadow: 0 24px 70px rgba(0,0,0,.45); }
 .help-head { display: flex; align-items: center; justify-content: space-between; }
 .help-code { padding: 3px 8px; border-radius: 999px; background: var(--danger-soft); color: var(--danger-soft-fg); font-size: 11px; }
 .help-head button { border: 0; background: transparent; color: var(--muted); font-size: 15px; cursor: pointer; }

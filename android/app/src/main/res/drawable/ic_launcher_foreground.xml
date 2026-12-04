@@ -1,17 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 与桌面端 icon.png 一致的光圈图标：青绿圆环 + 蓝色中心点 -->
+<!-- 与桌面端 icon.png 一致的光圈图标：青绿圆环 + 蓝色中心点。
+
+     自适应图标（adaptive-icon）的 108dp 画布只有中间 72dp 会被启动器显示，
+     外侧 18dp 属于会被裁掉的出血区。原始几何是「圆环外径 66dp」——放到 108
+     画布上等于占满可视区 92%，在三星 / 原生启动器里圆环会顶到图标边缘，
+     比 iOS / 网页图标满得多。这里用 0.727 缩放到 48dp 直径（可视区 ~67%），
+     与 icon-512.png 的留白比例对齐。 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- 外环：外圆 + 内圆用 evenOdd 挖空，透出背景层颜色 -->
-    <path
-        android:fillColor="#38D39F"
-        android:fillType="evenOdd"
-        android:pathData="M54,21 a33,33 0 1,0 0,66 a33,33 0 1,0 0,-66 z M54,34.9 a19.1,19.1 0 1,1 0,38.2 a19.1,19.1 0 1,1 0,-38.2 z" />
-    <path
-        android:fillColor="#22B8CF"
-        android:pathData="M54,48.34 a5.66,5.66 0 1,1 0,11.32 a5.66,5.66 0 1,1 0,-11.32 z" />
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.727"
+        android:scaleY="0.727">
+
+        <!-- 外环：外圆 + 内圆用 evenOdd 挖空，透出背景层颜色 -->
+        <path
+            android:fillColor="#38D39F"
+            android:fillType="evenOdd"
+            android:pathData="M54,21 a33,33 0 1,0 0,66 a33,33 0 1,0 0,-66 z M54,34.9 a19.1,19.1 0 1,1 0,38.2 a19.1,19.1 0 1,1 0,-38.2 z" />
+        <path
+            android:fillColor="#22B8CF"
+            android:pathData="M54,48.34 a5.66,5.66 0 1,1 0,11.32 a5.66,5.66 0 1,1 0,-11.32 z" />
+    </group>
 </vector>

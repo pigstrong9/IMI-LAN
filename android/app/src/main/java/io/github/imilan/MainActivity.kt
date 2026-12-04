@@ -56,6 +56,12 @@ class MainActivity : Activity() {
     private var customView: View? = null
     private var customCallback: WebChromeClient.CustomViewCallback? = null
     private var immersive = false
+    /**
+     * 网页推过来的「实际生效的外观」。退出全屏 / 转屏后不能再用 isNightMode() 猜：
+     * 手动暗色的页面配上浅色系统，猜出来就是白底深图标，和暗色页面拼成黑白两块
+     * （墙模式 / 单路全屏横屏回来时的真机反馈）。null 表示网页还没推过。
+     */
+    @Volatile private var chromeDark: Boolean? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var dnsCheckToken = 0
 
@@ -239,9 +245,11 @@ class MainActivity : Activity() {
         lockOrientationForFormFactor()
         val night = (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
-        // 已经挂上网页时不要自己算：网页若是「手动暗色」，推过去之后它会用
-        // setDarkChrome 回推真实外观，这里先按系统算反而会闪一帧错误底色。
-        if (!loaded) applyDarkChrome(night)
+        // 转屏（横屏墙模式 / 大屏退回竖屏）会重放一次主题的 statusBarColor，
+        // 网页的「手动暗色」就会变回浅色条，和页面拼成黑白两块。网页推过外观
+        // 就按它补一次；没推过（还没挂页面）才按系统算，免得闪一帧错误底色。
+        val known = chromeDark
+        if (known != null) applyDarkChrome(known) else if (!loaded) applyDarkChrome(night)
         if (::web.isInitialized) {
             // WebView 的 prefers-color-scheme 在「自己处理 uiMode」时不一定跟着变，
             // 所以把壳的判定直接推给网页，网页拿这个值时会优先于 matchMedia。
@@ -565,21 +573,23 @@ class MainActivity : Activity() {
     private fun showSystemBars() {
         immersive = false
         if (::root.isInitialized) root.requestApplyInsets()
+        // 网页已经推过外观就用网页的；没有才退回系统深浅色。
+        val dark = chromeDark ?: isNightMode()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.insetsController?.show(WindowInsets.Type.systemBars())
-            applyDarkChrome(isNightMode())
+            applyDarkChrome(dark)
         } else {
             @Suppress("DEPRECATION")
             // 退出全屏时不能把浅色状态栏图标的 flag 一起冲掉，
             // 否则 Android 6-10 上亮色主题会变成白底白图标。
-            val light = if (!isNightMode()) View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR else 0
+            val light = if (!dark) View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR else 0
             window.decorView.systemUiVisibility = (
                 View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                     or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                     or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
                     or light
                 )
-            applyDarkChrome(isNightMode())
+            applyDarkChrome(dark)
         }
     }
 
@@ -682,6 +692,8 @@ class MainActivity : Activity() {
          */
         @JavascriptInterface
         fun setDarkChrome(night: Boolean) {
+            // 记住网页的外观：退出沉浸（showSystemBars）时用它还原，别再按系统猜。
+            chromeDark = night
             runOnUiThread { applyDarkChrome(night) }
         }
     }

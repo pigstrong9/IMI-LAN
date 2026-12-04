@@ -94,6 +94,15 @@ export default function CameraGrid({ cameras, layout, wall = false, onOpen, onOp
         '--grid-rows': rows,
         '--card-ar': ar,
         ...(fit && fitW ? { gridTemplateColumns: `repeat(${cols}, ${fitW}px)` } : null),
+        // 墙模式：列数/行数直接内联，别让旧样式表或「适应」设置把拼接拆开。
+        ...(wall ? {
+          display: 'grid',
+          gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
+          gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`,
+          gap: '4px',
+          padding: 0,
+          overflow: 'hidden',
+        } : null),
       }}
     >
       {cameras.map((cam) => (
@@ -101,6 +110,7 @@ export default function CameraGrid({ cameras, layout, wall = false, onOpen, onOp
           key={cam.name}
           camera={cam}
           compact={layout !== '1x1'}
+          wall={wall}
           onOpen={onOpen}
           onOpenPtz={onOpenPtz}
           onStateChange={onCardState}
