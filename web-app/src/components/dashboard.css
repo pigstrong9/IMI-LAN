@@ -367,14 +367,16 @@ body.is-electron .viewer { -webkit-app-region: no-drag; }
 .sub-dot.err { background: var(--danger); }
 
 /* ===================================================================
-   Phone layout (≤640px)
+   Phone layout (≤640px, coarse pointer)
    Phones are portrait-locked by the APK shell and get a fixed structure:
    [logo] [room menu ▾ / 在线数]        [+]
    16:9 cards in one scrolling column (every camera, no window setting)
    [静音] [墙模式] [设置] at the bottom.
+   The coarse-pointer gate keeps TV boxes off this block: a 720p box
+   reports 640×360dp, and remote-only screens must keep the 10-foot UI.
    Tablet (coarse pointer, ≥641px) and desktop rules are untouched.
    =================================================================== */
-@media (max-width: 640px) {
+@media (max-width: 640px) and (pointer: coarse) {
   .app-shell {
     /* 100dvh keeps the bottom bar visible under mobile browser chrome;
        100vh is the fallback for WebViews without dvh support. */

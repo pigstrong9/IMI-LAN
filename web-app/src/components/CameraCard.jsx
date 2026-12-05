@@ -312,7 +312,7 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
   // of read at render time so the behavior flips live with the CSS breakpoint.
   useEffect(() => {
     if (typeof matchMedia === 'undefined') return undefined;
-    const mq = matchMedia('(max-width: 640px)');
+    const mq = matchMedia('(max-width: 640px) and (pointer: coarse)');
     const sync = (e) => setPhoneNarrow(e.matches);
     sync(mq);
     mq.addEventListener?.('change', sync);

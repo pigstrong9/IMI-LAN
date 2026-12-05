@@ -3,7 +3,6 @@ package io.github.imilan
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.UiModeManager
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
@@ -19,6 +18,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.view.InputDevice
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -147,22 +147,28 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 手机固定竖屏，平板跟随传感器。
+     * 手机固定竖屏，平板跟随传感器，电视/盒子固定横屏。
      * 判定用 smallestScreenWidthDp（与网页 IS_PHONE 的 600dp 阈值一致）：
      * 手机横屏看竖屏布局本来就不成立，之前还会在横屏后留下系统栏白条。
+     * 电视盒子的短边常只有 540dp（1080p @ 320dpi），不能按平板/手机那套
+     * 宽度规则处理——锁成竖屏会被系统塞进中间的竖屏小窗（真机反馈）。
      * 只在形态真的变了（折叠屏展开/合上）才重设：每次旋转都重设会把
      * 沉浸视图通过 IMIShell.setOrientation 请求的横屏锁抢回去。
      */
-    private var tabletForm: Boolean? = null
+    private var formKey: String? = null
 
     private fun lockOrientationForFormFactor() {
-        val tablet = resources.configuration.smallestScreenWidthDp >= 600
-        if (tabletForm == tablet) return
-        tabletForm = tablet
-        requestedOrientation = if (tablet) {
-            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        val key = when {
+            isTvDevice() -> "tv"
+            resources.configuration.smallestScreenWidthDp >= 600 -> "tablet"
+            else -> "phone"
+        }
+        if (formKey == key) return
+        formKey = key
+        requestedOrientation = when (key) {
+            "tv" -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            "tablet" -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
     }
 
@@ -224,14 +230,26 @@ class MainActivity : Activity() {
         (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
             Configuration.UI_MODE_NIGHT_YES
 
-    /** Android TV, leanback launcher or a TV-box UI mode. */
-    private fun isTvDevice(): Boolean {
-        // Some tablets declare leanback; a touchscreen always means handheld.
-        if (packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)) return false
-        if (packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)) return true
-        if (packageManager.hasSystemFeature(PackageManager.FEATURE_TELEVISION)) return true
-        val uiMode = getSystemService(UiModeManager::class.java)
-        return uiMode?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+    /**
+     * 遥控/键鼠操作的大屏（电视、盒子、投影）套 TV 皮肤。
+     * 只看有没有真实的触摸输入：部分平板会误报 leanback，而国产盒子
+     * （小米等）又常常不声明 leanback / television，UiMode 也可能不是
+     * TELEVISION，PackageManager 的特性位两边都不可靠。
+     */
+    private fun isTvDevice(): Boolean = !hasTouchscreen()
+
+    private fun hasTouchscreen(): Boolean = try {
+        var found = false
+        for (id in InputDevice.getDeviceIds()) {
+            val device = InputDevice.getDevice(id) ?: continue
+            if (!device.isVirtual && (device.sources and InputDevice.SOURCE_TOUCHSCREEN) != 0) {
+                found = true
+                break
+            }
+        }
+        found
+    } catch (_: Throwable) {
+        packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
     }
 
     /**

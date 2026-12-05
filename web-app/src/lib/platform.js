@@ -28,9 +28,11 @@ export const PREFER_SD = !!(window.IMIAndroid?.preferSD?.());
 // Android shell injects IMIShell; page fullscreen hides the system bars.
 export const HAS_SHELL = !!(window.IMIShell?.setFullscreen);
 
-// Android TV / TV box: leanback or television UI mode. `?tv=1` forces it for
-// desktop testing of the D-pad focus layer and 10-foot styles. Touch devices
-// never get the TV skin (some tablets report leanback by mistake).
+// Android TV / TV box: remote-first screens. The shell reports them by input
+// hardware (no touch), not by leanback/uiMode flags — many Chinese boxes omit
+// those. `?tv=1` forces TV mode for desktop testing of the D-pad focus layer
+// and 10-foot styles. Touch devices never get the TV skin (some tablets report
+// leanback by mistake).
 export const IS_TV = resolveTvMode({
   forced: params.get('tv') === '1',
   shellTv: !!(window.IMIShell?.isTv?.()),
@@ -46,7 +48,10 @@ if (HAS_SHELL) document.documentElement.classList.add('shell-inset');
 // by the shell, tablets keep the desktop-ish layout and may rotate.
 // < 600dp on the short side (≈ every phone, incl. foldables folded) is a phone;
 // ≥ 600dp (7"+) is a tablet, matching Android's smallestScreenWidthDp rule.
+// A detected TV is never a phone: TV boxes on monitors often report a small
+// short side (1080p @ 320dpi = 960×540dp) but need the 10-foot layout.
 export const IS_PHONE = (() => {
+  if (IS_TV) return false;
   try {
     if (typeof matchMedia !== 'undefined' && !matchMedia('(pointer: coarse)').matches) return false;
     const w = Math.round(screen.width || window.innerWidth || 0);
