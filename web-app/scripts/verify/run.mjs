@@ -789,7 +789,73 @@ async function s_update() {
   await sleep(700);
   const toast = await js(`document.querySelector('.toast-host')?.textContent || ''`);
   record('检查更新按钮有反馈', toast.length > 0, toast);
+  // 兜底发布页链接应优先走 gh-proxy 镜像
+  await js(`window.__openOrig = window.open; window.__opened = ''; window.open = (u) => { window.__opened = u; return {}; }`);
+  await clickText('[data-testid="settings-drawer"] button', '查看发布页');
+  await sleep(200);
+  const opened = await js(`String(window.__opened)`);
+  record(
+    '发布页链接镜像优先',
+    opened.startsWith('https://gh-proxy.com/https://github.com/pigstrong9/IMI-LAN/releases/latest'),
+    opened,
+  );
+  await js(`if (window.__openOrig) window.open = window.__openOrig`);
   await closeDialog();
+}
+
+// Android shell: window.IMIUpdate is injected before the page loads. Stub it
+// with a scriptable status to exercise the native update UI end to end.
+async function s_native_update() {
+  await resetMock(true);
+  const initId = await session.addInitScript(`
+    window.__nu = { state: { state: 'idle', current: '2.1.2' }, calls: [] };
+    window.IMIUpdate = {
+      getStatus: () => JSON.stringify(window.__nu.state),
+      check: (m) => { window.__nu.calls.push('check:' + !!m); },
+      downloadAndInstall: () => { window.__nu.calls.push('download'); },
+      installPending: () => { window.__nu.calls.push('install'); },
+      openUnknownSources: () => { window.__nu.calls.push('unknown'); },
+    };
+  `);
+  await seed();
+  record('安卓桥：启动静默检查', await js(`window.__nu.calls.includes('check:false')`));
+  await openSettings();
+  await clickTab('其他');
+  await sleep(400);
+  record('安卓桥：初始显示点击检查', await js(`document.querySelector('[data-testid="settings-drawer"]').textContent.includes('点击检查')`));
+  await clickText('[data-testid="settings-drawer"] button', '点击检查');
+  await sleep(300);
+  record('安卓桥：手动检查走原生', await js(`window.__nu.calls.includes('check:true')`));
+  await js(`(() => {
+    window.__nu.state = { state: 'available', current: '2.1.2', tag: 'v9.9.9', version: '9.9.9' };
+    window.dispatchEvent(new Event('imi-native-update'));
+  })()`);
+  await sleep(900);
+  record('安卓桥：发现新版显示下载按钮', await js(`document.querySelector('[data-testid="settings-drawer"]').textContent.includes('下载并安装 v9.9.9')`));
+  record('安卓桥：设置出现更新红点', await js(`!!document.querySelector('.update-dot')`));
+  await clickText('[data-testid="settings-drawer"] button', '下载并安装');
+  await sleep(300);
+  record('安卓桥：下载走原生', await js(`window.__nu.calls.includes('download')`));
+  await js(`(() => { window.__nu.state = { state: 'downloading', current: '2.1.2', progress: 0.42, source: 'https://gh-proxy.com/' }; })()`);
+  await sleep(900);
+  record('安卓桥：下载进度与源', await js(`document.querySelector('[data-testid="settings-drawer"]').textContent.includes('正在下载 42%（gh-proxy.com）')`));
+  await js(`(() => { window.__nu.state = { state: 'failed', current: '2.1.2', kind: 'unknown_sources' }; })()`);
+  await sleep(900);
+  record('安卓桥：未授权时引导授权', await js(`document.querySelector('[data-testid="settings-drawer"]').textContent.includes('去授权')`));
+  await clickText('[data-testid="settings-drawer"] button', '去授权');
+  await sleep(300);
+  record('安卓桥：打开授权设置走原生', await js(`window.__nu.calls.includes('unknown')`));
+  await js(`window.dispatchEvent(new Event('imi-resume'))`);
+  await sleep(400);
+  record('安卓桥：授权返回自动续装', await js(`window.__nu.calls.includes('install')`));
+  await js(`(() => { window.__nu.state = { state: 'failed', current: '2.1.2', kind: 'integrity', detail: '安装包签名与当前应用不一致，已删除' }; })()`);
+  await sleep(900);
+  record('安卓桥：校验失败显示详情', await js(`document.querySelector('[data-testid="settings-drawer"]').textContent.includes('签名与当前应用不一致')`));
+  await closeDialog();
+  await session.removeInitScript(initId);
+  await session.reload();
+  await session.waitFor(`!!document.querySelector('.app-shell')`, 8000);
+  await sleep(2200);
 }
 
 async function s_dead_controls() {
@@ -1038,6 +1104,7 @@ const scenarios = [
   ['clear', s_clear],
   ['reimport', s_reimport],
   ['update check', s_update],
+  ['native update', s_native_update],
   ['dead controls', s_dead_controls],
   ['tv navigator', s_tv],
 ].filter(([name]) => !ONLY.length || ONLY.includes(name));
@@ -1087,6 +1154,7 @@ const report = [
   '',
   '- 真实摄像头出画 / 编码（需要真机与可达设备）',
   '- Android 相册保存、触屏手势（需要 APK/真机）',
+  '- APK 应用内更新的真实下载 / 签名校验 / 安装器（需要真机与新版本 Release）',
   '- 外部更新 API（api.github.com）',
 ].join('\n');
 

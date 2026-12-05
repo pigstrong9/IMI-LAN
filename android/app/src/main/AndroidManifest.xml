@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 应用内更新：把下载校验过的 APK 交给系统安装器（侧载自用，不上架应用商店） -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <!-- 摄像头都在局域网里，不需要定位、蓝牙等权限。 -->
 
@@ -44,6 +46,14 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice"
             android:stopWithTask="false" />
+
+        <!-- 应用内更新：只读暴露 cacheDir/update 下已校验的 APK。
+             exported=false + 意图级授权，只有系统安装器能拿到内容。 -->
+        <provider
+            android:name=".UpdateProvider"
+            android:authorities="${applicationId}.update"
+            android:exported="false"
+            android:grantUriPermissions="true" />
     </application>
 
 </manifest>

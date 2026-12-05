@@ -119,6 +119,8 @@ class MainActivity : Activity() {
         root = findViewById(R.id.root)
         web = findViewById(R.id.web)
         downloads = DownloadBridge(this)
+        UpdateManager.onChanged = { handler.post { dispatchUpdatePing() } }
+        UpdateManager.init(this)
         overlay = findViewById(R.id.overlay)
         progress = findViewById(R.id.progress)
         status = findViewById(R.id.status)
@@ -345,6 +347,7 @@ class MainActivity : Activity() {
 
         w.addJavascriptInterface(downloads, "IMIAndroid")
         w.addJavascriptInterface(ShellBridge(), "IMIShell")
+        w.addJavascriptInterface(UpdateBridge(), "IMIUpdate")
 
         w.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
@@ -408,6 +411,7 @@ class MainActivity : Activity() {
         try {
             old.removeJavascriptInterface("IMIAndroid")
             old.removeJavascriptInterface("IMIShell")
+            old.removeJavascriptInterface("IMIUpdate")
         } catch (_: Throwable) {
         }
         try {
@@ -484,6 +488,12 @@ class MainActivity : Activity() {
         Log.w("IMI-Main", "engine error: $text")
     }
 
+    /** 原生更新状态变化时通知网页（设置页据此刷新进度与红点）。 */
+    private fun dispatchUpdatePing() {
+        if (destroyed || !loaded || !::web.isInitialized) return
+        web.evaluateJavascript("window.dispatchEvent(new Event('imi-native-update'))", null)
+    }
+
     private fun askNotificationPermission() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
@@ -514,6 +524,7 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         destroyed = true
+        UpdateManager.onChanged = null
         // 连同 scheduleDnsCheck 的匿名 Runnable 一起清掉；只 remove(pollState)
         // 会让 DNS 回调在销毁后重新 post 轮询链，进而对已销毁的 WebView 调 loadUrl。
         handler.removeCallbacksAndMessages(null)
@@ -527,6 +538,7 @@ class MainActivity : Activity() {
             try {
                 web.removeJavascriptInterface("IMIAndroid")
                 web.removeJavascriptInterface("IMIShell")
+                web.removeJavascriptInterface("IMIUpdate")
             } catch (_: Throwable) {
             }
             (web.parent as? ViewGroup)?.removeView(web)
@@ -713,6 +725,36 @@ class MainActivity : Activity() {
             // 记住网页的外观：退出沉浸（showSystemBars）时用它还原，别再按系统猜。
             chromeDark = night
             runOnUiThread { applyDarkChrome(night) }
+        }
+    }
+
+    /**
+     * 网页设置页的「检查更新 / 下载并安装」入口。
+     * 耗时操作全部在 [UpdateManager] 的后台线程里，这里只做转交；
+     * 状态由网页轮询 getStatus() 获取。
+     */
+    private inner class UpdateBridge {
+        @JavascriptInterface
+        fun getStatus(): String = UpdateManager.statusJson()
+
+        @JavascriptInterface
+        fun check(manual: Boolean) = UpdateManager.check(this@MainActivity, manual)
+
+        @JavascriptInterface
+        fun downloadAndInstall() = UpdateManager.downloadAndInstall(this@MainActivity)
+
+        @JavascriptInterface
+        fun installPending() = UpdateManager.installPending(this@MainActivity)
+
+        @JavascriptInterface
+        fun openUnknownSources() {
+            val intent = UpdateManager.unknownSourcesIntent(this@MainActivity)
+            runOnUiThread {
+                try {
+                    startActivity(intent)
+                } catch (_: Throwable) {
+                }
+            }
         }
     }
 

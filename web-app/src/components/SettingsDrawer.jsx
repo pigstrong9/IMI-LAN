@@ -1,9 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Button, Switch } from '@heroui/react';
 import { useApp } from '../state/AppContext.jsx';
 import { HAS_SHELL, PREFER_SD } from '../lib/platform.js';
 import { copyText, maskUser } from '../lib/utils.js';
 import { appVersion, ISSUES_PAGE, openExternal, openReleases, PROJECT_PAGE } from '../lib/update.js';
+import {
+  HAS_NATIVE_UPDATE, nativeCheck, nativeDownloadAndInstall,
+  nativeInstallPending, nativeOpenUnknownSources, nativeStatus,
+} from '../lib/nativeUpdate.js';
 import { copyDiagnostic } from '../lib/diagnostics.js';
 import { THEME_ORDER } from '../lib/theme.js';
 import { useFocusTrap } from '../state/useAppFeatures.js';
@@ -52,6 +56,45 @@ function Section({ title, children, hint, className = '' }) {
   );
 }
 
+/** 安卓应用内更新：状态由原生桥（window.IMIUpdate）轮询而来。 */
+function NativeUpdateControl({ st }) {
+  const state = st?.state || 'idle';
+  if (state === 'checking') return <span className="muted small">正在检查…</span>;
+  if (state === 'downloading') {
+    const pct = Math.round((st.progress || 0) * 100);
+    const src = (st.source || '').replace(/^https?:\/\//, '').replace(/\/$/, '');
+    return <span className="muted small">正在下载 {pct}%{src ? `（${src}）` : ''}</span>;
+  }
+  if (state === 'verifying') return <span className="muted small">正在校验安装包…</span>;
+  if (state === 'ready') {
+    return <button type="button" className="link-btn" onClick={() => nativeInstallPending()}>已打开安装界面 · 重试</button>;
+  }
+  if (state === 'failed') {
+    if (st.kind === 'unknown_sources') {
+      return <button type="button" className="link-btn" onClick={() => nativeOpenUnknownSources()}>去授权「安装未知应用」</button>;
+    }
+    if (st.kind === 'install') {
+      return <button type="button" className="link-btn" onClick={() => nativeInstallPending()}>重试安装</button>;
+    }
+    if (st.kind === 'integrity' || st.kind === 'download') {
+      return (
+        <span>
+          <button type="button" className="link-btn" onClick={() => nativeCheck(true)}>重新检查</button>
+          <button type="button" className="link-btn" data-external="1" onClick={() => openReleases()}>下载页</button>
+        </span>
+      );
+    }
+    return <button type="button" className="link-btn" onClick={() => nativeCheck(true)}>重试</button>;
+  }
+  if (state === 'available') {
+    return <button type="button" className="link-btn" onClick={() => nativeDownloadAndInstall()}>下载并安装 v{st.version}</button>;
+  }
+  if (state === 'uptodate') {
+    return <button type="button" className="link-btn" onClick={() => nativeCheck(true)}>已是最新 · 再检查</button>;
+  }
+  return <button type="button" className="link-btn" onClick={() => nativeCheck(true)}>点击检查</button>;
+}
+
 export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, onQuality, onTranscode, transcodeOn, onCheckUpdate, onRelogin, updateInfo }) {
   const { state, dispatch, applyTheme, toast } = useApp();
   const [tab, setTab] = useState(state.settings.setTab || 'display');
@@ -59,6 +102,35 @@ export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, o
   const patch = (p) => dispatch({ type: 'settings', patch: p });
   const [pwd, setPwd] = useState({ cur: '', next: '', confirm: '', busy: false });
   const [diagnosing, setDiagnosing] = useState(false);
+
+  // Android in-app update: poll the native bridge while the drawer is open.
+  // Downloading continues in the shell even if this drawer is closed.
+  const [nativeState, setNativeState] = useState(() => (HAS_NATIVE_UPDATE ? nativeStatus() : null));
+  useEffect(() => {
+    if (!HAS_NATIVE_UPDATE) return undefined;
+    let lastKey = '';
+    const tick = () => {
+      const st = nativeStatus();
+      const key = st ? JSON.stringify(st) : '';
+      if (key !== lastKey) {
+        lastKey = key;
+        setNativeState(st);
+      }
+    };
+    tick();
+    const timer = setInterval(tick, 600);
+    // 「安装未知应用」授权回来：文件已在校验通过，直接续上安装
+    const onResume = () => {
+      const st = nativeStatus();
+      if (st?.state === 'failed' && st.kind === 'unknown_sources') nativeInstallPending();
+      tick();
+    };
+    window.addEventListener('imi-resume', onResume);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('imi-resume', onResume);
+    };
+  }, []);
   const doDiagnose = async () => {
     if (diagnosing) return;
     setDiagnosing(true);
@@ -200,7 +272,9 @@ export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, o
             <div className="settings-list">
               <div className="settings-row">
                 <span>检查更新</span>
-                {updateInfo?.available ? (
+                {HAS_NATIVE_UPDATE ? (
+                  <NativeUpdateControl st={nativeState} />
+                ) : updateInfo?.available ? (
                   <button type="button" className="link-btn" data-external="1" onClick={() => openReleases(updateInfo.url)}>
                     发现新版 {updateInfo.tag} · 查看
                   </button>
@@ -214,6 +288,9 @@ export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, o
                   </button>
                 )}
               </div>
+              {HAS_NATIVE_UPDATE && nativeState?.state === 'failed' && nativeState.detail && (
+                <p className="set-hint">{nativeState.detail}</p>
+              )}
               <div className="settings-row"><span>应用版本</span><span className="mono">{appVersion() || '—'}</span></div>
               <div className="settings-row">
                 <span>GitHub 项目</span>

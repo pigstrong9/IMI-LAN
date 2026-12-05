@@ -15,6 +15,7 @@ import { IS_TV } from '../lib/platform.js';
 import { applyQuality } from '../lib/quality.js';
 import { putStream, streamSources, transcodeOn } from '../lib/transcode.js';
 import { checkUpdate, RELEASES_PAGE } from '../lib/update.js';
+import { HAS_NATIVE_UPDATE, nativeStatus } from '../lib/nativeUpdate.js';
 import { LAYOUT_LABELS, layoutSpec, pickVisibleCameras } from '../lib/layout.js';
 import { cameraOnline, groupCameras, roomLabel } from '../lib/rooms.js';
 import { hasAddableDevice, mergeDeviceMeta } from '../lib/devices.js';
@@ -180,6 +181,29 @@ export default function Dashboard() {
     const onUpdate = (e) => setUpdateInfo(e.detail);
     window.addEventListener('imi-update', onUpdate);
     return () => window.removeEventListener('imi-update', onUpdate);
+  }, []);
+
+  // Android: the native updater checks quietly on launch; pull its result for
+  // the settings dot and refresh whenever the native state changes.
+  useEffect(() => {
+    if (!HAS_NATIVE_UPDATE) return undefined;
+    const pull = () => {
+      const st = nativeStatus();
+      if (!st) return;
+      if (st.state === 'available') {
+        setUpdateInfo({
+          available: true,
+          tag: st.tag || `v${st.version}`,
+          current: st.current || '',
+          url: RELEASES_PAGE,
+        });
+      } else if (st.state === 'uptodate' || st.state === 'idle') {
+        setUpdateInfo(null);
+      }
+    };
+    pull();
+    window.addEventListener('imi-native-update', pull);
+    return () => window.removeEventListener('imi-native-update', pull);
   }, []);
 
   const { wall, exit: exitWall, toggle: toggleWall } = useWallMode();

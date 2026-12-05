@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp } from './AppContext.jsx';
 import { checkUpdate } from '../lib/update.js';
+import { HAS_NATIVE_UPDATE, nativeCheck } from '../lib/nativeUpdate.js';
 import { detectGatewayMode } from '../lib/api.js';
 import { IS_PHONE, HAS_SHELL, holdLandscape } from '../lib/platform.js';
 
@@ -45,7 +46,13 @@ export function useAppFeatures({ onBgSleep, onBgWake }) {
   }, [dispatch, onBgSleep, onBgWake]);
 
   // Silent update check on startup, once, no noise on failure.
+  // Android goes through the native updater (it can do mirrors/download/install);
+  // the web check stays for browsers, Electron and the fnOS gateway.
   useEffect(() => {
+    if (HAS_NATIVE_UPDATE) {
+      nativeCheck(false);
+      return;
+    }
     checkUpdate().then((r) => {
       if (r.available) window.dispatchEvent(new CustomEvent('imi-update', { detail: r }));
     }).catch(() => {});

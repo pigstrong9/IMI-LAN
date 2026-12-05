@@ -11,6 +11,17 @@ const MIRROR_TIMEOUT_MS = 12000;
 const API_SOURCES = ['', 'https://gh-proxy.com/'];
 const LAST_OK_KEY = 'imi.update.lastApiSource';
 
+// 下载 / 发布页优先走镜像：实测 gh-proxy 能代理 releases 页面（text/html）
+// 与资产下载。只镜像 github.com 链接，GitHub 主页 / Issue 保持直连
+// （要登录、代理反而添乱），已带前缀的保持原样。
+export const MIRROR_PREFIX = 'https://gh-proxy.com/';
+
+export function mirrorUrl(url) {
+  if (typeof url !== 'string' || !url) return url;
+  if (url.startsWith(MIRROR_PREFIX)) return url;
+  return /^https:\/\/github\.com\//i.test(url) ? MIRROR_PREFIX + url : url;
+}
+
 export function openExternal(url) {
   const win = window.open(url, '_blank');
   if (win) {
@@ -30,7 +41,7 @@ export function openExternal(url) {
 }
 
 export function openReleases(url = RELEASES_PAGE) {
-  openExternal(url);
+  openExternal(mirrorUrl(url));
 }
 
 export function parseVer(tag) {
