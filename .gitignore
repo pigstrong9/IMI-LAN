@@ -34,6 +34,8 @@ desktop/assets/icon.iconset/
 fpk/.build/
 fpk/dist/
 fpk/developer.crt
+fpk/developer.key
+fpk/developer.csr
 fpk/gateway/gateway.exe
 
 # Android 构建产物与本地配置

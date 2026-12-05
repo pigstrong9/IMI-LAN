@@ -1,3 +1,4 @@
+diff --git a/internal/app/config.go b/internal/app/config.go
 --- a/internal/app/config.go
 +++ b/internal/app/config.go
 @@ -37,7 +37,16 @@
@@ -18,6 +19,7 @@
  }
  
  type flagConfig []string
+diff --git a/internal/xiaomi/xiaomi.go b/internal/xiaomi/xiaomi.go
 --- a/internal/xiaomi/xiaomi.go
 +++ b/internal/xiaomi/xiaomi.go
 @@ -1,6 +1,7 @@
@@ -71,13 +73,13 @@
 +		log.Info().Msg("xiaomi: using saved credentials (no account login)")
 +	} else if passToken := tokens[userID]; passToken != "" {
 +		if err := cloud.LoginWithToken(userID, passToken); err != nil {
++			// 上游 finishAuth 在缺少 serviceToken 时直接返回 errMissingServiceToken，
++			// 不会等到以前的后置检查。厂商返回 70016（要求二次验证）时也走这里，
++			// 翻译成用户能直接执行的提示，而不是暴露上游错误码。
++			if strings.Contains(err.Error(), "missing serviceToken") {
++				return nil, errors.New("xiaomi: 登录已失效（厂商要求二次验证），请重新扫码")
++			}
 +			return nil, err
-+		}
-+		// LoginWithToken 拿不到 serviceToken = 厂商返回 70016（需要二次
-+		// 验证），location 跳到的是登录页而不是 sts。此时必须重新扫码，
-+		// 继续静默重试只会加重风控。
-+		if !cloud.HasServiceToken() {
-+			return nil, errors.New("xiaomi: 登录已失效（厂商要求二次验证），请重新扫码")
 +		}
 +		if _, newToken := cloud.UserToken(); newToken != "" && newToken != tokens[userID] {
 +			if err := app.PatchConfig([]string{"xiaomi", userID}, newToken); err == nil {
@@ -91,9 +93,10 @@
  	if clouds == nil {
  		clouds = map[string]*xiaomi.Cloud{userID: cloud}
  	} else {
+diff --git a/pkg/xiaomi/cloud.go b/pkg/xiaomi/cloud.go
 --- a/pkg/xiaomi/cloud.go
 +++ b/pkg/xiaomi/cloud.go
-@@ -42,6 +42,28 @@
+@@ -42,6 +42,17 @@
  	}
  }
  
@@ -108,21 +111,10 @@
 +	return c
 +}
 +
-+// HasServiceToken 登录流程（finishAuth）结束后 serviceToken 是否已拿到。
-+// 为空说明厂商返回 70016 要求二次验证，此时必须重新扫码。
-+func (c *Cloud) HasServiceToken() bool {
-+	for _, kv := range strings.Split(c.cookies, "; ") {
-+		if strings.HasPrefix(kv, "serviceToken=") && len(kv) > len("serviceToken=") {
-+			return true
-+		}
-+	}
-+	return false
-+}
-+
  func (c *Cloud) Login(username, password string) error {
  	res, err := c.client.Get("https://account.xiaomi.com/pass/serviceLogin?_json=true&sid=" + c.sid)
  	if err != nil {
-@@ -435,7 +491,7 @@
+@@ -491,7 +502,7 @@
  	defer res.Body.Close()
  
  	if res.StatusCode != http.StatusOK {
@@ -131,6 +123,8 @@
  	}
  
  	body, err := io.ReadAll(res.Body)
+diff --git a/internal/app/imi_dns.go b/internal/app/imi_dns.go
+new file mode 100644
 --- /dev/null
 +++ b/internal/app/imi_dns.go
 @@ -0,0 +1,30 @@

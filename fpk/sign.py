@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import re
 import shutil
@@ -113,8 +114,11 @@ def main() -> None:
             print(f"[sign] backup: {backup}", flush=True)
         shutil.move(str(signed), str(src))
 
+    digest = hashlib.sha256(src.read_bytes()).hexdigest()
+    (src.with_suffix(src.suffix + ".sha256")).write_text(
+        f"{digest}  {src.name}\n", encoding="utf-8")
     print(f"[sign] signed package: {src}", flush=True)
-    print(f"[sign] sha256: {__import__('hashlib').sha256(src.read_bytes()).hexdigest()}", flush=True)
+    print(f"[sign] sha256: {digest}", flush=True)
 
 
 if __name__ == "__main__":
