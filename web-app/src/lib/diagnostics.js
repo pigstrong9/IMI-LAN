@@ -297,14 +297,19 @@ function ipCompareLines(streams, rooms) {
 
 export async function buildDiagnosticReport(state) {
   const roomsQuery = new URLSearchParams({ region: state?.region || 'cn', id: state?.user || '' });
-  const [apiInfo, logs, streams, health, rooms] = await Promise.all([
+  const [apiInfo, logs, streams, health, rooms, gwLogs] = await Promise.all([
     getJSON('/api').catch(() => null),
     getText('/api/log').catch(() => ''),
     getJSON('/api/streams').catch(() => null),
     getJSON('/__imi/health').catch(() => null),
     // 云端设备快照（含当前 localip）；拿不到时 IP 对照按缺失降级，不影响其它部分
     getJSON(`${QR_ORIGIN}/rooms?${roomsQuery}`, 8000).catch(() => null),
+    // 网关日志：云端设备列表 5xx 只记在网关，go2rtc 的 /api/log 看不到
+    getJSON('/__imi/gateway-log').catch(() => null),
   ]);
+  const gatewayLogText = [gwLogs?.qr, gwLogs?.gateway].filter(Boolean).join('\n');
+  const allLogs = `${logs || ''}\n${gatewayLogText}`;
+  const hasGateway = health?.service === 'imi-gateway';
 
   const codes = {};
   recentErrors().forEach((e) => { codes[e.code] = (codes[e.code] || 0) + 1; });
@@ -336,14 +341,21 @@ export async function buildDiagnosticReport(state) {
     `- 引擎：GO2RTC ${sanitize(apiInfo?.version || state?.engine || '未知')}（${state?.engineOK ? '已连接' : '未连接'}）`,
     `- 账号区域：${sanitize(state?.region || '未知')}`,
     `- 登录方式：${loadString(LOGIN_KEY, '') || '未记录'}`,
-    `- 网关：${health?.service === 'imi-gateway' ? '是' : '否'}`,
+    `- 网关：${hasGateway ? '是' : '否'}`,
     `- 最近错误码：${counts}`,
     '',
     '### 流状态',
     streamLines,
     '',
     '### 网络错误分布（最近日志）',
-    logNetworkSummary(logs),
+    logNetworkSummary(allLogs),
+    '',
+    '### 网关日志（最近，已脱敏）',
+    ...(hasGateway
+      ? (gatewayLogText
+        ? ['```text', tail(sanitize(maskKnownValues(gatewayLogText, secretValues))), '```']
+        : ['- 网关已连接，但未读到日志文件（qr-login.log / gateway.log）'])
+      : ['- 当前无网关，跳过']),
     '',
     '### 流 IP 对照（流配置 vs 云端当前）',
     ...ipCompareLines(streams, rooms),

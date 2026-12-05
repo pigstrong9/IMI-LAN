@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -1508,6 +1509,78 @@ func (s *qrService) sendJSON(w http.ResponseWriter, r *http.Request, status int,
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	_, _ = w.Write(body)
+}
+
+// logFileTail 读取日志文件末尾（最多 maxBytes），不存在或不可读时返回空串。
+// 诊断接口用它代替整文件读取，避免把 512KB 轮转日志全部塞进响应。
+func logFileTail(path string, maxBytes int64) string {
+	if path == "" {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return ""
+	}
+	if st.Size() > maxBytes {
+		if _, err = f.Seek(st.Size()-maxBytes, io.SeekStart); err != nil {
+			return ""
+		}
+	}
+	buf, err := io.ReadAll(io.LimitReader(f, maxBytes))
+	if err != nil {
+		return ""
+	}
+	return string(buf)
+}
+
+// maskLogSecrets 用配置里的实际凭据值替换日志中的明文，避免诊断信息外泄令牌。
+// 前端还有一层基于 URL 形态的脱敏，这里覆盖引擎/网关日志里的裸值。
+func (s *qrService) maskLogSecrets(text string) string {
+	if text == "" {
+		return ""
+	}
+	for _, c := range s.readCredentials() {
+		for _, v := range []string{c.ServiceToken, c.SSecurity, c.CUserID, c.PassToken} {
+			if len(v) >= 4 {
+				text = strings.ReplaceAll(text, v, "***")
+			}
+		}
+	}
+	for _, token := range s.readXiaomiTokens() {
+		if len(token) >= 4 {
+			text = strings.ReplaceAll(text, token, "***")
+		}
+	}
+	return text
+}
+
+// registerLog 注册只读网关日志接口。放在受 auth/tokenAuth 包裹的 mux 上，
+// 局域网模式需要密码，安卓壳 no-auth 仅回环可达。仅返回 tail，且先脱敏。
+func (s *qrService) registerLog(mux *http.ServeMux) {
+	mux.HandleFunc("/__imi/gateway-log", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		const maxBytes = 32 << 10
+		qr := s.maskLogSecrets(logFileTail(s.logPath, maxBytes))
+		// gateway.log 与 qr-login.log 同目录（-log-dir），网关自身 stdout 由
+		// 安卓壳/启动脚本重定向到该文件；fnOS 部署可能没有，缺失即空串。
+		gw := ""
+		if s.logPath != "" {
+			gw = s.maskLogSecrets(logFileTail(filepath.Join(filepath.Dir(s.logPath), "gateway.log"), maxBytes))
+		}
+		s.sendJSON(w, r, 200, map[string]any{
+			"ok":      true,
+			"qr":      qr,
+			"gateway": gw,
+		})
+	})
 }
 
 func (s *qrService) register(mux *http.ServeMux) {
