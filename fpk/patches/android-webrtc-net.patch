@@ -1,0 +1,110 @@
+--- a/pkg/webrtc/api.go
++++ b/pkg/webrtc/api.go
+@@ -136,6 +136,10 @@
+ 	s.SetDTLSInsecureSkipHelloVerify(true)
+ 
+ 	s.SetIncludeLoopbackCandidate(filters.IncludeLoopback())
++
++	// Android apps cannot enumerate interfaces via netlink; swap in a
++	// loopback-only network so pion can still gather a candidate.
++	maybeUseAndroidNet(&s)
+ 
+ 	// Non-nil interface or IP filters cause Pion to gather
+ 	// STUN/TURN candidates separately for each local IP.
+--- a/pkg/webrtc/net_fallback_linux.go
++++ b/pkg/webrtc/net_fallback_linux.go
+@@ -0,0 +1,83 @@
++//go:build linux
++
++package webrtc
++
++import (
++	"net"
++	"os"
++
++	"github.com/pion/transport/v5"
++	"github.com/pion/transport/v5/stdnet"
++	"github.com/pion/webrtc/v4"
++)
++
++// androidEnv reports whether this process runs on Android. Android sets
++// ANDROID_ROOT/ANDROID_DATA for every process (app or shell).
++func androidEnv() bool {
++	return os.Getenv("ANDROID_ROOT") != "" || os.Getenv("ANDROID_DATA") != ""
++}
++
++// androidNet replaces pion's stdnet on Android.
++//
++// Go's net.Interfaces() enumerates via netlink RTM_GETLINK, which SELinux
++// denies for app processes ("netlinkrib: permission denied"). Pion would then
++// fail to create its ICE network and gather no candidates at all: MSE keeps
++// working while the WebRTC audio bridge stays silent.
++//
++// The engine and the WebView always run on the same device, so a synthetic
++// loopback interface is enough: the page connects to 127.0.0.1:port and the
++// server learns the client's address from the incoming STUN check
++// (peer-reflexive candidate). Listen/Dial/Resolve are inherited from stdnet.
++type androidNet struct {
++	stdnet.Net
++}
++
++func newAndroidNet() *androidNet {
++	return &androidNet{}
++}
++
++var androidIfaces = []*transport.Interface{
++	func() *transport.Interface {
++		ifc := transport.NewInterface(net.Interface{
++			Index: 1,
++			Name:  "lo",
++			MTU:   65536,
++			Flags: net.FlagUp | net.FlagLoopback | net.FlagRunning,
++		})
++		ifc.AddAddress(&net.IPNet{IP: net.IPv4(127, 0, 0, 1), Mask: net.CIDRMask(8, 32)})
++		return ifc
++	}(),
++}
++
++func (n *androidNet) Interfaces() ([]*transport.Interface, error) {
++	return androidIfaces, nil
++}
++
++func (n *androidNet) InterfaceByIndex(index int) (*transport.Interface, error) {
++	for _, ifc := range androidIfaces {
++		if ifc.Index == index {
++			return ifc, nil
++		}
++	}
++	return nil, transport.ErrInterfaceNotFound
++}
++
++func (n *androidNet) InterfaceByName(name string) (*transport.Interface, error) {
++	for _, ifc := range androidIfaces {
++		if ifc.Name == name {
++			return ifc, nil
++		}
++	}
++	return nil, transport.ErrInterfaceNotFound
++}
++
++// maybeUseAndroidNet makes pion independent from netlink interface listing
++// on Android. Must run after SetIncludeLoopbackCandidate.
++func maybeUseAndroidNet(s *webrtc.SettingEngine) {
++	if !androidEnv() {
++		return
++	}
++	s.SetNet(newAndroidNet())
++	// the synthetic interface is loopback-only; without this pion drops it
++	s.SetIncludeLoopbackCandidate(true)
++}
+--- a/pkg/webrtc/net_fallback_other.go
++++ b/pkg/webrtc/net_fallback_other.go
+@@ -0,0 +1,8 @@
++//go:build !linux
++
++package webrtc
++
++import "github.com/pion/webrtc/v4"
++
++// maybeUseAndroidNet is a no-op outside Linux (Android binaries are linux).
++func maybeUseAndroidNet(*webrtc.SettingEngine) {}
