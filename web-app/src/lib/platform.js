@@ -65,6 +65,10 @@ export const IS_PHONE = (() => {
 export const IMI_WIN = window.IMIWin?.minimize ? window.IMIWin : null;
 if (IMI_WIN) document.body.classList.add('is-electron');
 
+// Windows 桌面壳：preload 暴露了提权修复防火墙的桥，E-201 帮助里可以
+// 直接给「修复网络权限」按钮；网页/安卓/飞牛没有这个能力，不显示。
+export const CAN_FIX_FIREWALL = !!(IMI_WIN?.repairFirewall && IMI_WIN.platform === 'win32');
+
 let helperWakeAt = 0;
 
 export async function wakeHelper() {

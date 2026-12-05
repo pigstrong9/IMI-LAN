@@ -338,6 +338,8 @@
 .help-tech summary { cursor: pointer; }
 .help-tech pre { margin: 8px 0 0; padding: 10px; border-radius: var(--r-md); background: var(--surface-2); white-space: pre-wrap; word-break: break-all; max-height: 160px; overflow: auto; }
 .help-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; margin-top: 18px; }
+.help-fix-msg { margin: 12px 0 0; font-size: 12px; line-height: 1.6; color: var(--danger-soft-fg); }
+.help-fix-msg.ok { color: var(--success-soft-fg); }
 .card-bar .card-title .card-sub.help-link { border: 0; background: transparent; padding: 0; cursor: pointer; font-size: inherit; font-weight: inherit; text-align: left; }
 .card-bar .card-title .card-sub.help-link:hover { text-decoration: underline; }
 .manual-copy { position: fixed; inset: 12% 8%; z-index: 2700; display: flex; flex-direction: column; gap: 10px; padding: 16px; border: 1px solid var(--border); border-radius: var(--r-xl); background: var(--overlay); color: var(--overlay-foreground); box-shadow: 0 24px 70px rgba(0,0,0,.45); }

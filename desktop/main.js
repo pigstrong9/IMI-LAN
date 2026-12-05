@@ -23,6 +23,19 @@ const DATA_DIR = app.isPackaged && IS_MAC ? app.getPath('userData') : ROOT;
 const CONFIG = path.join(DATA_DIR, 'go2rtc.yaml');
 const QR_SCRIPT = path.join(ROOT, 'qr-login.js');
 
+// `IMI-LAN.exe --fix-firewall`：安装器或托盘通过 UAC 拉起的提权副本。
+// 只写防火墙规则就退出，不建窗口、不碰配置；必须放在单实例锁之前，
+// 否则提权副本会和正在运行的实例抢锁而被直接退出。
+if (process.argv.includes('--fix-firewall')) {
+  const ok = fixFirewall();
+  try {
+    // 同步写：后面立刻 app.exit，异步 append 可能来不及落盘
+    const stamp = new Date().toLocaleString('zh-CN', { hour12: false });
+    fs.appendFileSync(path.join(LOG_DIR, 'helper.log'), `[${stamp}] firewall: elevated fix ${ok ? 'ok' : 'failed'}\n`, 'utf8');
+  } catch {}
+  app.exit(ok ? 0 : 1);
+}
+
 // 单实例锁必须早于任何配置文件读写：否则第二个实例被拒绝前，已经和运行中的
 // 引擎/助手一起改过 go2rtc.yaml，存在互相覆盖的窗口。
 const gotLock = app.requestSingleInstanceLock();
@@ -103,6 +116,154 @@ function logHelper(message) {
     // 异步写：同步 append 会卡住 Electron 主线程
     fs.appendFile(path.join(LOG_DIR, 'helper.log'), `[${stamp}] ${message}\n`, 'utf8', () => {});
   } catch {}
+}
+
+// Windows 防火墙：go2rtc 的 api/rtsp/webrtc 都只听 127.0.0.1，但小米 cs2
+// 协议要绑 0.0.0.0 的临时 UDP 端口收摄像头回包。首次监听时 Windows 会弹带
+// 「专用网络 / 公用网络」勾选框的安全警报；用户少勾一个，或者点「取消」时
+// Windows 会自动写一条阻止规则（阻止优先于允许），之后摄像头就一直超时。
+//
+// 规则按程序绝对路径记录，换安装目录旧规则就失效，所以这里统一自检 + 重写。
+// profile=any：很多家用 Wi-Fi 被 Windows 标成「公用网络」，只放专用等于没放；
+// remoteip=localsubnet：只允许当前局域网入站，公网仍不可达。
+function firewallRules() {
+  return [
+    { name: 'IMI-LAN-engine', program: ENGINE },
+    { name: 'IMI-LAN-app', program: process.execPath },
+  ];
+}
+
+// 用 netsh 的只读 show 做自检：普通权限就能跑，rule 存在时退出码为 0。
+// 关键是加 program 过滤让 netsh 自己比对路径 —— 既不解析会随系统语言变化
+// 的输出字段，也不受中文安装路径在 GBK / UTF-8 之间的编码差异影响。
+// 同时要求规则仍启用且是入站允许：被安全软件禁用/改成阻止时也能重写。
+function firewallRuleFor(name, program) {
+  try {
+    execFileSync('netsh', [
+      'advfirewall', 'firewall', 'show', 'rule',
+      `name=${name}`, `program=${program}`, 'dir=in', 'action=allow', 'enable=yes',
+    ], { stdio: 'ignore', windowsHide: true, timeout: 8000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function firewallReady() {
+  if (!IS_WIN) return true;
+  // 只校验引擎规则：应用自身的规则只是为了让 Chromium 不再弹提示，
+  // 不影响摄像头回包；安装器和应用同时启动时也不会因此误判。
+  return firewallRuleFor('IMI-LAN-engine', ENGINE);
+}
+
+// 提权副本里执行：先按规则名删掉所有旧安装目录的规则，再按程序删掉系统
+// 安全警报生成的允许/阻止规则，最后写 any-profile 的允许规则。
+// 只 add 不 delete 是不行的——阻止规则会压过允许规则，用户之前点过「取消」
+// 就会一直是阻断状态；只按程序删也不行，换过安装目录的规则会留在列表里。
+function fixFirewall() {
+  if (!IS_WIN) return true;
+  let ok = true;
+  for (const rule of firewallRules()) {
+    try {
+      execFileSync('netsh', [
+        'advfirewall', 'firewall', 'delete', 'rule', `name=${rule.name}`,
+      ], { windowsHide: true, stdio: 'ignore', timeout: 15000 });
+    } catch {}
+    try {
+      execFileSync('netsh', [
+        'advfirewall', 'firewall', 'delete', 'rule', 'name=all', `program=${rule.program}`,
+      ], { windowsHide: true, stdio: 'ignore', timeout: 15000 });
+    } catch {}
+    try {
+      execFileSync('netsh', [
+        'advfirewall', 'firewall', 'add', 'rule',
+        `name=${rule.name}`,
+        'dir=in', 'action=allow',
+        `program=${rule.program}`,
+        'enable=yes', 'profile=any', 'remoteip=localsubnet',
+      ], { windowsHide: true, stdio: 'ignore', timeout: 15000 });
+    } catch {
+      ok = false;
+    }
+  }
+  return ok && firewallReady();
+}
+
+function psQuote(value) {
+  return "'" + String(value).replace(/'/g, "''") + "'";
+}
+
+// 普通权限改不了防火墙：用 UAC 拉起自己的 --fix-firewall 副本，等它跑完
+// 再以规则实际状态为准（用户取消授权时 PowerShell 会报错，不能只看退出码）。
+function elevateFirewallFix() {
+  return new Promise(resolve => {
+    if (!IS_WIN) return resolve(true);
+    const script = 'Start-Process -FilePath ' + psQuote(process.execPath)
+      + ' -ArgumentList ' + psQuote('--fix-firewall')
+      + ' -Verb RunAs -Wait';
+    execFile('powershell.exe', [
+      '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', script,
+    ], { windowsHide: true }, () => resolve(firewallReady()));
+  });
+}
+
+// 引擎启动前跑：规则没写好先问用户，避免 go2rtc 一起来就弹那个勾选框。
+// 安装器是用 ExecShell 异步拉起提权副本的，落盘前应用可能已经启动；这里
+// 最多等 3 秒，免得用户刚在安装向导里点完授权又被问一次。
+// 用户选择跳过就记住，不再每次启动都打扰；托盘里始终保留手动修复入口。
+async function waitFirewall(timeoutMs) {
+  const deadline = Date.now() + timeoutMs;
+  do {
+    if (firewallReady()) return true;
+    await new Promise(resolve => setTimeout(resolve, 300));
+  } while (Date.now() < deadline);
+  return false;
+}
+
+async function ensureFirewall() {
+  if (!IS_WIN || !app.isPackaged) return;
+  if (await waitFirewall(3000)) {
+    if (prefs.firewallPromptFor) {
+      delete prefs.firewallPromptFor;
+      savePrefs();
+    }
+    return;
+  }
+  if (prefs.firewallPromptFor === ENGINE) return;
+  const options = {
+    type: 'info',
+    title: 'IMI-LAN',
+    message: '需要放行局域网，摄像头才能回传画面',
+    detail: 'Windows 防火墙默认会拦截摄像头发回的视频数据。点「自动设置」会请求一次管理员授权，'
+      + '为 IMI-LAN 添加仅限当前局域网的入站规则，不改动其他程序。\n\n'
+      + '选择「稍后」时系统可能弹出防火墙提示——请把所有网络类型都勾上，否则摄像头仍会连不上。',
+    buttons: ['自动设置', '稍后'],
+    defaultId: 0,
+    cancelId: 1,
+    noLink: true,
+  };
+  const parent = win && !win.isDestroyed() && win.isVisible() ? win : null;
+  const { response } = parent
+    ? await dialog.showMessageBox(parent, options)
+    : await dialog.showMessageBox(options);
+  if (response !== 0) {
+    prefs.firewallPromptFor = ENGINE;
+    savePrefs();
+    logHelper('firewall: user skipped');
+    return;
+  }
+  const ok = await elevateFirewallFix();
+  logHelper(`firewall: repair ${ok ? 'ok' : 'failed'}`);
+  if (!ok) {
+    dialog.showMessageBox({
+      type: 'warning',
+      title: 'IMI-LAN',
+      message: '防火墙规则没有写入成功',
+      detail: '管理员授权可能被取消，或被安全软件拦截。可以稍后从托盘菜单「修复网络权限（管理员）」重试。',
+      buttons: ['知道了'],
+      noLink: true,
+    });
+  }
 }
 
 // 摄像头是 H.265，尽量走平台硬件解码
@@ -552,6 +713,18 @@ ipcMain.on('win:maximize', () => {
 });
 ipcMain.on('win:close', () => win?.close());
 ipcMain.handle('win:isMaximized', () => !!win?.isMaximized());
+// E-201 引导弹窗里的「修复网络权限」按钮：网页只能经 preload 触发，实际
+// 还是走同一个 UAC 提权副本，失败时返回 false 让页面给出提示。
+ipcMain.handle('win:repairFirewall', async () => {
+  if (!IS_WIN || !app.isPackaged) return false;
+  const ok = await elevateFirewallFix();
+  logHelper(`firewall: page repair ${ok ? 'ok' : 'failed'}`);
+  if (ok && prefs.firewallPromptFor) {
+    delete prefs.firewallPromptFor;
+    savePrefs();
+  }
+  return ok;
+});
 
 function createWindow() {
   const saved = loadWindowState();
@@ -643,6 +816,30 @@ function createTray() {
         if (!ok) dialog.showErrorBox('重启失败', '请检查 go2rtc 配置' + (IS_WIN ? '，或运行「启动监控.bat」。' : '，日志见 ~/Library/Logs/IMI-LAN。'));
       },
     },
+    // 安装时没授权、或换过安装目录/网络环境后摄像头超时的手动兜底入口。
+    ...(IS_WIN && app.isPackaged ? [{
+      label: '修复网络权限（管理员）',
+      click: async () => {
+        const ok = await elevateFirewallFix();
+        logHelper(`firewall: tray repair ${ok ? 'ok' : 'failed'}`);
+        if (!ok) {
+          dialog.showErrorBox('修复失败', '管理员授权可能被取消，或规则写入失败。请重试，并检查 360、火绒等安全软件是否拦截。');
+          return;
+        }
+        if (prefs.firewallPromptFor) {
+          delete prefs.firewallPromptFor;
+          savePrefs();
+        }
+        dialog.showMessageBox({
+          type: 'info',
+          title: 'IMI-LAN',
+          message: '防火墙规则已更新',
+          detail: '已允许 IMI-LAN 在当前局域网内接收摄像头数据，专用网络和公用网络都已覆盖。',
+          buttons: ['知道了'],
+          noLink: true,
+        });
+      },
+    }] : []),
     ...(app.isPackaged ? [{
       label: '开机自启',
       type: 'checkbox',
@@ -726,6 +923,9 @@ app.whenReady().then(async () => {
   // 先放窗口（加载页）再等引擎：慢盘 / 端口冲突时不会“点了图标没反应”。
   createWindow();
   createTray();
+  // 必须在引擎 bind 之前写好防火墙规则：否则会先弹「专用/公用网络」勾选框。
+  // 安装时已提权写过的用户这里只是一次几十毫秒的只读检查。
+  await ensureFirewall().catch(() => {});
   const ok = await startEngine();
   if (!ok) {
     app.quit();

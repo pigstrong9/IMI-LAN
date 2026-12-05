@@ -14,7 +14,7 @@
     "pack:mac": "electron-builder --mac",
     "test:branding": "node --test scripts/branding.test.cjs",
     "test:device-flow": "node --test scripts/device-flow.test.cjs",
-    "test:firewall": "node --test scripts/firewall-removal.test.cjs"
+    "test:firewall": "node --test scripts/firewall.test.cjs"
   },
   "devDependencies": {
     "@electron/packager": "^20.3.0",

@@ -91,6 +91,15 @@ Section "Install"
     "NoRepair" 1
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}" \
     "UninstallString" "$INSTDIR\Uninstall.exe"
+
+  ; 与 scripts/installer.nsh 保持一致：引擎启动前预置防火墙规则，避免首次
+  ; 监听时弹出「专用/公用网络」勾选框。让 netsh 按 name+program 匹配，
+  ; 规则指向当前安装目录时退出码为 0，升级不重复弹 UAC。
+  nsExec::ExecToStack 'netsh advfirewall firewall show rule name="IMI-LAN-engine" program="$INSTDIR\go2rtc.exe" dir=in action=allow enable=yes'
+  Pop $R0
+  Pop $R1
+  StrCmp $R0 "0" +2 0
+    ExecShell "runas" "$INSTDIR\IMI-LAN.exe" "--fix-firewall" SW_HIDE
 SectionEnd
 
 Section "Uninstall"
