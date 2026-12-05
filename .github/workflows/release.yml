@@ -446,13 +446,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: gh release delete-asset "${GITHUB_REF_NAME}" SHA256SUMS.txt --yes || true
+        # 本 job 没有 checkout，gh 推断不出仓库，必须显式 --repo
+        run: gh release delete-asset "${GITHUB_REF_NAME}" SHA256SUMS.txt --yes --repo "${GITHUB_REPOSITORY}" || true
 
       - name: Download all release assets
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: gh release download "${GITHUB_REF_NAME}" --dir sums --clobber
+        run: gh release download "${GITHUB_REF_NAME}" --dir sums --clobber --repo "${GITHUB_REPOSITORY}"
 
       - name: Generate SHA256SUMS.txt
         working-directory: sums
@@ -466,4 +467,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: gh release upload "${GITHUB_REF_NAME}" sums/SHA256SUMS.txt --clobber
+        run: gh release upload "${GITHUB_REF_NAME}" sums/SHA256SUMS.txt --clobber --repo "${GITHUB_REPOSITORY}"
