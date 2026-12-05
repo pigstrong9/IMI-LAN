@@ -209,9 +209,9 @@ imi-lan/
 1. **配置**：复制 `go2rtc.yaml.example` 为 `go2rtc.yaml`。
 2. **引擎**：不能直接用上游原版 go2rtc。下载 go2rtc `v1.10.0` 源码，按顺序应用 `fpk/patches/xiaomi-login.patch` → `fpk/patches/xiaomi-control.patch` 后编译对应平台二进制（Windows 命名为 `go2rtc.exe` 放至根目录）。
 3. **前端**：修改界面请编辑 `web-app/src/`，执行 `cd web-app && npm ci && npm run build:release` 发布到 `web/`；同步桌面端需 `cp -R web desktop/vendor/web`。
-4. **各端打包**：
+4. **各端打包**：发版产物统一由 `.github/workflows/release.yml` 在 GitHub Actions 构建（推 `v*` tag 触发）；以下本地命令仅作调试备用：
    - **Windows 桌面版**：准备好 `desktop/vendor/`（`go2rtc.exe`、`go2rtc.yaml`、`qr-login.js`、`web/`）后执行 `cd desktop && npm run pack:win`。
-   - **macOS DMG**：由 `.github/workflows/build-dmg.yml` 在 GitHub Actions 构建 arm64 包（ad-hoc 签名）。
+   - **macOS DMG**：CI 构建 arm64 包（ad-hoc 签名）。
    - **安卓 APK**：`python android/build.py --release`（详见 [android/README.md](android/README.md)）。
    - **飞牛 fnOS**：`python fpk/build.py`（详见 [fpk/README.md](fpk/README.md)）。
 5. **可选转码兜底**：如需自行在本地用 H.265 软转码，可将 `ffmpeg.exe` 放进 `bin/`；注意若使用 GPL 构建**请勿打包分发**。

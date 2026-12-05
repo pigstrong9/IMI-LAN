@@ -1,0 +1,469 @@
+name: Release (dmg / exe / apk / fpk)
+
+# 发版流水线：推 v* tag 后构建四类产物并上传到预先手工创建好的 Release，
+# 最后自动重算 SHA256SUMS.txt。workflow_dispatch 只出 artifact，不碰 Release。
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  GO2RTC_VERSION: "1.10.0"
+  GO2RTC_SHA256: b4b3dad1c46df3e470e12a73d02a0bfab1b7e90a6000081c17960faa4fdf8fb0
+  FNPACK_URL: https://static2.fnnas.com/fnpack/fnpack-1.3.4-linux-amd64
+  FNPACK_SHA256: f1c8579c161b4dea79cbe193343a32a52b238a77312c73ade7672880408a0269
+  # 覆盖 fpk/build.py 的 goproxy.cn 默认值
+  GOPROXY: https://proxy.golang.org,direct
+
+jobs:
+  preflight:
+    name: Preflight
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Check versions and inputs
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          MANIFEST_VERSION=$(sed -n 's/^version[[:space:]]*=[[:space:]]*//p' fpk/manifest | head -n1 | tr -d '\r')
+          PKG_VERSION=$(python3 -c 'import json;print(json.load(open("desktop/package.json"))["version"])')
+          if [ "$MANIFEST_VERSION" != "$PKG_VERSION" ]; then
+            echo "::error::fpk/manifest ($MANIFEST_VERSION) 与 desktop/package.json ($PKG_VERSION) 版本不一致"
+            exit 1
+          fi
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            if ! printf '%s' "$GITHUB_REF_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "::error::tag 必须形如 vX.Y.Z：$GITHUB_REF_NAME"
+              exit 1
+            fi
+            if [ "${GITHUB_REF_NAME#v}" != "$MANIFEST_VERSION" ]; then
+              echo "::error::tag $GITHUB_REF_NAME 与版本 $MANIFEST_VERSION 不一致，先提升版本再打 tag"
+              exit 1
+            fi
+          fi
+          for f in web/index.html web/app.js web/style.css qr-login.js \
+                   desktop/go2rtc.mac.yaml desktop/go2rtc.win.yaml \
+                   fpk/patches/xiaomi-login.patch fpk/patches/xiaomi-control.patch; do
+            [ -f "$f" ] || { echo "::error::missing $f"; exit 1; }
+          done
+          # 引擎版本/哈希必须与各构建脚本一致，避免升级时漏改某一份
+          grep -Fq "\"$GO2RTC_VERSION\"" fpk/build.py
+          grep -Fq "$GO2RTC_SHA256" fpk/build.py
+          grep -Fq "$GO2RTC_VERSION" scripts/ci/build-engine.sh
+          echo "version=$MANIFEST_VERSION" >> "$GITHUB_OUTPUT"
+
+      # Release 仍由本地手动创建，跑完四个 job 才发现不存在太浪费
+      - name: Verify release exists
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "::error::Release $GITHUB_REF_NAME 不存在。先执行 gh release create $GITHUB_REF_NAME ...，再 gh run rerun $GITHUB_RUN_ID --failed"
+            exit 1
+          fi
+
+  dmg:
+    name: macOS DMG
+    needs: preflight
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          # go2rtc v1.10.0 的 go.mod 要求 go 1.26；源码在 job 内才下载，所以没有 go.sum 可做缓存
+          go-version: "1.26.x"
+          cache: false
+
+      - name: Prepare vendor files (engine / config / helper / web UI)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf desktop/vendor
+          mkdir -p desktop/vendor
+
+          # 用入库的 mac 模板，不能用本地 go2rtc.yaml（被 .gitignore 排除，且含真实凭据）
+          cp desktop/go2rtc.mac.yaml desktop/vendor/go2rtc.yaml
+          # 只检查非注释行：模板注释里本来就有 passToken 字样，整文件 grep 会误报
+          if grep -Ev '^[[:space:]]*(#|$)' desktop/vendor/go2rtc.yaml \
+              | grep -Eq 'passToken|serviceToken|ssecurity|192\.168\.'; then
+            echo "::error::vendor/go2rtc.yaml 里出现真实凭据，拒绝打包"
+            exit 1
+          fi
+          cp qr-login.js desktop/vendor/qr-login.js
+          cp -R web desktop/vendor/web
+
+          bash scripts/ci/build-engine.sh darwin arm64 desktop/vendor/go2rtc
+          chmod +x desktop/vendor/go2rtc
+          file desktop/vendor/go2rtc
+
+          # 由 assets/icon.png 生成 icns（iconutil 为 macOS 自带工具）
+          mkdir -p desktop/assets/icon.iconset
+          SRC=desktop/assets/icon.png
+          for s in 16 32 128 256 512; do
+            sips -z $s $s "$SRC" --out "desktop/assets/icon.iconset/icon_${s}x${s}.png" >/dev/null
+          done
+          sips -z 32 32 "$SRC" --out desktop/assets/icon.iconset/icon_16x16@2x.png >/dev/null
+          sips -z 64 64 "$SRC" --out desktop/assets/icon.iconset/icon_32x32@2x.png >/dev/null
+          sips -z 256 256 "$SRC" --out desktop/assets/icon.iconset/icon_128x128@2x.png >/dev/null
+          sips -z 512 512 "$SRC" --out desktop/assets/icon.iconset/icon_256x256@2x.png >/dev/null
+          sips -z 1024 1024 "$SRC" --out desktop/assets/icon.iconset/icon_512x512@2x.png >/dev/null
+          iconutil -c icns desktop/assets/icon.iconset -o desktop/assets/icon.icns
+          rm -rf desktop/assets/icon.iconset
+
+      - name: Install dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Build DMG
+        working-directory: desktop
+        env:
+          # 无签名证书；afterPack 钩子里做 ad-hoc 签名
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: npm run pack:mac
+
+      - name: Verify DMG
+        shell: bash
+        run: hdiutil verify desktop/dist/*.dmg
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IMI-LAN-mac-dmg
+          path: desktop/dist/*.dmg
+          if-no-files-found: error
+
+      - name: Upload DMG to release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: gh release upload "${GITHUB_REF_NAME}" desktop/dist/*.dmg --clobber
+
+  win-exe:
+    name: Windows EXE
+    needs: preflight
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: false
+
+      # vendor 四件（引擎/配置/助手/前端）与 dmg 版同源，只是引擎编译成 windows/amd64
+      - name: Prepare vendor files (engine / config / helper / web UI)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf desktop/vendor
+          mkdir -p desktop/vendor
+
+          cp desktop/go2rtc.win.yaml desktop/vendor/go2rtc.yaml
+          if grep -Ev '^[[:space:]]*(#|$)' desktop/vendor/go2rtc.yaml \
+              | grep -Eq 'passToken|serviceToken|ssecurity|192\.168\.'; then
+            echo "::error::vendor/go2rtc.yaml 里出现真实凭据，拒绝打包"
+            exit 1
+          fi
+          cp qr-login.js desktop/vendor/qr-login.js
+          cp -R web desktop/vendor/web
+
+          bash scripts/ci/build-engine.sh windows amd64 desktop/vendor/go2rtc.exe
+
+      - name: Install dependencies
+        working-directory: desktop
+        run: npm ci
+
+      - name: Build NSIS installer
+        working-directory: desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+        run: npm run pack:win
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IMI-LAN-win-setup
+          path: desktop/dist/IMI-LAN-Setup-*.exe
+          if-no-files-found: error
+
+      - name: Upload installer to release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: gh release upload "${GITHUB_REF_NAME}" desktop/dist/IMI-LAN-Setup-*.exe --clobber
+
+  apk:
+    name: Android APK
+    needs: preflight
+    runs-on: ubuntu-latest
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: false
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle 8.13
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.13"
+
+      # runner 镜像带 SDK 目录但 sdkmanager 不在 PATH；自包含引导，缺失时下载官方 zip
+      - name: Setup Android SDK components
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKM" ]; then
+            SDKM="$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -n 1 || true)"
+          fi
+          if [ -z "${SDKM:-}" ] || [ ! -x "$SDKM" ]; then
+            mkdir -p "$ANDROID_HOME/cmdline-tools"
+            curl -fsSL --retry 3 -o /tmp/clt.zip \
+              "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip"
+            unzip -q /tmp/clt.zip -d "$ANDROID_HOME/cmdline-tools"
+            mv "$ANDROID_HOME/cmdline-tools/cmdline-tools" "$ANDROID_HOME/cmdline-tools/latest"
+            SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          fi
+          yes | "$SDKM" --licenses >/dev/null || true
+          "$SDKM" "platforms;android-35" "build-tools;36.0.0" >/dev/null
+
+      - name: Restore signing keystore
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in ANDROID_KEYSTORE_B64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::missing secret $name"
+              exit 1
+            fi
+          done
+          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 -d > android/imi-lan-release.jks
+          umask 077
+          {
+            echo "storeFile=imi-lan-release.jks"
+            echo "storePassword=$ANDROID_KEYSTORE_PASSWORD"
+            echo "keyAlias=$ANDROID_KEY_ALIAS"
+            echo "keyPassword=$ANDROID_KEY_PASSWORD"
+          } > android/keystore.properties
+          keytool -list -keystore android/imi-lan-release.jks \
+            -storepass "$ANDROID_KEYSTORE_PASSWORD" -alias "$ANDROID_KEY_ALIAS" >/dev/null
+
+      - name: Build signed release APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          # jniLibs 未入库，必须现场编译 native（不能 --skip-native）
+          python3 android/build.py --release --abi arm64-v8a --gradle "$(command -v gradle)"
+
+      - name: Verify APK signature
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK=$(ls android/dist/imi-lan_*_arm64_release.apk)
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$APKSIGNER" verify --print-certs "$APK" > /tmp/apksigner.txt
+          FINGERPRINT=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' /tmp/apksigner.txt \
+            | head -n1 | tr 'A-F' 'a-f')
+          EXPECTED=48beaa40f54de9e6b355c55100abb040226136b171eb3d583a69e8ba4ac65cec
+          if [ "$FINGERPRINT" != "$EXPECTED" ]; then
+            echo "::error::APK 证书指纹 $FINGERPRINT != 现网 $EXPECTED，拒绝发版"
+            exit 1
+          fi
+          echo "APK signing certificate matches: $FINGERPRINT"
+
+      - name: Cleanup signing material
+        if: always()
+        shell: bash
+        run: rm -f android/imi-lan-release.jks android/keystore.properties
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IMI-LAN-android-apk
+          path: android/dist/*.apk
+          if-no-files-found: error
+
+      - name: Upload APK to release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: gh release upload "${GITHUB_REF_NAME}" android/dist/*.apk --clobber
+
+  fpk:
+    name: fnOS fpk
+    needs: preflight
+    runs-on: ubuntu-latest
+    # 签名私钥放在受保护 environment：job 启动前需要在 Actions 页面手动批准
+    environment: release-signing
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: false
+
+      - name: Download fnpack
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/fnpack" "$FNPACK_URL"
+          echo "$FNPACK_SHA256  $RUNNER_TEMP/fnpack" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/fnpack"
+
+      - name: Build fpk
+        run: python3 fpk/build.py
+
+      - name: Sign fpk
+        env:
+          FNOS_DEVELOPER_KEY_B64: ${{ secrets.FNOS_DEVELOPER_KEY_B64 }}
+          FNOS_DEVELOPER_CRT_B64: ${{ secrets.FNOS_DEVELOPER_CRT_B64 }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in FNOS_DEVELOPER_KEY_B64 FNOS_DEVELOPER_CRT_B64; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::missing environment secret $name"
+              exit 1
+            fi
+          done
+          umask 077
+          mkdir -p "$RUNNER_TEMP/fnos"
+          printf '%s' "$FNOS_DEVELOPER_KEY_B64" | base64 -d > "$RUNNER_TEMP/fnos/developer.key"
+          printf '%s' "$FNOS_DEVELOPER_CRT_B64" | base64 -d > "$RUNNER_TEMP/fnos/developer.crt"
+          chmod 600 "$RUNNER_TEMP/fnos/developer.key" "$RUNNER_TEMP/fnos/developer.crt"
+          openssl pkey -in "$RUNNER_TEMP/fnos/developer.key" -noout
+          openssl x509 -in "$RUNNER_TEMP/fnos/developer.crt" -noout -subject -enddate
+          python3 fpk/sign.py \
+            --key "$RUNNER_TEMP/fnos/developer.key" \
+            --cert "$RUNNER_TEMP/fnos/developer.crt" \
+            --fnpack "$RUNNER_TEMP/fnpack"
+
+      - name: Verify signed fpk
+        shell: bash
+        run: |
+          set -euo pipefail
+          FPK=$(ls fpk/dist/imi-lan_*_x86.fpk)
+          for entry in META-INF/signature.json META-INF/checksums.json META-INF/developer.crt; do
+            tar -tzf "$FPK" | grep -qx "$entry" || {
+              echo "::error::signed fpk missing $entry"
+              exit 1
+            }
+          done
+          TMP=$(mktemp -d)
+          tar -xzf "$FPK" -C "$TMP" manifest app.tgz
+          EXPECTED=$(sed -n 's/^checksum[[:space:]]*=[[:space:]]*//p' "$TMP/manifest" | head -n1 | tr -d '\r')
+          ACTUAL=$(md5sum "$TMP/app.tgz" | cut -d' ' -f1)
+          if [ "$EXPECTED" != "$ACTUAL" ]; then
+            echo "::error::manifest.checksum ($EXPECTED) != md5(app.tgz) ($ACTUAL)"
+            exit 1
+          fi
+          echo "signed fpk verified: $FPK"
+
+      - name: Cleanup signing material
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/fnos"
+
+      - name: Upload fpk artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IMI-LAN-fnos-fpk
+          path: fpk/dist/*.fpk
+          if-no-files-found: error
+
+      - name: Upload fpk to release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: gh release upload "${GITHUB_REF_NAME}" fpk/dist/*.fpk --clobber
+
+  sha256sums:
+    name: SHA256SUMS
+    needs: [dmg, win-exe, apk, fpk]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Remove stale sums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: gh release delete-asset "${GITHUB_REF_NAME}" SHA256SUMS.txt --yes || true
+
+      - name: Download all release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: gh release download "${GITHUB_REF_NAME}" --dir sums --clobber
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: sums
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum IMI-LAN-*.dmg IMI-LAN-Setup-*.exe imi-lan_*.apk imi-lan_*.fpk > SHA256SUMS.txt
+          test "$(wc -l < SHA256SUMS.txt)" -eq 4
+
+      - name: Upload SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: gh release upload "${GITHUB_REF_NAME}" sums/SHA256SUMS.txt --clobber

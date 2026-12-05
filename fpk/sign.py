@@ -53,11 +53,11 @@ def main() -> None:
         if not p.is_file():
             die(f"{name} not found: {p}")
 
-    fnpack = args.fnpack or str(ROOT / ".tmp-debug" / "fnpack-1.3.4-windows-amd64.exe")
+    fnpack = (args.fnpack
+              or shutil.which("fnpack")
+              or str(ROOT / ".tmp-debug" / "fnpack-1.3.4-windows-amd64.exe"))
     if not Path(fnpack).is_file():
-        found = shutil.which(fnpack)
-        if not found:
-            die(f"fnpack not found: {fnpack}")
+        die(f"fnpack not found: {fnpack}")
 
     text = (FPK / "manifest").read_text(encoding="utf-8")
     m = re.search(r"^version\s*=\s*(\S+)", text, flags=re.M)
