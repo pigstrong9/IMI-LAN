@@ -185,10 +185,10 @@ IMI-LAN 直接在本地拉流，**0.3–2 秒秒开**，多画面同屏、本地
 
 ### 为什么比原版快
 
-原版 `IMI Camera.exe` 使用小米 / TUTK 的 P2P SDK（`IOTCAPIs.dll`、`AVAPIs.dll`、`RDTAPIs.dll`），即便在同局域网内也常走公网中转节点（relay）。本项目以开源的 [go2rtc](https://github.com/AlexxIT/go2rtc)（v1.9.15）为流媒体引擎，实现了小米 `miss` / `CS2` / `TUTK` 局域网协议，并在此基础上打了两个补丁：
+原版 `IMI Camera.exe` 使用小米 / TUTK 的 P2P SDK（`IOTCAPIs.dll`、`AVAPIs.dll`、`RDTAPIs.dll`），即便在同局域网内也常走公网中转节点（relay）。本项目以开源的 [go2rtc](https://github.com/AlexxIT/go2rtc)（v1.10.0）为流媒体引擎，实现了小米 `miss` / `CS2` / `TUTK` 局域网协议，并在此基础上打了两个补丁：
 
-- `fpk/patches/xiaomi-login.patch`：修复小米登录 Cookie 与 token 回写；
-- `fpk/patches/xiaomi-control.patch`：复用视频连接里的 `miss` 命令通道（`cmdMotorReq = 0x112`）提供本地 `/ptz` 与 `/ptz/spec` 接口，并常驻排空接收缓冲，彻底解决 C700 等机型因 `cs2: pop buffer is full` 导致的约 110 秒断流问题。
+- `fpk/patches/xiaomi-login.patch`：优先使用扫码保存的完整云端凭据（不再请求 account.xiaomi.com），并把轮换的 `passToken` 写回配置；
+- `fpk/patches/xiaomi-control.patch`：复用视频连接里的 `miss` 命令通道（`cmdMotorReq = 0x112`）提供本地 `/ptz` 与 `/ptz/spec` 接口，云台命令走不等 ACK 的快写通道，避免被拖到 5 秒超时；C700 等机型的 `cs2: pop buffer is full` 断流已由上游 1.10.0 根修。
 
 ### 目录结构
 
@@ -207,7 +207,7 @@ imi-lan/
 ### 从源码运行与构建
 
 1. **配置**：复制 `go2rtc.yaml.example` 为 `go2rtc.yaml`。
-2. **引擎**：不能直接用上游原版 go2rtc。下载 go2rtc `v1.9.15` 源码，按顺序应用 `fpk/patches/xiaomi-login.patch` → `fpk/patches/xiaomi-control.patch` 后编译对应平台二进制（Windows 命名为 `go2rtc.exe` 放至根目录）。
+2. **引擎**：不能直接用上游原版 go2rtc。下载 go2rtc `v1.10.0` 源码，按顺序应用 `fpk/patches/xiaomi-login.patch` → `fpk/patches/xiaomi-control.patch` 后编译对应平台二进制（Windows 命名为 `go2rtc.exe` 放至根目录）。
 3. **前端**：修改界面请编辑 `web-app/src/`，执行 `cd web-app && npm ci && npm run build:release` 发布到 `web/`；同步桌面端需 `cp -R web desktop/vendor/web`。
 4. **各端打包**：
    - **Windows 桌面版**：准备好 `desktop/vendor/`（`go2rtc.exe`、`go2rtc.yaml`、`qr-login.js`、`web/`）后执行 `cd desktop && npm run pack:win`。

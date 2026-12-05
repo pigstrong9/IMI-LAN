@@ -122,59 +122,6 @@
  func (c *Cloud) Login(username, password string) error {
  	res, err := c.client.Get("https://account.xiaomi.com/pass/serviceLogin?_json=true&sid=" + c.sid)
  	if err != nil {
-@@ -314,7 +336,18 @@
- }
- 
- func (c *Cloud) finishAuth(location string) error {
--	res, err := c.client.Get(location)
-+	req, err := http.NewRequest("GET", location, nil)
-+	if err != nil {
-+		return err
-+	}
-+	if c.passToken != "" {
-+		cookie := "passToken=" + c.passToken
-+		if c.userID != "" {
-+			cookie = "userId=" + c.userID + "; " + cookie
-+		}
-+		req.Header.Set("Cookie", cookie)
-+	}
-+	res, err := c.client.Do(req)
- 	if err != nil {
- 		return err
- 	}
-@@ -384,8 +417,31 @@
- 
- 	c.ssecurity = v1.Ssecurity
- 	c.passToken = v1.PassToken
-+	if c.passToken == "" {
-+		c.passToken = passToken
-+	}
-+	c.userID = userID
- 
--	return c.finishAuth(v1.Location)
-+	fmt.Printf("xiaomi-login loc=%v ssec=%d pass=%d\n", v1.Location != "", len(c.ssecurity), len(c.passToken))
-+	if err = c.finishAuth(v1.Location); err != nil {
-+		return err
-+	}
-+	fmt.Printf("xiaomi-auth cookie=%s\n", maskCookies(c.cookies))
-+	return nil
-+}
-+
-+func maskCookies(s string) string {
-+	parts := strings.Split(s, "; ")
-+	for i, p := range parts {
-+		if j := strings.IndexByte(p, '='); j >= 0 {
-+			v := ""
-+			if j+1 < len(p) {
-+				v = "***"
-+			}
-+			parts[i] = p[:j] + "=" + v
-+		}
-+	}
-+	return strings.Join(parts, "; ")
- }
- 
- func (c *Cloud) UserToken() (string, string) {
 @@ -435,7 +491,7 @@
  	defer res.Body.Close()
  

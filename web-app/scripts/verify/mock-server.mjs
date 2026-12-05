@@ -116,7 +116,7 @@ function startWeb() {
         if (p === '/__mock/clear') { state.log = []; return send(res, 200, 'application/json', '{"ok":true}'); }
         return send(res, 404, 'application/json', '{"ok":false}');
       }
-      if (p === '/api') return send(res, 200, 'application/json', JSON.stringify({ version: '1.9.15-verify' }));
+      if (p === '/api') return send(res, 200, 'application/json', JSON.stringify({ version: '1.10.0-verify' }));
       if (p === '/api/config') return send(res, 200, 'text/yaml; charset=utf-8', configText());
       if (p === '/__imi/password') {
         let body = '';

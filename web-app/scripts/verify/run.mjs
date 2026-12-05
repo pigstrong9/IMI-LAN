@@ -137,7 +137,7 @@ async function s_mount() {
   await clickTab('其他');
   await sleep(300);
   const drawer = await js(`document.querySelector('[data-testid="settings-drawer"]')?.textContent || ''`);
-  record('挂载 / 引擎状态', drawer.includes('已连接') && /GO2RTC[^0-9]*1\.9\.15-verify/.test(drawer), (drawer.match(/GO2RTC[^|]{0,24}/) || [''])[0]);
+  record('挂载 / 引擎状态', drawer.includes('已连接') && /GO2RTC[^0-9]*1\.10\.0-verify/.test(drawer), (drawer.match(/GO2RTC[^|]{0,24}/) || [''])[0]);
   await closeDialog();
 }
 

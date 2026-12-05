@@ -369,55 +369,9 @@ index 957c9d7..29a599f 100644
  
  var log zerolog.Logger
 diff --git a/pkg/xiaomi/miss/client.go b/pkg/xiaomi/miss/client.go
-index 3113632..9c6c2e6 100644
 --- a/pkg/xiaomi/miss/client.go
 +++ b/pkg/xiaomi/miss/client.go
-@@ -6,8 +6,10 @@ import (
- 	"encoding/hex"
- 	"errors"
- 	"fmt"
-+	"math/bits"
- 	"net"
- 	"net/url"
-+	"sync"
- 	"time"
- 
- 	"github.com/AlexxIT/go2rtc/pkg/tutk"
-@@ -72,13 +74,32 @@ func NewClient(rawURL string) (*Client, error) {
- 		return nil, err
- 	}
- 
--	return &Client{Conn: conn, key: key, model: model}, nil
-+	client := &Client{Conn: conn, key: key, model: model, replies: make(chan []byte, 16), done: make(chan struct{})}
-+	// 命令通道必须一直有人读。摄像头会主动往 channel 0 推控制消息（约 10s 一条），
-+	// cs2 那边缓冲只有 10 条，满了就判连接失效 —— 在 C700 上表现为每 110 秒
-+	// 断流重连一次（日志 "cs2: pop buffer is full"）。登录后就不再读是官方实现
-+	// 的缺口。
-+	go client.drainReplies()
-+	return client, nil
- }
- 
- type Client struct {
- 	Conn
- 	key   []byte
- 	model string
-+
-+	replies   chan []byte
-+	sendMu    sync.Mutex
-+	done      chan struct{}
-+	closeOnce sync.Once
-+}
-+
-+// Close 停掉常驻的命令通道读取协程，再关闭底层连接。
-+// go2rtc 在流停止或重连时会调用 Producer.Stop -> core.Connection.Stop -> Client.Close，
-+// 这样 drainReplies 才能跟着连接一起退出，不会泄漏 goroutine。
-+func (c *Client) Close() error {
-+	c.closeOnce.Do(func() { close(c.done) })
-+	return c.Conn.Close()
- }
- 
- const (
-@@ -134,6 +155,106 @@ func (c *Client) WriteCommand(data []byte) error {
+@@ -135,6 +135,35 @@
  	return c.Conn.WriteCommand(cmdEncoded, data)
  }
  
@@ -426,39 +380,13 @@ index 3113632..9c6c2e6 100644
 +// 走「快写」通道：不等 ACK。cs2 的 WriteCommand 在 UDP 下等不到 ACK 会每秒
 +// 重发、连发 5 次才返回，而摄像机对云台这类持续指令并不回 ACK —— 结果是每条
 +// 命令卡 5 秒，上层 HTTP 早就超时了（命令其实已经到了）。
-+//
-+// wait > 0 时才顺手收一条回复（调试用）。wait = 0 表示发完就返回。
-+func (c *Client) SendCommand(cmd uint32, payload []byte, wait time.Duration) ([]byte, error) {
-+	select {
-+	case <-c.done:
-+		return nil, errors.New("miss: connection closed")
-+	default:
-+	}
-+
-+	c.sendMu.Lock()
-+	defer c.sendMu.Unlock()
-+
-+	// 丢掉上一条超时之后才到的旧回复，否则这次会立刻拿到上一次的结果
-+	for len(c.replies) > 0 {
-+		<-c.replies
-+	}
-+
++func (c *Client) SendCommand(cmd uint32, payload []byte) ([]byte, error) {
 +	data := binary.BigEndian.AppendUint32(nil, cmd)
 +	data = append(data, payload...)
 +	if err := c.writeFast(data); err != nil {
 +		return nil, err
 +	}
-+
-+	if wait <= 0 {
-+		return nil, nil
-+	}
-+
-+	select {
-+	case reply := <-c.replies:
-+		return reply, nil
-+	case <-time.After(wait):
-+		return nil, nil
-+	}
++	return nil, nil
 +}
 +
 +// writeFast 加密后直塞 socket。cs2 支持「不等 ACK」的写就优先用它；
@@ -474,51 +402,6 @@ index 3113632..9c6c2e6 100644
 +		return w.WriteCommandFast(cmdEncoded, data)
 +	}
 +	return c.Conn.WriteCommand(cmdEncoded, data)
-+}
-+
-+// Replies 暴露命令通道上读到的消息（调试用）。
-+func (c *Client) Replies() <-chan []byte {
-+	return c.replies
-+}
-+
-+// drainReplies 常驻排空命令通道。
-+//
-+// 注意 ReadCommand 是「非阻塞取一条」而不是「阻塞等下一条」：通道里没东西时
-+// 它立刻返回 io.EOF。所以这里必须自己睡一下再取，否则循环第一次就退出了
-+// —— 那样通道没人排空，缓冲(10)满了 cs2 会判连接失效，C700 上就是每 110 秒
-+// 断流一次。
-+func (c *Client) drainReplies() {
-+	for {
-+		select {
-+		case <-c.done:
-+			return
-+		default:
-+		}
-+
-+		cmd, data, err := c.Conn.ReadCommand()
-+		if err == nil {
-+			// 写 cmd 用 BigEndian、读用 LittleEndian，所以两种字节序都要认
-+			if (cmd == cmdEncoded || bits.ReverseBytes32(cmd) == cmdEncoded) && len(data) > 8 {
-+				if decoded, err := crypto.Decode(data, c.key); err == nil {
-+					data = decoded
-+				}
-+			}
-+			select {
-+			case c.replies <- data:
-+			default:
-+				// 没人取就丢，绝不能阻塞在这里 —— 阻塞了通道又会积压
-+			}
-+			continue
-+		}
-+
-+		// 拿不到数据不等于连接断了，但也不能在死连接上 50Hz 空转。
-+		// 等一会儿再试；连接真正关闭时 done 会被 Close 关掉，这里立即退出。
-+		select {
-+		case <-c.done:
-+			return
-+		case <-time.After(20 * time.Millisecond):
-+		}
-+	}
 +}
 +
  const (
@@ -554,10 +437,9 @@ index 2c1b395..ae8e15b 100644
  	c.cmdMu.Lock()
  	defer c.cmdMu.Unlock()
 diff --git a/pkg/xiaomi/miss/producer.go b/pkg/xiaomi/miss/producer.go
-index dcea284..1f575c5 100644
 --- a/pkg/xiaomi/miss/producer.go
 +++ b/pkg/xiaomi/miss/producer.go
-@@ -17,6 +17,13 @@ type Producer struct {
+@@ -17,6 +17,13 @@
  	client *Client
  }
  
@@ -565,7 +447,7 @@ index dcea284..1f575c5 100644
 +// 摄像头只接受「正在视频连接里」的命令，所以必须复用已有连接，不能另开一条。
 +func (p *Producer) SendCommand(cmd uint32, payload []byte) ([]byte, error) {
 +	// 不等回复：等 ACK 会把每条云台命令拖成 5 秒（见 SendCommand 注释）
-+	return p.client.SendCommand(cmd, payload, 0)
++	return p.client.SendCommand(cmd, payload)
 +}
 +
  func Dial(rawURL string) (core.Producer, error) {

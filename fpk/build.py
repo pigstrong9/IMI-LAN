@@ -27,9 +27,9 @@ import tarfile
 import urllib.request
 from pathlib import Path
 
-GO2RTC_VERSION = "1.9.15"
+GO2RTC_VERSION = "1.10.0"
 GO2RTC_URL = f"https://github.com/AlexxIT/go2rtc/archive/refs/tags/v{GO2RTC_VERSION}.tar.gz"
-GO2RTC_SHA256 = "08901ecc03ec031b1af13268e6e62370ba7f887b30f98866624d683e0486c084"
+GO2RTC_SHA256 = "b4b3dad1c46df3e470e12a73d02a0bfab1b7e90a6000081c17960faa4fdf8fb0"
 
 ROOT = Path(__file__).resolve().parent.parent
 FPK = ROOT / "fpk"
@@ -137,7 +137,7 @@ def go_env(goos: str = "linux", goarch: str = "amd64") -> dict[str, str]:
         "GOARCH": goarch,
         "CGO_ENABLED": "0",
         "GO111MODULE": "on",
-        # go2rtc 1.9.15 的 go.mod 要求 go 1.26，写死 local 会直接拒绝编译。
+        # go2rtc 的 go.mod 要求 go 1.26（1.10.0 起仍是 1.26），写死 local 会直接拒绝编译。
         # auto 让它按各自的 go.mod 选工具链：网关自己只要 1.21，不受影响。
         "GOTOOLCHAIN": os.environ.get("GOTOOLCHAIN", "auto"),
         "GOCACHE": str(BUILD / "gocache"),
