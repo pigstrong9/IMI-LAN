@@ -56,7 +56,8 @@ jobs:
           fi
           for f in web/index.html web/app.js web/style.css qr-login.js \
                    desktop/go2rtc.mac.yaml desktop/go2rtc.win.yaml \
-                   fpk/patches/xiaomi-login.patch fpk/patches/xiaomi-control.patch; do
+                   fpk/patches/xiaomi-login.patch fpk/patches/xiaomi-control.patch \
+                   fpk/patches/android-webrtc-net.patch; do
             [ -f "$f" ] || { echo "::error::missing $f"; exit 1; }
           done
           # 引擎版本/哈希必须与各构建脚本一致，避免升级时漏改某一份
@@ -77,9 +78,47 @@ jobs:
             exit 1
           fi
 
+  # 构建前置门禁：Web 产物先过 headless UI 验证，四端构建都等它
+  verify:
+    name: Web verify (gate)
+    needs: preflight
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web-app/package-lock.json
+
+      - name: Install deps
+        working-directory: web-app
+        run: npm ci
+
+      - name: Build release web assets
+        working-directory: web-app
+        run: npm run build:release
+
+      - name: Headless UI verification
+        working-directory: web-app
+        env:
+          EDGE_PATH: /usr/bin/google-chrome
+        run: npm run verify
+
+      - name: Upload verify report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-verify-report
+          path: web-app/.verify/runtime
+          if-no-files-found: ignore
+
   dmg:
     name: macOS DMG
-    needs: preflight
+    needs: [preflight, verify]
     runs-on: macos-latest
     steps:
       - name: Checkout
@@ -166,7 +205,7 @@ jobs:
 
   win-exe:
     name: Windows EXE
-    needs: preflight
+    needs: [preflight, verify]
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -230,7 +269,7 @@ jobs:
 
   apk:
     name: Android APK
-    needs: preflight
+    needs: [preflight, verify]
     runs-on: ubuntu-latest
     env:
       ANDROID_HOME: /usr/local/lib/android/sdk
@@ -346,7 +385,7 @@ jobs:
 
   fpk:
     name: fnOS fpk
-    needs: preflight
+    needs: [preflight, verify]
     runs-on: ubuntu-latest
     # 签名私钥放在受保护 environment：job 启动前需要在 Actions 页面手动批准
     environment: release-signing
