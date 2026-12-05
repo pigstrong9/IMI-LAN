@@ -76,6 +76,17 @@
               "size": 12231897
             }
           }
+        },
+        "2.1.2": {
+          "updated_at": "2026-12-05T16:32:00+08:00",
+          "changelog": "升级 go2rtc 至 v1.10.0：上游修复 CS2 缓冲满导致的周期性断流并重写云端二次验证流程；精简小米补丁，登录优先复用扫码凭据，授权过期自动弹出扫码。电视盒子按触摸输入识别并固定横屏；四端产物改由 GitHub Actions 构建，签名与现网一致，可直接覆盖安装。",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/pigstrong9/IMI-LAN/releases/download/v2.1.2/imi-lan_2.1.2_x86.fpk",
+              "sha256": "dbb6021ec7ea5ef4d92c639029671afbd5d2582cf62b9aff91e6344edf65a609",
+              "size": 11586921
+            }
+          }
         }
       }
     }
