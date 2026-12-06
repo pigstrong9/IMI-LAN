@@ -38,8 +38,6 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ProgressBar
 import android.widget.TextView
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
 
 class MainActivity : Activity() {
     private lateinit var root: FrameLayout
@@ -499,23 +497,24 @@ class MainActivity : Activity() {
     }
 
     /**
-     * 在主线程同步执行并取回结果。@JavascriptInterface 的方法跑在 WebView 的 JavaBridge
-     * 线程上，而 enterPictureInPictureMode() 必须回到主线程调用；这里等结果是为了把
-     * 「系统不支持」如实告诉网页，而不是乐观返回 true 让网页以为进了 PiP。
+     * 系统级画中画。@JavascriptInterface 的方法跑在 WebView 的 JavaBridge 线程上，
+     * 而 enterPictureInPictureMode() 必须回到主线程调用。
+     *
+     * 这里**不能**等结果：所有 JS 桥调用都排在这一条线程上（更新进度轮询、全屏、
+     * 下载分片），阻塞一次就是整体卡顿；主线程正好忙时还会误判成「不支持」。
+     * 改成排队执行 + 事件回报：成功后由 onPictureInPictureModeChanged(true) 的
+     * imi-pip 事件确认，失败立刻发 imi-pip-unavailable，网页据此回退到应用内小窗。
      */
-    private fun enterPipOnMain(): Boolean {
-        if (Looper.myLooper() == Looper.getMainLooper()) return doEnterPip()
-        val latch = CountDownLatch(1)
-        var result = false
+    private fun requestPip() {
         runOnUiThread {
-            try {
-                result = doEnterPip()
-            } finally {
-                latch.countDown()
-            }
+            if (destroyed) return@runOnUiThread
+            if (doEnterPip()) return@runOnUiThread
+            if (destroyed || !::web.isInitialized) return@runOnUiThread
+            web.evaluateJavascript(
+                "window.dispatchEvent(new Event('imi-pip-unavailable'))",
+                null,
+            )
         }
-        latch.await(2, TimeUnit.SECONDS)
-        return result
     }
 
     private fun doEnterPip(): Boolean {
@@ -784,10 +783,11 @@ class MainActivity : Activity() {
         /**
          * 系统级画中画（安卓 WebView 不支持 web 的 Picture-in-Picture API，
          * document.pictureInPictureEnabled 恒为 false，只能走 Activity 这条路）。
-         * 返回 true 表示已进入；false 表示设备/系统不支持，网页据此回退到应用内小窗。
+         * 不返回结果、也不阻塞：成功走 imi-pip 事件，失败走 imi-pip-unavailable，
+         * 网页据此收起工具栏或回退到应用内小窗（见 requestPip 的注释）。
          */
         @JavascriptInterface
-        fun enterPip(): Boolean = enterPipOnMain()
+        fun enterPip() = requestPip()
     }
 
     /**
