@@ -102,7 +102,7 @@ test('card control pinning toggles the shell class', () => {
 test('card bottom bar is outside the video media', () => {
   const cardSrc = read('web-app/src/components/CameraCard.jsx');
   const media = cardSrc.indexOf('className="card-media"');
-  const bar = cardSrc.indexOf('<div className="card-bar">');
+  const bar = cardSrc.indexOf('<div className="card-bar"');
   assert.ok(media >= 0 && bar > media);
   assert.doesNotMatch(cardSrc.slice(media, bar), /card-info|card-actions/);
   assert.match(cardSrc.slice(bar), /card-info[\s\S]*card-meta[\s\S]*card-actions/);

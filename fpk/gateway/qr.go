@@ -1429,7 +1429,7 @@ func (s *qrService) restartEngine() bool {
 		_ = res.Body.Close()
 		return res.StatusCode < 500
 	}
-	// 带凭据的探测：/api/xiaomi 会拿内存里的 token 访问小米云。旧实例 token
+	// 带凭据的探测：/api/xiaomi 会拿内存里的 token 访问厂商云。旧实例 token
 	// 过期返回 500，只有加载了刚写入凭据的新实例才返回 <500。凭据探测也顺带
 	// 排除了「旧进程撑过整个阶段 1 窗口、阶段 2 对着旧实例连续成功」的漏判。
 	credProbe := func() bool {
@@ -1459,7 +1459,7 @@ func (s *qrService) restartEngine() bool {
 	}
 
 	// 阶段 2：等新进程稳定。用带凭据的 /api/xiaomi 探测，连续 3 次成功才算
-	// 就绪（约 1.2s）。注意小米云不可达时 /api/xiaomi 也可能持续 500，此时
+	// 就绪（约 1.2s）。注意厂商云不可达时 /api/xiaomi 也可能持续 500，此时
 	// 返回 false 与流媒体实际不可用的现状一致。
 	up := 0
 	for i := 0; i < 75; i++ { // 75 * 400ms = 30s
