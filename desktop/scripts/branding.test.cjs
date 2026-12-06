@@ -48,10 +48,17 @@ test('runtime source and packaged metadata have no Xiaomi branding text', () => 
     'desktop/go2rtc.win.yaml',
     'desktop/go2rtc.mac.yaml',
     'android/app/src/main/res/values/strings.xml',
-    'fpk/manifest',
+    // fpk/manifest 的 desc 是飞牛应用商店介绍，会主动说明兼容小米/米家设备；
+    // 这里只约束运行时源码和 UI，避免把应用伪装成厂商官方客户端。
     'fpk/app/ui/config',
     'fpk/wizard/uninstall',
   ]) {
     assert.ok(!/小米|米家/.test(read(file)), file);
   }
+  // desc 例外，但 manifest 的其它字段（应用名、维护者等）仍不能带品牌字样。
+  const manifestMeta = read('fpk/manifest')
+    .split(/\r?\n/)
+    .filter(line => !/^desc\s*=/.test(line))
+    .join('\n');
+  assert.ok(!/小米|米家/.test(manifestMeta), 'fpk/manifest (except desc)');
 });

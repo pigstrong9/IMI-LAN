@@ -258,10 +258,13 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
       return () => { clearTimeout(slowTimer); clearTimeout(t); };
     }
     setSlow(false);
+    // 帮助弹窗打开时暂停自动重试：retry() 会关闭弹窗，用户正在看 E-201
+    // 的修复入口时不能被定时器抢走。关掉弹窗后 effect 重跑，重试继续。
+    if (helpOpen) return undefined;
     const delay = Math.min(30000, 5000 * 2 ** Math.min(attempt, 3));
     const t = setTimeout(retry, delay);
     return () => clearTimeout(t);
-  }, [status, attempt, retry, paused]);
+  }, [status, attempt, retry, paused, helpOpen]);
 
   // Reset the local state whenever a new player instance is created.
   useEffect(() => {
