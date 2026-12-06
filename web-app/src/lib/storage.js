@@ -1,5 +1,4 @@
 // localStorage helpers — ported verbatim from web/app.js.
-
 export function loadJSON(key, fallback) {
   try {
     const raw = localStorage.getItem(key);
@@ -15,10 +14,13 @@ export function cachedRooms() {
 }
 
 export const DEFAULT_SETTINGS = {
-  layout: '1x1',
-  gridLayout: '1x1', // legacy alias — `layout` is authoritative
-  scope: 'room',
-  display: 'fill',
+  // First launch: every camera, in the 2x2 (four-window) grid. Applies to all
+  // platforms — the dashboard is the app's main view, so opening scoped into
+  // one room or with a single window hides the thing the app exists for.
+  layout: '2x2',
+  gridLayout: '2x2', // legacy alias — `layout` is authoritative
+  scope: 'all',
+  display: 'fit',
   box: '16:9',
   fit: 'contain',
   hideBattery: true,
@@ -36,7 +38,8 @@ export const DEFAULT_SETTINGS = {
 };
 
 export function initialSettings() {
-  return { ...DEFAULT_SETTINGS, ...loadJSON('imi.settings', {}) };
+  const stored = loadJSON('imi.settings', {});
+  return { ...DEFAULT_SETTINGS, ...stored };
 }
 
 export function saveSettings(settings) {
@@ -76,6 +79,23 @@ export async function storageEstimate() {
  * Mirrors the memV1 guard at the top of legacy app.js.
  */
 export function migrateLegacySettings() {
+  // One-time upgrade to the new first-launch default (all cameras + 2x2 grid)
+  // for installs that already persisted the old room/1x1 defaults.
+  // Deliberately placed BEFORE the memV1 guard below: every existing install
+  // has imi.memV1 set, so anything after that early return never ran at all.
+  // Runs once on every platform; later user choices are respected.
+  try {
+    if (!localStorage.getItem('imi.defaultsV2')) {
+      const repaired = initialSettings();
+      repaired.scope = 'all';
+      repaired.single = '';
+      repaired.layout = '2x2';
+      repaired.gridLayout = '2x2';
+      saveSettings(repaired);
+      localStorage.setItem('imi.defaultsV2', '1');
+    }
+  } catch { /* storage disabled */ }
+
   try {
     if (localStorage.getItem('imi.memV1')) return;
     localStorage.setItem('imi.memV1', '1');

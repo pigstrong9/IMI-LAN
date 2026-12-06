@@ -288,16 +288,19 @@ export default function Dashboard() {
     roomLabel: (name) => roomLabel(state, name),
   })), [camerasWithState, roomKey, state, phone, scopedCameras]);
 
-  // Keep the selected camera inside the current room / stream list.
+  // Keep the selected camera inside the current room / stream list. Phones on
+  // the "全部摄像头" scope must not auto-select the first camera: that silently
+  // turns the list into the first camera's room on every launch.
   useEffect(() => {
     if (!cameras.length) return;
     const cur = stateRef.current;
+    if (phone && cur.settings.scope === 'all') return;
     const pool = roomKey ? cameras.filter((cam) => roomLabel(cur, cam.name) === roomKey) : cameras;
     if (!pool.length) return;
     if (!pool.some((cam) => cam.name === state.settings.single)) {
       dispatch({ type: 'settings', patch: { single: pool[0].name } });
     }
-  }, [cameras, roomKey, state.meta, state.roomData, state.settings.single, stateRef, dispatch]);
+  }, [cameras, roomKey, state.meta, state.roomData, state.settings.single, phone, stateRef, dispatch]);
 
   // Single-window step switching (touch swipe + ↑/↓/←/→ keyboard shortcuts).
   const swipeStep = useCallback((dir) => {
