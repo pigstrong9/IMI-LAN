@@ -51,7 +51,7 @@ const DEVICE_RULES = [
   {
     code: 'E-101', short: '云端列表暂时不可用', title: '登录成功，但设备列表读取失败',
     status: [500, 502, 503],
-    reason: '本机已拿到登录凭据，但读取设备列表时云端接口连续多次返回 5xx。常见原因是米家云端临时故障、本机到云端的网络不稳定，或新令牌刚写入引擎尚未生效。',
+    reason: '本机已拿到登录凭据，但读取设备列表时云端接口连续多次返回 5xx。常见原因是厂商云端临时故障、本机到云端的网络不稳定，或新令牌刚写入引擎尚未生效。',
     steps: [
       '点「重试读取」再试一次；引擎刚重启时偶发 500 通常会在几秒内恢复',
       '确认这台机器能正常上网——读取设备列表需要访问云端，不是局域网问题',
@@ -64,9 +64,9 @@ const DEVICE_RULES = [
     test: /404|没有可用摄像头|没有读到账号信息/i,
     reason: '账号与区域不匹配，或设备被过滤规则隐藏。门铃、喂食器等电池设备默认不显示。',
     steps: [
-      '确认米家 App 里设备在线，并且选的区域与账号注册地一致',
+      '确认厂商 App 里设备在线，并且选的区域与账号注册地一致',
       '到「设置 → 其他」关掉「过滤门铃/电池设备」再看一次',
-      '如果设备刚迁移过账号，先用米家 App 确认归属，再重试',
+      '如果设备刚迁移过账号，先用厂商 App 确认归属，再重试',
     ],
   },
   {
@@ -82,11 +82,11 @@ const DEVICE_RULES = [
   {
     code: 'E-104', short: '登录凭据失效', title: '登录凭据已失效或过期',
     test: /401|unauthorized|token|credential|登录已失效/i,
-    reason: '云端返回未授权，通常是令牌过期、在米家 App 里改过密码，或账号在别处被踢下线。',
+    reason: '云端返回未授权，通常是令牌过期、在厂商 App 里改过密码，或账号在别处被踢下线。',
     steps: [
       '返回登录页，用二维码重新登录',
       '确认账号区域没有选错',
-      '如果米家 App 里刚改过密码，请重新扫码后再添加设备',
+      '如果厂商 App 里刚改过密码，请重新扫码后再添加设备',
     ],
   },
 ];
@@ -119,7 +119,7 @@ const STREAM_RULES = [
     steps: [
       '确认运行 IMI-LAN 的电脑/平板/NAS 与摄像头在同一个路由器网段，不要用访客 Wi-Fi',
       '关闭路由器的「AP 隔离 / 客户端隔离」，Mesh 路由器可试着关掉「客户端漫游 / Mesh Technology」',
-      '在米家 App 里确认摄像头在线，并退出其它正在预览的播放器',
+      '在厂商 App 里确认摄像头在线，并退出其它正在预览的播放器',
       '点卡片上的「失败」或下面的「重试」；持续失败请复制诊断信息反馈',
     ],
   },
@@ -129,7 +129,7 @@ const STREAM_RULES = [
     reason: '摄像头收到拉流命令后直接关闭连接。常见于该型号的画质档位或镜头通道参数不被固件接受，或同时连接数达到上限。',
     steps: [
       '先把画质切到「流畅」再试',
-      '关闭米家 App 的实时预览和其它播放器，避免连接数争用',
+      '关闭厂商 App 的实时预览和其它播放器，避免连接数争用',
       '双摄型号请反馈具体型号，我们会针对通道参数做适配',
       '仍失败请用「复制诊断信息」反馈',
     ],
@@ -139,7 +139,7 @@ const STREAM_RULES = [
     // 引擎侧中文文案是「登录已失效（厂商要求二次验证），请重新扫码」，
     // 纯英文正则会漏掉它并坠入 E-200 兜底，用户看不到重新登录入口。
     test: /401|unauthorized|token|credential|auth|登录已失效|二次验证|重新扫码/i,
-    reason: '引擎保存的令牌已失效，通常是厂商要求二次验证（如米家 App 改过密码、账号在别处下线或风控触发）。',
+    reason: '引擎保存的令牌已失效，通常是厂商要求二次验证（如厂商 App 改过密码、账号在别处下线或风控触发）。',
     steps: [
       '点下方「重新扫码」用二维码重新登录',
       '或到「设置 → 切换账号 / 重新登录」重新扫码',
@@ -297,14 +297,19 @@ function ipCompareLines(streams, rooms) {
 
 export async function buildDiagnosticReport(state) {
   const roomsQuery = new URLSearchParams({ region: state?.region || 'cn', id: state?.user || '' });
-  const [apiInfo, logs, streams, health, rooms] = await Promise.all([
+  const [apiInfo, logs, streams, health, rooms, gwLogs] = await Promise.all([
     getJSON('/api').catch(() => null),
     getText('/api/log').catch(() => ''),
     getJSON('/api/streams').catch(() => null),
     getJSON('/__imi/health').catch(() => null),
     // 云端设备快照（含当前 localip）；拿不到时 IP 对照按缺失降级，不影响其它部分
     getJSON(`${QR_ORIGIN}/rooms?${roomsQuery}`, 8000).catch(() => null),
+    // 网关日志：云端设备列表 5xx 只记在网关，go2rtc 的 /api/log 看不到
+    getJSON('/__imi/gateway-log').catch(() => null),
   ]);
+  const gatewayLogText = [gwLogs?.qr, gwLogs?.gateway].filter(Boolean).join('\n');
+  const allLogs = `${logs || ''}\n${gatewayLogText}`;
+  const hasGateway = health?.service === 'imi-gateway';
 
   const codes = {};
   recentErrors().forEach((e) => { codes[e.code] = (codes[e.code] || 0) + 1; });
@@ -336,14 +341,21 @@ export async function buildDiagnosticReport(state) {
     `- 引擎：GO2RTC ${sanitize(apiInfo?.version || state?.engine || '未知')}（${state?.engineOK ? '已连接' : '未连接'}）`,
     `- 账号区域：${sanitize(state?.region || '未知')}`,
     `- 登录方式：${loadString(LOGIN_KEY, '') || '未记录'}`,
-    `- 网关：${health?.service === 'imi-gateway' ? '是' : '否'}`,
+    `- 网关：${hasGateway ? '是' : '否'}`,
     `- 最近错误码：${counts}`,
     '',
     '### 流状态',
     streamLines,
     '',
     '### 网络错误分布（最近日志）',
-    logNetworkSummary(logs),
+    logNetworkSummary(allLogs),
+    '',
+    '### 网关日志（最近，已脱敏）',
+    ...(hasGateway
+      ? (gatewayLogText
+        ? ['```text', tail(sanitize(maskKnownValues(gatewayLogText, secretValues))), '```']
+        : ['- 网关已连接，但未读到日志文件（qr-login.log / gateway.log）'])
+      : ['- 当前无网关，跳过']),
     '',
     '### 流 IP 对照（流配置 vs 云端当前）',
     ...ipCompareLines(streams, rooms),

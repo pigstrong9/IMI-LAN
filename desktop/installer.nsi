@@ -91,6 +91,16 @@ Section "Install"
     "NoRepair" 1
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\${PRODUCT}" \
     "UninstallString" "$INSTDIR\Uninstall.exe"
+
+  ; 与 scripts/installer.nsh 保持一致：引擎启动前预置防火墙规则，避免首次
+  ; 监听时弹出「专用/公用网络」勾选框。规则检查交给应用自己的
+  ; --check-firewall（和启动自检共用 PowerShell 结构化检查），退出码 0
+  ; 表示规则齐全，升级不重复弹 UAC。
+  nsExec::ExecToStack '"$INSTDIR\IMI-LAN.exe" --check-firewall'
+  Pop $R0
+  Pop $R1
+  StrCmp $R0 "0" +2 0
+    ExecShell "runas" "$INSTDIR\IMI-LAN.exe" "--fix-firewall" SW_HIDE
 SectionEnd
 
 Section "Uninstall"

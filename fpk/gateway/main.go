@@ -588,6 +588,17 @@ func main() {
 	mux.HandleFunc("/__imi/password", passwordHandler)
 	mux.Handle("/api", apiRouter)
 	mux.Handle("/api/", apiRouter)
+
+	// 诊断日志接口：不依赖 -qr/-config，任何网关模式都能返回网关日志尾部，
+	// 供「复制诊断信息」定位云端设备列表 5xx（该文件不在 go2rtc 的 /api/log 里）。
+	logSvc := &qrService{configPath: *configPath}
+	if *logDir != "" {
+		logSvc.logPath = filepath.Join(*logDir, "qr-login.log")
+	} else if *configPath != "" {
+		logSvc.logPath = filepath.Join(filepath.Dir(*configPath), "qr-login.log")
+	}
+	logSvc.registerLog(mux)
+
 	var qr *qrService
 	if *enableQR {
 		qrLog := *logDir
