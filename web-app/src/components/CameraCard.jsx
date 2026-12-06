@@ -361,6 +361,11 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
     },
   } : {};
 
+  // Wall mode must always show the complete frame. Cropping a tile hides exactly
+  // what the wall exists to show, so it is exempt from the `display: fill` mode
+  // (previously `&& !wall` forced cover and every tile was centre-cropped).
+  const containMedia = wall || state.settings.display === 'fit';
+
   return (
     <article className={`camera-card${status === 'live' ? ' live' : ''}${paused ? ' paused' : ''}`} data-name={camera.name}>
       <div ref={zoomSurfaceRef} className="card-media" {...tvMedia} onDoubleClick={openFromSurface}
@@ -375,7 +380,7 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
               media="video,audio"
               muted={elementMuted}
               visibilityCheck={state.settings.keepAlive === false}
-              contain={state.settings.display === 'fit' && !wall}
+              contain={containMedia}
               reloadKey={`${attempt}:${state.reloadEpoch || 0}`}
               onStatus={handleStatus}
               onMode={handleMode}

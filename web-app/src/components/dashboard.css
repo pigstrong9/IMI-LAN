@@ -2,16 +2,28 @@
    IMI-LAN main interface — matches design/heroui/index.html
    =================================================================== */
 .app-shell {
-  min-height: 100vh;
+  /* Exactly one screen: the page never scrolls, the camera grid is the only
+     scroller. Height follows the #root 100% chain (html/body/#root are
+     `height: 100%`) instead of a viewport unit — on an iOS home-screen PWA
+     `100dvh` resolved shorter than the real screen, which left a blank strip
+     under the shell and made the whole UI look raised. */
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
   background: var(--background);
   color: var(--foreground);
   display: flex;
   flex-direction: column;
 }
 .app-header {
-  height: 62px; flex: none;
+  /* --inset-top is env(safe-area-inset-top) by default, forced to 0 inside the
+     Android shell (html.shell-inset) and naturally 0 on desktop. Without it the
+     tablet/desktop layout drew the brand row underneath the iOS status bar on
+     an iPad home-screen PWA (the phone breakpoint was the only one that padded
+     it). The phone rules further down override this height. */
+  height: calc(62px + var(--inset-top)); flex: none;
   display: flex; align-items: center; gap: 12px;
-  padding: 0 18px;
+  padding: var(--inset-top) calc(18px + var(--inset-right)) 0 calc(18px + var(--inset-left));
   background: var(--surface);
   border-bottom: 1px solid var(--border);
 }
@@ -106,11 +118,11 @@ body.is-electron .app-header [role="button"],
 body.is-electron .modal-backdrop,
 body.is-electron .viewer { -webkit-app-region: no-drag; }
 
-.app-body { flex: 1; display: grid; grid-template-columns: 184px minmax(0, 1fr); min-height: 0; }
+.app-body { flex: 1; display: grid; grid-template-columns: 184px minmax(0, 1fr); min-height: 0; overflow: hidden; }
 .sidebar {
   background: var(--surface); border-right: 1px solid var(--border);
   padding: 18px 12px; display: flex; flex-direction: column; gap: 18px;
-  overflow: auto;
+  min-height: 0; overflow-y: auto; overflow-x: hidden;
 }
 .side-label {
   font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase;
@@ -171,17 +183,23 @@ body.is-electron .viewer { -webkit-app-region: no-drag; }
 .sidebar-action:hover { background: var(--surface-3); border-color: var(--accent); }
 .sidebar-action.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-soft-fg); }
 
-.stage { display: flex; flex-direction: column; min-width: 0; padding: 12px 18px 10px; gap: 10px; }
+.stage { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; padding: 12px 18px 10px; gap: 10px; }
 .stage-head { display: flex; align-items: baseline; gap: 12px; flex: none; }
 .stage-head h1 { margin: 0; font-size: 16px; font-weight: 680; letter-spacing: -.3px; }
 .stage-head p { margin: 0; font-size: 11.5px; color: var(--muted); }
-.stage-body { flex: 1; min-height: 0; display: flex; }
+.stage-body { flex: 1; min-height: 0; min-width: 0; display: flex; overflow: hidden; }
 .camera-grid {
   flex: 1; min-height: 0; width: 100%;
+  /* The one place allowed to scroll: too many cameras for the window height. */
+  overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
   display: grid; gap: 14px;
   grid-template-columns: repeat(var(--grid-cols, 2), minmax(0, 1fr));
   grid-auto-rows: minmax(0, 1fr);
 }
+/* "全部" layout (no fixed window count): give rows a legible floor so extra
+   cameras scroll inside the grid instead of being squashed into slivers.
+   Fixed-count layouts below keep minmax(0,1fr) — those are meant to fit exactly. */
+.camera-grid:not(.fixed-slots) { grid-auto-rows: minmax(160px, 1fr); }
 /* Fixed window count: rows are explicit so 2 windows never stretch flat. */
 .camera-grid.fixed-slots {
   grid-template-rows: repeat(var(--grid-rows, 1), minmax(0, 1fr));
@@ -348,16 +366,29 @@ body.is-electron .viewer { -webkit-app-region: no-drag; }
 .mono { font-family: var(--font-mono); }
 
 @media (max-width: 900px) {
+  /* Keep the safe-area top pad: the shorthand reset it to 0, which is what put
+     the brand row under the iOS status bar on an iPad home-screen PWA (744/820px
+     portrait lands in this breakpoint). */
+  .app-header { gap: 8px; padding: var(--inset-top) calc(12px + var(--inset-right)) 0 calc(12px + var(--inset-left)); }
+}
+/* Narrow DESKTOP windows keep the old single-column fallback. Touch tablets
+   must not match this: their JS-driven 2x2/3x2 layout would be overridden by
+   CSS, turning every card into a wide, short, heavily cropped strip. */
+@media (max-width: 900px) and (pointer: fine) {
   .app-body { grid-template-columns: 132px minmax(0,1fr); }
   .camera-grid { grid-template-columns: 1fr; grid-auto-rows: minmax(150px, 1fr); overflow: auto; }
-  .app-header { gap: 8px; padding: 0 12px; }
 }
 
 /* Last-good-frame cover while reconnecting */
-.card-still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; z-index: 2; }
+/* Last-good-frame must show the whole scene, not a cropped zoomed slice. */
+.card-still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; z-index: 2; }
 
 /* paused card + room sub-list */
-.paused-mask { position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; gap: 8px; background: rgba(5,8,11,.55); color: #fff; }
+/* align-content matters here: the two children (play button + label) make two
+   implicit rows, and the default `normal` stretches them to 50% each — the icon
+   ended up centred in the top half and the label in the bottom half instead of
+   the pair sitting together in the middle. */
+.paused-mask { position: absolute; inset: 0; z-index: 2; display: grid; place-items: center; align-content: center; gap: 8px; background: rgba(5,8,11,.55); color: #fff; }
 .paused-play { width: 54px; height: 54px; border-radius: 50%; border: 1px solid rgba(255,255,255,.35); background: rgba(0,0,0,.35); color: #fff; display: grid; place-items: center; cursor: pointer; }
 .paused-mask > span { font-size: 12px; opacity: .8; }
 .room-subs { display: grid; gap: 2px; margin: -2px 0 6px 30px; }
