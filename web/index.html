@@ -9,35 +9,16 @@
   <link rel="apple-touch-icon" href="./apple-touch-icon.png">
   <title>IMI-LAN · 局域网直连</title>
   <script>
-  // Tablet viewport: coarse-pointer large screens get a narrowed layout viewport
-  // so the WebView scales everything up (buttons too small otherwise). Phones
-  // and touch laptops keep device-width. Rotated WebViews do not reload, so
-  // recompute on resize. (Ported verbatim from legacy web/index.html.)
+  // Always use the real device width. The old tablet hack narrowed the layout
+  // viewport to screen.width/1.1; on iPad it was computed in portrait (744 ->
+  // 676) and not updated on rotation, so landscape pages were scaled 1.68x and
+  // CSS media queries stayed at the narrow breakpoint (single-column grid +
+  // heavily cropped video). Touch targets are sized in CSS via pointer:coarse.
   (function () {
-    function viewportContent() {
-      var touch = false;
-      try { touch = matchMedia('(pointer: coarse)').matches && !matchMedia('(pointer: fine)').matches; } catch (e) {}
-      var sw = Math.round(screen.width || 0), sh = Math.round(screen.height || 0);
-      var shortSide = Math.min(sw, sh);
-      if (!touch || sw < 700 || shortSide < 540) return 'width=device-width, initial-scale=1.0, viewport-fit=cover';
-      var layout = Math.round(sw / 1.1);
-      layout = Math.min(Math.max(layout, 480), sw);
-      return 'width=' + layout + ', viewport-fit=cover';
-    }
     var meta = document.createElement('meta');
     meta.name = 'viewport';
-    meta.content = viewportContent();
+    meta.content = 'width=device-width, initial-scale=1.0, viewport-fit=cover';
     document.head.appendChild(meta);
-    var last = meta.content, timer = 0;
-    addEventListener('resize', function () {
-      clearTimeout(timer);
-      timer = setTimeout(function () {
-        var next = viewportContent();
-        if (next === last) return;
-        last = next;
-        meta.content = next;
-      }, 150);
-    });
   })();
   </script>
   <script>
@@ -52,8 +33,8 @@
     if (dark) document.documentElement.classList.add('dark');
   } catch {}
   </script>
-  <script type="module" crossorigin src="./app.js?v=1796477928876"></script>
-  <link rel="stylesheet" crossorigin href="./style.css?v=1796477928876">
+  <script type="module" crossorigin src="./app.js?v=1796524980936"></script>
+  <link rel="stylesheet" crossorigin href="./style.css?v=1796524980936">
 </head>
 <body>
   <div id="root"></div>
