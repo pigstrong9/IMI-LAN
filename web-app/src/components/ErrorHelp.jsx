@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Button } from '@heroui/react';
+import { Button, Spinner } from '@heroui/react';
 import { CAN_FIX_FIREWALL } from '../lib/platform.js';
 
 export default function ErrorHelp({ info, cameraName = '', onClose, onRetry, onRelogin, onDiagnose, diagnosing = false }) {
@@ -37,6 +37,12 @@ export default function ErrorHelp({ info, cameraName = '', onClose, onRetry, onR
         {cameraName && <p className="help-camera">{cameraName}</p>}
         <p className="help-reason">{info.reason}</p>
         <ol className="help-steps">{steps.map((step) => <li key={step}>{step}</li>)}</ol>
+        {fixing && (
+          <div className="help-fixing" role="status" aria-live="polite">
+            <Spinner size="sm" color="current" />
+            <span>正在放行局域网，请在系统弹窗中允许管理员授权…</span>
+          </div>
+        )}
         {fixResult.text && <p className={`help-fix-msg${fixResult.ok ? ' ok' : ''}`}>{fixResult.text}</p>}
         {info.raw && (
           <details className="help-tech">
@@ -46,7 +52,14 @@ export default function ErrorHelp({ info, cameraName = '', onClose, onRetry, onR
         )}
         <div className="help-actions">
           {canFixFirewall && (
-            <Button size="sm" variant="primary" isPending={fixing} onPress={repairFirewall}>修复网络权限</Button>
+            <Button size="sm" variant="primary" isPending={fixing} onPress={repairFirewall}>
+              {({ isPending }) => (
+                <>
+                  {isPending ? <Spinner color="current" size="sm" /> : null}
+                  {isPending ? '正在修复…' : '修复网络权限'}
+                </>
+              )}
+            </Button>
           )}
           {onRelogin ? (
             <Button size="sm" variant="primary" onPress={onRelogin}>重新扫码</Button>
