@@ -66,7 +66,7 @@ export async function launch({ port, profileDir, url, width = 1440, height = 900
   const requests = [];
   ws.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
-    if (msg.id && pending.has(msg.id)) { pending.get(msg.id)(msg); pending.delete(msg.id); return; }
+    if (msg.id && pending.has(msg.id)) { pending.get(msg.id).ok(msg); pending.delete(msg.id); return; }
     if (msg.method === 'Runtime.exceptionThrown') {
       errors.push({ type: 'exception', text: msg.params?.exceptionDetails?.text || 'exception' });
     } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params?.type === 'error') {
@@ -87,7 +87,10 @@ export async function launch({ port, profileDir, url, width = 1440, height = 900
       rej(new Error(`CDP timeout: ${method} (${timeoutMs}ms)`));
     }, timeoutMs);
     if (timer.unref) timer.unref();
-    pending.set(id, (msg) => { clearTimeout(timer); res(msg); });
+    pending.set(id, {
+      ok: (msg) => { clearTimeout(timer); res(msg); },
+      fail: (err) => { clearTimeout(timer); rej(err); },
+    });
     try {
       ws.send(JSON.stringify({ id, method, params }));
     } catch (error) {
@@ -98,9 +101,11 @@ export async function launch({ port, profileDir, url, width = 1440, height = 900
   });
 
   // A closed socket will never answer anything still in flight; fail those now
-  // rather than waiting for their individual timeouts.
+  // rather than waiting for their individual timeouts. Reject (not resolve) so a
+  // dropped connection surfaces as "socket closed" instead of a TypeError deep
+  // inside whichever scenario happened to be running.
   ws.onclose = () => {
-    for (const [, resolve] of pending) resolve({ closed: true });
+    for (const [, entry] of pending) entry.fail(new Error('CDP socket closed'));
     pending.clear();
   };
 

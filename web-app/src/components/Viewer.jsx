@@ -81,6 +81,10 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
   // Android 壳的系统级画中画（Activity.enterPictureInPictureMode）。
   // WebView 里没有 web PiP API，所以这是安卓端唯一「切到别的 App 也能看」的小窗。
   const [pipMode, setPipMode] = useState(false);
+  // Mirrored in a ref so callbacks (event listeners) can read the current value
+  // without re-subscribing on every toggle.
+  const miniRef = useRef(false);
+  miniRef.current = miniPlayer;
 
   const safeIndex = cameras.length ? Math.min(Math.max(0, index), cameras.length - 1) : 0;
   const camera = cameras[safeIndex];
@@ -331,15 +335,37 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
   }, []);
 
   // Phones: the main screen is portrait-locked, so the viewer asks for
-  // landscape itself (released on close → back to portrait).
-  useEffect(() => holdLandscape(), []);
+  // landscape itself (released on close → back to portrait). Released again in
+  // mini mode too — a floating window shouldn't keep the whole app sideways.
+  useEffect(() => {
+    if (miniPlayer) return undefined;
+    return holdLandscape();
+  }, [miniPlayer]);
 
-  // 系统小窗被放大回全屏（或按 X 关掉）时，壳会推 imi-pip 事件回来。
+  // In-app mini player: keep the stream alive and shrink the viewer into a
+  // floating window. Used when system PiP is unavailable (iOS home-screen PWA)
+  // or when the Android shell reports it cannot enter PiP.
+  const toggleMini = useCallback(() => {
+    const next = !miniRef.current;
+    setMiniPlayer(next);
+    toast(next ? '系统画中画不可用，已切换为应用内小窗' : '已返回大屏');
+  }, [toast]);
+
+  // 系统小窗被放大回全屏（或按 X 关掉）时，壳会推 imi-pip 事件回来；
+  // 进不去时壳推 imi-pip-unavailable，这里回退到应用内小窗。
   useEffect(() => {
     const onPip = (e) => setPipMode(!!e.detail);
+    const onUnavailable = () => {
+      setPipMode(false);
+      toggleMini();
+    };
     window.addEventListener('imi-pip', onPip);
-    return () => window.removeEventListener('imi-pip', onPip);
-  }, []);
+    window.addEventListener('imi-pip-unavailable', onUnavailable);
+    return () => {
+      window.removeEventListener('imi-pip', onPip);
+      window.removeEventListener('imi-pip-unavailable', onUnavailable);
+    };
+  }, [toggleMini]);
 
   // Single tap toggles chrome visibility; double-tap exits fullscreen (or resets zoom).
   // Guard the first 350ms after mount so a trailing tap from opening via double-tap
@@ -413,14 +439,17 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
     // Android shell: WebView never exposes the web PiP API
     // (document.pictureInPictureEnabled === false), so ask the Activity for
     // real system PiP instead of degrading to the in-page window.
+    // The bridge call is fire-and-forget (it must not block the JS bridge
+    // thread): success comes back as imi-pip, failure as imi-pip-unavailable,
+    // which falls back to the in-app mini player below.
     if (HAS_SHELL && window.IMIShell?.enterPip) {
       // 先收起工具栏：小窗的 viewport 只有几百 px，晚一帧就会先闪一下
       // 缩成一团的顶栏和缩略图条。
       setPipMode(true);
       try {
-        if (window.IMIShell.enterPip()) return;
-      } catch { /* fall through to the web APIs below */ }
-      setPipMode(false); // 没进去，撤回
+        window.IMIShell.enterPip();
+        return;
+      } catch { setPipMode(false); /* fall through to the web APIs below */ }
     }
 
     // WebKit's prefixed API works in Safari on iOS (and in some WebViews)
@@ -446,13 +475,11 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
 
     // Fallback: keep the stream alive and shrink the viewer into a floating
     // in-page window. Works in every environment, including standalone PWA.
-    const next = !miniPlayer;
-    setMiniPlayer(next);
-    toast(next ? '系统画中画不可用，已切换为应用内小窗' : '已返回大屏');
+    toggleMini();
   };
 
   return (
-    <div className={`viewer${miniPlayer ? ' is-mini' : ''}${pipMode ? ' is-pip' : ''}`} role="dialog" aria-modal="true" aria-label={`查看 ${displayName}`} data-testid="viewer">
+    <div className={`viewer${miniPlayer ? ' is-mini' : ''}${pipMode ? ' is-pip' : ''}`} role="dialog" aria-modal={miniPlayer ? 'false' : 'true'} aria-label={`查看 ${displayName}`} data-testid="viewer">
       <div
         ref={bindStage}
         className="viewer-stage"
@@ -557,9 +584,14 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
         </>
       )}
       {miniPlayer && (
-        <button type="button" className="mini-restore" aria-label="返回大屏" onClick={() => setMiniPlayer(false)}>
-          返回大屏
-        </button>
+        <div className="mini-actions">
+          <button type="button" aria-label="返回大屏" onClick={() => setMiniPlayer(false)}>
+            返回大屏
+          </button>
+          <button type="button" aria-label="关闭" onClick={onClose}>
+            关闭
+          </button>
+        </div>
       )}
     </div>
   );

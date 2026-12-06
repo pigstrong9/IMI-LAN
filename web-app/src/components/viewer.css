@@ -397,11 +397,15 @@
 .viewer.is-mini .ptz-pad,
 .viewer.is-mini .viewer-slow { display: none !important; }
 .viewer.is-mini .viewer-stage { pointer-events: none; }
-.viewer.is-mini .mini-restore {
+.viewer.is-mini .mini-actions {
   position: absolute;
   z-index: 8;
   right: 8px;
   bottom: 8px;
+  display: flex;
+  gap: 6px;
+}
+.viewer.is-mini .mini-actions button {
   padding: 4px 9px;
   border: 1px solid rgba(255,255,255,.2);
   border-radius: 999px;
@@ -425,6 +429,6 @@
 .viewer.is-pip .zoom-hud,
 .viewer.is-pip .ptz-pad,
 .viewer.is-pip .viewer-slow,
-.viewer.is-pip .mini-restore,
+.viewer.is-pip .mini-actions,
 .viewer.is-pip .viewer-still { display: none !important; }
 .viewer.is-pip .viewer-stage { cursor: default; pointer-events: none; }

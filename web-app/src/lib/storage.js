@@ -79,19 +79,28 @@ export async function storageEstimate() {
  * Mirrors the memV1 guard at the top of legacy app.js.
  */
 export function migrateLegacySettings() {
-  // One-time upgrade to the new first-launch default (all cameras + 2x2 grid)
-  // for installs that already persisted the old room/1x1 defaults.
+  // One-time upgrade to the new first-launch default (all cameras + 2x2 grid),
+  // for installs that never changed the old room/1x1 default.
   // Deliberately placed BEFORE the memV1 guard below: every existing install
   // has imi.memV1 set, so anything after that early return never ran at all.
-  // Runs once on every platform; later user choices are respected.
+  //
+  // Only installs still sitting on the OLD defaults are rewritten — someone who
+  // deliberately picked a room or a window count keeps it. `single` is left
+  // untouched on purpose: the dashboard reconciles it against the live camera
+  // list (Dashboard's selection effect), and blanking it left phones stuck with
+  // an empty selection because their scope='all' branch returns early.
   try {
     if (!localStorage.getItem('imi.defaultsV2')) {
-      const repaired = initialSettings();
-      repaired.scope = 'all';
-      repaired.single = '';
-      repaired.layout = '2x2';
-      repaired.gridLayout = '2x2';
-      saveSettings(repaired);
+      const stored = loadJSON('imi.settings', {});
+      const stillOldDefault = (stored.scope ?? 'room') === 'room'
+        && (stored.layout ?? '1x1') === '1x1';
+      if (stillOldDefault) {
+        const repaired = initialSettings();
+        repaired.scope = 'all';
+        repaired.layout = '2x2';
+        repaired.gridLayout = '2x2';
+        saveSettings(repaired);
+      }
       localStorage.setItem('imi.defaultsV2', '1');
     }
   } catch { /* storage disabled */ }

@@ -108,6 +108,11 @@ async function seed(overrides = {}) {
   const value = JSON.stringify({ ...SEED, ...overrides });
   await js(`(() => {
     localStorage.setItem('imi.settings', ${JSON.stringify(value)});
+    // Mark the one-time defaults migrations done: otherwise migrateLegacySettings()
+    // rewrites the seeded settings on the first load of a fresh profile, so the
+    // first scenario would silently run with the defaults instead of its seed.
+    localStorage.setItem('imi.defaultsV2', '1');
+    localStorage.setItem('imi.memV1', '1');
     for (const k of ['imi.meta','imi.rooms','imi.roomsAt','imi.muted','imi.paused','imi.user','imi.region']) localStorage.removeItem(k);
   })()`);
   await session.reload();
