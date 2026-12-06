@@ -6,8 +6,11 @@ api:
   local_auth: true
   username: "imi"
   password: "__API_PASSWORD__"
-  # 允许任意 Origin 的 WS 握手；APK 内经本地网关反代，Origin 与 Host 不一致会无码率。
-  origin: "*"
+  # 不要开 origin: "*"：它会给整个 HTTP API 挂上 Access-Control-Allow-Origin: *，
+  # 而 /api/config 直接返回本文件原文（含 xiaomi 令牌），本地网关又是 -no-auth 起的
+  # （见 Engine.kt），等于设备上任意网页都能读到。
+  # 壳内 WebView 的 Origin 与 Host 不一致由本地网关归一到入站 Host 解决
+  # （fpk/gateway 的 wsOriginGuard），引擎侧保持默认的同源校验即可。
 
 rtsp:
   listen: "127.0.0.1:__RTSP_PORT__"
