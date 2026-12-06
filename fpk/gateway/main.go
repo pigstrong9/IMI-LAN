@@ -411,6 +411,26 @@ func newProxy(raw, user, pass string, flush time.Duration) *httputil.ReverseProx
 		log.Fatalf("bad upstream %q: %v", raw, err)
 	}
 	proxy := httputil.NewSingleHostReverseProxy(target)
+
+	// go2rtc 的 /api/ws 默认启用同源校验：Origin 的 host 必须等于请求的 Host，
+	// 否则拒绝握手（"request origin not allowed by Upgrader.CheckOrigin"）。
+	// 经 fnOS 反代或外部门户转发后，浏览器 Origin 是外层域名，Host 被改成网关域名，
+	// 两者必然不一致。网关侧已有密码鉴权，这里把 WS 请求的 Origin 归一到入站 Host，
+	// 让 go2rtc 的同源判断通过；只对升级为 WebSocket 的请求动手，不影响普通 API。
+	baseDirector := proxy.Director
+	proxy.Director = func(req *http.Request) {
+		baseDirector(req)
+		if strings.EqualFold(req.Header.Get("Upgrade"), "websocket") {
+			host := req.Host
+			if host == "" {
+				host = req.URL.Host
+			}
+			if host != "" {
+				req.Header.Set("Origin", "http://"+host)
+			}
+		}
+	}
+
 	if flush != 0 {
 		proxy.FlushInterval = flush
 	}

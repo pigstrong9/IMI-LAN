@@ -75,6 +75,49 @@ func TestProxyInjectsBasicAuth(t *testing.T) {
 	}
 }
 
+// go2rtc 的 /api/ws 会校验 Origin host 与 Host 一致。经外层反代后两者不同，
+// 网关必须把 WS 握手的 Origin 归一到入站 Host，否则引擎拒绝升级、前端拿不到流。
+func TestProxyNormalizesWSOrigin(t *testing.T) {
+	cases := []struct {
+		name, wsOrigin, wantOrigin string
+		isWS                       bool
+	}{
+		{"ws cross-origin normalized", "https://office.app.example:49408", "http://imi-lan.example", true},
+		{"ws no origin still set", "", "http://imi-lan.example", true},
+		{"plain api untouched", "https://office.app.example:49408", "https://office.app.example:49408", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var gotOrigin string
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gotOrigin = r.Header.Get("Origin")
+				w.WriteHeader(http.StatusNoContent)
+			}))
+			defer upstream.Close()
+
+			proxy := newProxy(upstream.URL, "", "", 0)
+			req := httptest.NewRequest(http.MethodGet, "/api/ws", nil)
+			req.Host = "imi-lan.example"
+			if tc.wsOrigin != "" {
+				req.Header.Set("Origin", tc.wsOrigin)
+			}
+			if tc.isWS {
+				req.Header.Set("Upgrade", "websocket")
+				req.Header.Set("Connection", "Upgrade")
+			}
+			rec := httptest.NewRecorder()
+			proxy.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusNoContent {
+				t.Fatalf("status = %d", rec.Code)
+			}
+			if gotOrigin != tc.wantOrigin {
+				t.Fatalf("Origin = %q, want %q", gotOrigin, tc.wantOrigin)
+			}
+		})
+	}
+}
+
 func TestIsStreamPath(t *testing.T) {
 	cases := []struct {
 		path string

@@ -6,6 +6,8 @@
 api:
   listen: "127.0.0.1:19840"
   static_dir: "web"
+  # 允许任意 Origin 的 WS 握手；引擎仅监听回环，桌面端由 Electron 隔离。
+  origin: "*"
 
 rtsp:
   listen: "127.0.0.1:8554"

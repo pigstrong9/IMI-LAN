@@ -6,6 +6,8 @@ api:
   local_auth: true
   username: "imi"
   password: "__API_PASSWORD__"
+  # 允许任意 Origin 的 WS 握手；APK 内经本地网关反代，Origin 与 Host 不一致会无码率。
+  origin: "*"
 
 rtsp:
   listen: "127.0.0.1:__RTSP_PORT__"
