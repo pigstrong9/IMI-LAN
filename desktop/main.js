@@ -4,6 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const http = require('http');
 const net = require('net');
+const { createFirewall, psQuote, RULE_NAMES } = require('./firewall');
 
 const IS_WIN = process.platform === 'win32';
 const IS_MAC = process.platform === 'darwin';
@@ -23,11 +24,41 @@ const DATA_DIR = app.isPackaged && IS_MAC ? app.getPath('userData') : ROOT;
 const CONFIG = path.join(DATA_DIR, 'go2rtc.yaml');
 const QR_SCRIPT = path.join(ROOT, 'qr-login.js');
 
+// go2rtc 的 api/rtsp/webrtc 都只听 127.0.0.1，但小米 cs2 协议要绑 0.0.0.0
+// 的临时 UDP 端口收摄像头回包。首次监听时 Windows 会弹带「专用网络 / 公用
+// 网络」勾选框的安全警报；用户少勾一个，或者点「取消」时 Windows 会自动写
+// 一条阻止规则（阻止优先于允许），之后摄像头就一直超时。
+//
+// 规则按程序绝对路径记录，换安装目录旧规则就失效，所以统一自检 + 重写。
+// profile=any：很多家用 Wi-Fi 被 Windows 标成「公用网络」，只放专用等于没放；
+// remoteip=localsubnet：只允许当前局域网入站，公网仍不可达。
+const FIREWALL = createFirewall({
+  rules: [
+    { name: RULE_NAMES.engine, program: ENGINE },
+    { name: RULE_NAMES.app, program: process.execPath },
+  ],
+});
+
+// `IMI-LAN.exe --check-firewall`：安装器用它判断是否还需要提权。
+// 退出码 0 = 两条规则都齐全；非 0 = 需要 --fix-firewall。和启动自检共用
+// 同一套 PowerShell，避免安装器另写一份逻辑（之前 netsh show 的非法过滤
+// 参数就是两边一起写错的）。
+if (process.argv.includes('--check-firewall')) {
+  const state = FIREWALL.check();
+  try {
+    // 同步写：后面立刻 app.exit，异步 append 可能来不及落盘
+    const stamp = new Date().toLocaleString('zh-CN', { hour12: false });
+    const detail = state.ready ? 'ok' : `failed (${state.issues.join(',') || 'unknown'})`;
+    fs.appendFileSync(path.join(LOG_DIR, 'helper.log'), `[${stamp}] firewall: check ${detail}\n`, 'utf8');
+  } catch {}
+  app.exit(state.ready ? 0 : 1);
+}
+
 // `IMI-LAN.exe --fix-firewall`：安装器或托盘通过 UAC 拉起的提权副本。
 // 只写防火墙规则就退出，不建窗口、不碰配置；必须放在单实例锁之前，
 // 否则提权副本会和正在运行的实例抢锁而被直接退出。
 if (process.argv.includes('--fix-firewall')) {
-  const ok = fixFirewall();
+  const ok = FIREWALL.fix();
   try {
     // 同步写：后面立刻 app.exit，异步 append 可能来不及落盘
     const stamp = new Date().toLocaleString('zh-CN', { hour12: false });
@@ -118,79 +149,12 @@ function logHelper(message) {
   } catch {}
 }
 
-// Windows 防火墙：go2rtc 的 api/rtsp/webrtc 都只听 127.0.0.1，但小米 cs2
-// 协议要绑 0.0.0.0 的临时 UDP 端口收摄像头回包。首次监听时 Windows 会弹带
-// 「专用网络 / 公用网络」勾选框的安全警报；用户少勾一个，或者点「取消」时
-// Windows 会自动写一条阻止规则（阻止优先于允许），之后摄像头就一直超时。
-//
-// 规则按程序绝对路径记录，换安装目录旧规则就失效，所以这里统一自检 + 重写。
-// profile=any：很多家用 Wi-Fi 被 Windows 标成「公用网络」，只放专用等于没放；
-// remoteip=localsubnet：只允许当前局域网入站，公网仍不可达。
-function firewallRules() {
-  return [
-    { name: 'IMI-LAN-engine', program: ENGINE },
-    { name: 'IMI-LAN-app', program: process.execPath },
-  ];
-}
-
-// 用 netsh 的只读 show 做自检：普通权限就能跑，rule 存在时退出码为 0。
-// 关键是加 program 过滤让 netsh 自己比对路径 —— 既不解析会随系统语言变化
-// 的输出字段，也不受中文安装路径在 GBK / UTF-8 之间的编码差异影响。
-// 同时要求规则仍启用且是入站允许：被安全软件禁用/改成阻止时也能重写。
-function firewallRuleFor(name, program) {
-  try {
-    execFileSync('netsh', [
-      'advfirewall', 'firewall', 'show', 'rule',
-      `name=${name}`, `program=${program}`, 'dir=in', 'action=allow', 'enable=yes',
-    ], { stdio: 'ignore', windowsHide: true, timeout: 8000 });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
+// 启动自检 / 提权修复的同步入口。实现见 firewall.js：用 PowerShell
+// Get-NetFirewallRule 结构化比对，不解析本地化文本，也不使用 netsh show
+// 不支持的 program/action/enable 过滤参数。
 function firewallReady() {
   if (!IS_WIN) return true;
-  // 只校验引擎规则：应用自身的规则只是为了让 Chromium 不再弹提示，
-  // 不影响摄像头回包；安装器和应用同时启动时也不会因此误判。
-  return firewallRuleFor('IMI-LAN-engine', ENGINE);
-}
-
-// 提权副本里执行：先按规则名删掉所有旧安装目录的规则，再按程序删掉系统
-// 安全警报生成的允许/阻止规则，最后写 any-profile 的允许规则。
-// 只 add 不 delete 是不行的——阻止规则会压过允许规则，用户之前点过「取消」
-// 就会一直是阻断状态；只按程序删也不行，换过安装目录的规则会留在列表里。
-function fixFirewall() {
-  if (!IS_WIN) return true;
-  let ok = true;
-  for (const rule of firewallRules()) {
-    try {
-      execFileSync('netsh', [
-        'advfirewall', 'firewall', 'delete', 'rule', `name=${rule.name}`,
-      ], { windowsHide: true, stdio: 'ignore', timeout: 15000 });
-    } catch {}
-    try {
-      execFileSync('netsh', [
-        'advfirewall', 'firewall', 'delete', 'rule', 'name=all', `program=${rule.program}`,
-      ], { windowsHide: true, stdio: 'ignore', timeout: 15000 });
-    } catch {}
-    try {
-      execFileSync('netsh', [
-        'advfirewall', 'firewall', 'add', 'rule',
-        `name=${rule.name}`,
-        'dir=in', 'action=allow',
-        `program=${rule.program}`,
-        'enable=yes', 'profile=any', 'remoteip=localsubnet',
-      ], { windowsHide: true, stdio: 'ignore', timeout: 15000 });
-    } catch {
-      ok = false;
-    }
-  }
-  return ok && firewallReady();
-}
-
-function psQuote(value) {
-  return "'" + String(value).replace(/'/g, "''") + "'";
+  return FIREWALL.ready();
 }
 
 // 普通权限改不了防火墙：用 UAC 拉起自己的 --fix-firewall 副本，等它跑完
@@ -213,10 +177,13 @@ function elevateFirewallFix() {
 // 用户选择跳过就记住，不再每次启动都打扰；托盘里始终保留手动修复入口。
 async function waitFirewall(timeoutMs) {
   const deadline = Date.now() + timeoutMs;
+  let state = { ready: false, issues: ['timeout'] };
   do {
-    if (firewallReady()) return true;
+    state = FIREWALL.check();
+    if (state.ready) return true;
     await new Promise(resolve => setTimeout(resolve, 300));
   } while (Date.now() < deadline);
+  logHelper(`firewall: not ready (${state.issues.join(',') || 'unknown'})`);
   return false;
 }
 

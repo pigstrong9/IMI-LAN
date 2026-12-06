@@ -5,41 +5,114 @@ const test = require('node:test');
 
 const root = path.resolve(__dirname, '../..');
 const read = relative => fs.readFileSync(path.join(root, relative), 'utf8');
+const {
+  LEGACY_RULE_NAMES,
+  RULE_NAMES,
+  buildCheckScript,
+  buildFixScript,
+  createFirewall,
+  parseCheckOutput,
+  psQuote,
+} = require('../firewall');
 
-test('desktop writes all-profile LAN firewall rules instead of relying on the prompt', () => {
-  const source = read('desktop/main.js');
-  // 提权副本只写规则，不建窗口/配置；必须在单实例锁之前处理。
-  const fixMode = source.indexOf("process.argv.includes('--fix-firewall')");
-  const lock = source.indexOf('app.requestSingleInstanceLock()');
-  assert.ok(fixMode > 0, '--fix-firewall entry missing');
-  assert.ok(lock > fixMode, '--fix-firewall must run before the single-instance lock');
+const rules = [
+  { name: RULE_NAMES.engine, program: 'C:\\Program Files\\IMI-LAN\\go2rtc.exe' },
+  { name: RULE_NAMES.app, program: 'C:\\Program Files\\IMI-LAN\\IMI-LAN.exe' },
+];
 
-  // 阻止规则优先级高于允许规则：必须先删干净再添加。按规则名删（清掉换过
-  // 安装目录的旧规则）+ 按程序删（清掉系统安全警报生成的规则），缺一不可。
-  const deleteByName = source.indexOf("'delete', 'rule', `name=${rule.name}`");
-  const deleteByProgram = source.indexOf("'delete', 'rule', 'name=all', `program=${rule.program}`");
-  const addAt = source.indexOf("'add', 'rule'");
-  assert.ok(deleteByName > 0, 'delete by rule name missing');
-  assert.ok(deleteByProgram > deleteByName, 'delete by program must follow delete by name');
-  assert.ok(addAt > deleteByProgram, 'rules must be deleted before re-adding');
-  assert.match(source, /profile=any/);
-  assert.match(source, /remoteip=localsubnet/);
-  // 引擎和应用两个程序都要放行：前者收摄像头回包，后者避免 Chromium 弹提示。
-  assert.match(source, /IMI-LAN-engine/);
-  assert.match(source, /IMI-LAN-app/);
+test('check uses structured PowerShell objects instead of invalid netsh show filters', () => {
+  const script = buildCheckScript(rules);
+  // netsh advfirewall firewall show rule 只支持 name/profile/type/verbose；
+  // program/action/enable 是 add/delete 的参数，之前传进去会直接报错。
+  assert.match(script, /Get-NetFirewallRule/);
+  assert.match(script, /Get-NetFirewallApplicationFilter/);
+  assert.match(script, /Get-NetFirewallAddressFilter/);
+  assert.doesNotMatch(script, /netsh/i);
+  assert.doesNotMatch(script, /\bprogram=/i);
+  assert.match(script, /IMI-LAN-engine/);
+  assert.match(script, /IMI-LAN-app/);
+  assert.match(script, /profile/i);
+  assert.match(script, /LocalSubnet/);
 });
 
-test('self-check lets netsh match the program path instead of parsing localized output', () => {
-  const source = read('desktop/main.js');
-  // 中文安装路径在 GBK/UTF-8 下会乱码，按路径过滤才不会误判规则缺失。
-  assert.match(source, /`name=\$\{name\}`, `program=\$\{program\}`/);
-  assert.match(source, /'enable=yes',\s*\]/);
-  assert.doesNotMatch(source, /out\.toLowerCase\(\)/);
-  // 安装器异步提权，启动自检先等它落盘再弹窗。
-  assert.match(source, /waitFirewall\(3000\)/);
+test('fix removes rules by name and program, then writes LAN-only rules', () => {
+  const script = buildFixScript(rules);
+  assert.match(script, /Remove-NetFirewallRule/);
+  assert.match(script, /New-NetFirewallRule/);
+  assert.match(script, /-Direction Inbound/);
+  assert.match(script, /-Action Allow/);
+  assert.match(script, /-Profile Any/);
+  assert.match(script, /-RemoteAddress LocalSubnet/);
+  assert.match(script, /go2rtc\.exe/);
+  assert.match(script, /IMI-LAN\.exe/);
+  for (const legacy of LEGACY_RULE_NAMES) {
+    assert.ok(script.includes(legacy), `legacy rule ${legacy} must be cleaned up`);
+  }
+  assert.doesNotMatch(script, /netsh/i);
 });
 
-test('firewall check runs before the engine binds a port', () => {
+test('PowerShell paths are single-quoted and apostrophes are escaped', () => {
+  assert.equal(psQuote("C:\\it's\\go2rtc.exe"), "'C:\\it''s\\go2rtc.exe'");
+  const script = buildCheckScript([
+    { name: RULE_NAMES.engine, program: "C:\\it's\\go2rtc.exe" },
+    rules[1],
+  ]);
+  assert.match(script, /C:\\it''s\\go2rtc\.exe/);
+});
+
+test('check output is parsed from the last marker line', () => {
+  assert.deepEqual(
+    parseCheckOutput('warning\r\nIMI_FW:{"ready":true,"issues":[]}\r\n'),
+    { ready: true, issues: [] },
+  );
+  assert.deepEqual(
+    parseCheckOutput('IMI_FW:{"ready":false,"issues":["missing:IMI-LAN-engine"]}'),
+    { ready: false, issues: ['missing:IMI-LAN-engine'] },
+  );
+  assert.equal(parseCheckOutput('').ready, false);
+  assert.equal(parseCheckOutput('IMI_FW:not-json').ready, false);
+});
+
+test('ready reports false when PowerShell cannot run', () => {
+  const fw = createFirewall({
+    rules,
+    platform: 'win32',
+    run: () => { throw new Error('powershell missing'); },
+  });
+  assert.equal(fw.ready(), false);
+  assert.equal(fw.check().ready, false);
+});
+
+test('fix rewrites rules and only succeeds when the post-fix check passes', () => {
+  const calls = [];
+  const outputs = [
+    '', // fix script output is ignored
+    'IMI_FW:{"ready":true,"issues":[]}', // post-fix check
+  ];
+  const fw = createFirewall({
+    rules,
+    platform: 'win32',
+    run: (script, timeout) => {
+      calls.push({ script, timeout });
+      return outputs.shift();
+    },
+  });
+  assert.equal(fw.fix(), true);
+  assert.equal(calls.length, 2);
+  assert.match(calls[0].script, /New-NetFirewallRule/);
+  assert.match(calls[1].script, /Get-NetFirewallRule/);
+});
+
+test('fix reports failure when a block rule survives', () => {
+  const fw = createFirewall({
+    rules,
+    platform: 'win32',
+    run: () => 'IMI_FW:{"ready":false,"issues":["blocked"]}',
+  });
+  assert.equal(fw.fix(), false);
+});
+
+test('startup check runs before the engine binds a port', () => {
   const source = read('desktop/main.js');
   const ensure = source.indexOf('await ensureFirewall()');
   const start = source.indexOf('const ok = await startEngine()');
@@ -48,6 +121,14 @@ test('firewall check runs before the engine binds a port', () => {
   // 跳过后不再反复打扰，但托盘保留手动修复入口。
   assert.match(source, /firewallPromptFor === ENGINE/);
   assert.match(source, /修复网络权限（管理员）/);
+
+  // --check-firewall 和 --fix-firewall 都必须在单实例锁之前处理。
+  const checkMode = source.indexOf("process.argv.includes('--check-firewall')");
+  const fixMode = source.indexOf("process.argv.includes('--fix-firewall')");
+  const lock = source.indexOf('app.requestSingleInstanceLock()');
+  assert.ok(checkMode > 0, '--check-firewall entry missing');
+  assert.ok(fixMode > checkMode, '--fix-firewall entry missing');
+  assert.ok(lock > fixMode, 'firewall modes must run before the single-instance lock');
 });
 
 test('E-201 help can trigger the same elevated repair from the page', () => {
@@ -63,14 +144,32 @@ test('E-201 help can trigger the same elevated repair from the page', () => {
   assert.match(help, /CAN_FIX_FIREWALL && info\.code === 'E-201'/);
 });
 
-test('installer pre-creates the rule and skips it on in-place upgrades', () => {
+test('installer delegates the check to the app and never uses invalid show filters', () => {
   const nsh = read('desktop/scripts/installer.nsh');
-  assert.match(nsh, /IMI-LAN-engine/);
+  assert.match(nsh, /--check-firewall/);
   assert.match(nsh, /--fix-firewall/);
   assert.match(nsh, /ExecShell "runas"/);
-  // 规则检查与自检同源：让 netsh 按程序路径匹配，避免解析中文输出。
-  assert.match(nsh, /program="\$INSTDIR\\go2rtc\.exe"/);
-  assert.doesNotMatch(nsh, /StrContains/);
+  assert.doesNotMatch(nsh, /nsExec::ExecToStack[^\n]*netsh/i);
+  assert.doesNotMatch(nsh, /\bprogram="\$INSTDIR/i);
+
+  const nsi = read('desktop/installer.nsi');
+  assert.match(nsi, /--check-firewall/);
+  assert.match(nsi, /--fix-firewall/);
+  assert.doesNotMatch(nsi, /nsExec::ExecToStack[^\n]*netsh/i);
+});
+
+test('packaged app includes firewall.js', () => {
+  const pkg = JSON.parse(read('desktop/package.json'));
+  assert.ok(pkg.build.files.includes('firewall.js'));
+});
+
+test('manual fallback bat uses the same rule names as the app', () => {
+  const source = read('web-app/public/fix-firewall.bat');
+  const built = read('web/fix-firewall.bat');
+  assert.match(source, /IMI-LAN-engine/);
+  assert.match(source, /IMI-LAN-app/);
+  assert.doesNotMatch(source, /New-NetFirewallRule -DisplayName 'IMI LAN go2rtc camera'/);
+  assert.equal(built, source, 'run npm run build:release in web-app to refresh web/fix-firewall.bat');
 });
 
 test('no Tauri source tree remains', () => {

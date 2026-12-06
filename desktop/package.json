@@ -30,6 +30,7 @@
     },
     "files": [
       "main.js",
+      "firewall.js",
       "preload.js",
       "assets/**"
     ],

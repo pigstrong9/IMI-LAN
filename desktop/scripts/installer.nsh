@@ -25,13 +25,16 @@
   ; Windows 会弹带「专用网络 / 公用网络」勾选框的安全警报。用户少勾一个、
   ; 或点「取消」（Windows 会自动写阻止规则，阻止优先于允许）就会一直连不上。
   ; 这里在引擎启动前用提权副本写死 profile=any 的规则，不再依赖用户勾选。
-  ; 让 netsh 自己做 name+program 过滤：输出字段是本地化的、中文路径还有
-  ; GBK / UTF-8 编码差异，解析文本不可靠；规则完全匹配时退出码为 0。
-  nsExec::ExecToStack 'netsh advfirewall firewall show rule name="IMI-LAN-engine" program="$INSTDIR\go2rtc.exe" dir=in action=allow enable=yes'
+  ;
+  ; 规则检查交给应用自己的 --check-firewall：和启动自检共用 PowerShell
+  ; Get-NetFirewallRule/Get-NetFirewallApplicationFilter 的结构化检查，
+  ; 既不解析本地化输出，也不在 NSIS 里重复实现（netsh show rule 不支持
+  ; program/action/enable 过滤参数）。退出码 0 表示规则齐全。
+  nsExec::ExecToStack '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" --check-firewall'
   Pop $R0
   Pop $R1
   ${If} $R0 != "0"
-    ; 规则缺失 / 指向旧安装目录才提权；覆盖安装不会重复弹 UAC。
+    ; 规则缺失 / 指向旧安装目录 / 被阻止规则压过才提权；覆盖安装不重复弹 UAC。
     ; 取消 UAC 不影响安装：应用启动时会兜底提示，托盘也能随时重试。
     ExecShell "runas" "$INSTDIR\${APP_EXECUTABLE_FILENAME}" "--fix-firewall" SW_HIDE
   ${EndIf}

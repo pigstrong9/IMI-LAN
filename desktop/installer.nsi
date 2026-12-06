@@ -93,9 +93,10 @@ Section "Install"
     "UninstallString" "$INSTDIR\Uninstall.exe"
 
   ; 与 scripts/installer.nsh 保持一致：引擎启动前预置防火墙规则，避免首次
-  ; 监听时弹出「专用/公用网络」勾选框。让 netsh 按 name+program 匹配，
-  ; 规则指向当前安装目录时退出码为 0，升级不重复弹 UAC。
-  nsExec::ExecToStack 'netsh advfirewall firewall show rule name="IMI-LAN-engine" program="$INSTDIR\go2rtc.exe" dir=in action=allow enable=yes'
+  ; 监听时弹出「专用/公用网络」勾选框。规则检查交给应用自己的
+  ; --check-firewall（和启动自检共用 PowerShell 结构化检查），退出码 0
+  ; 表示规则齐全，升级不重复弹 UAC。
+  nsExec::ExecToStack '"$INSTDIR\IMI-LAN.exe" --check-firewall'
   Pop $R0
   Pop $R1
   StrCmp $R0 "0" +2 0
