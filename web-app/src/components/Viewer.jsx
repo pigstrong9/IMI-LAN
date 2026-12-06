@@ -74,6 +74,13 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
   const tapRef = useRef(0);
   const webFsOwnedRef = useRef(false);
   const [fallbackFor, setFallbackFor] = useState('');
+  // Native system PiP is unavailable in iOS Home Screen web apps (WebKit
+  // bug 303885). Keep the viewer mounted but shrink it into an in-page
+  // floating window instead of failing with a raw browser error.
+  const [miniPlayer, setMiniPlayer] = useState(false);
+  // Android 壳的系统级画中画（Activity.enterPictureInPictureMode）。
+  // WebView 里没有 web PiP API，所以这是安卓端唯一「切到别的 App 也能看」的小窗。
+  const [pipMode, setPipMode] = useState(false);
 
   const safeIndex = cameras.length ? Math.min(Math.max(0, index), cameras.length - 1) : 0;
   const camera = cameras[safeIndex];
@@ -327,6 +334,13 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
   // landscape itself (released on close → back to portrait).
   useEffect(() => holdLandscape(), []);
 
+  // 系统小窗被放大回全屏（或按 X 关掉）时，壳会推 imi-pip 事件回来。
+  useEffect(() => {
+    const onPip = (e) => setPipMode(!!e.detail);
+    window.addEventListener('imi-pip', onPip);
+    return () => window.removeEventListener('imi-pip', onPip);
+  }, []);
+
   // Single tap toggles chrome visibility; double-tap exits fullscreen (or resets zoom).
   // Guard the first 350ms after mount so a trailing tap from opening via double-tap
   // cannot immediately reveal the toolbar.
@@ -395,14 +409,50 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
   const doPip = async () => {
     const v = getActiveVideo();
     if (!v) { toast('画面还没准备好', true); return; }
-    try {
-      if (document.pictureInPictureElement) await document.exitPictureInPicture();
-      else await v.requestPictureInPicture();
-    } catch (e) { toast('画中画不可用：' + e.message, true); }
+
+    // Android shell: WebView never exposes the web PiP API
+    // (document.pictureInPictureEnabled === false), so ask the Activity for
+    // real system PiP instead of degrading to the in-page window.
+    if (HAS_SHELL && window.IMIShell?.enterPip) {
+      // 先收起工具栏：小窗的 viewport 只有几百 px，晚一帧就会先闪一下
+      // 缩成一团的顶栏和缩略图条。
+      setPipMode(true);
+      try {
+        if (window.IMIShell.enterPip()) return;
+      } catch { /* fall through to the web APIs below */ }
+      setPipMode(false); // 没进去，撤回
+    }
+
+    // WebKit's prefixed API works in Safari on iOS (and in some WebViews)
+    // where the standard requestPictureInPicture() is blocked.
+    if (typeof v.webkitSetPresentationMode === 'function'
+      && (!v.webkitSupportsPresentationMode || v.webkitSupportsPresentationMode('picture-in-picture'))) {
+      const leaving = v.webkitPresentationMode === 'picture-in-picture';
+      try {
+        v.webkitSetPresentationMode(leaving ? 'inline' : 'picture-in-picture');
+        return;
+      } catch { /* fall through to the in-page mini player */ }
+    }
+
+    const standardAvailable = typeof v.requestPictureInPicture === 'function'
+      && document.pictureInPictureEnabled !== false;
+    if (standardAvailable) {
+      try {
+        if (document.pictureInPictureElement) await document.exitPictureInPicture();
+        else await v.requestPictureInPicture();
+        return;
+      } catch { /* iOS standalone PWA throws NotSupportedError here */ }
+    }
+
+    // Fallback: keep the stream alive and shrink the viewer into a floating
+    // in-page window. Works in every environment, including standalone PWA.
+    const next = !miniPlayer;
+    setMiniPlayer(next);
+    toast(next ? '系统画中画不可用，已切换为应用内小窗' : '已返回大屏');
   };
 
   return (
-    <div className="viewer" role="dialog" aria-modal="true" aria-label={`查看 ${displayName}`} data-testid="viewer">
+    <div className={`viewer${miniPlayer ? ' is-mini' : ''}${pipMode ? ' is-pip' : ''}`} role="dialog" aria-modal="true" aria-label={`查看 ${displayName}`} data-testid="viewer">
       <div
         ref={bindStage}
         className="viewer-stage"
@@ -505,6 +555,11 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
             <span className="viewer-hint">{IS_TV ? '方向键选择 · OK 确认 · 返回退出' : '← → 切换 · 数字键直达 · F 全屏 · Esc 退出'}</span>
           </div>
         </>
+      )}
+      {miniPlayer && (
+        <button type="button" className="mini-restore" aria-label="返回大屏" onClick={() => setMiniPlayer(false)}>
+          返回大屏
+        </button>
       )}
     </div>
   );

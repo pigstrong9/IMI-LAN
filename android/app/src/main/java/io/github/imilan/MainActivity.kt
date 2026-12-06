@@ -3,6 +3,7 @@ package io.github.imilan
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
@@ -18,6 +19,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.util.Rational
 import android.view.InputDevice
 import android.view.View
 import android.view.ViewGroup
@@ -36,6 +38,8 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class MainActivity : Activity() {
     private lateinit var root: FrameLayout
@@ -494,6 +498,53 @@ class MainActivity : Activity() {
         web.evaluateJavascript("window.dispatchEvent(new Event('imi-native-update'))", null)
     }
 
+    /**
+     * 在主线程同步执行并取回结果。@JavascriptInterface 的方法跑在 WebView 的 JavaBridge
+     * 线程上，而 enterPictureInPictureMode() 必须回到主线程调用；这里等结果是为了把
+     * 「系统不支持」如实告诉网页，而不是乐观返回 true 让网页以为进了 PiP。
+     */
+    private fun enterPipOnMain(): Boolean {
+        if (Looper.myLooper() == Looper.getMainLooper()) return doEnterPip()
+        val latch = CountDownLatch(1)
+        var result = false
+        runOnUiThread {
+            try {
+                result = doEnterPip()
+            } finally {
+                latch.countDown()
+            }
+        }
+        latch.await(2, TimeUnit.SECONDS)
+        return result
+    }
+
+    private fun doEnterPip(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return false
+        return try {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(16, 9))
+                .build()
+            enterPictureInPictureMode(params)
+        } catch (t: Throwable) {
+            Log.w("IMI-Main", "enterPip failed", t)
+            false
+        }
+    }
+
+    /**
+     * 系统小窗状态变化（用户放大回全屏、或按 X 关掉小窗）。
+     * 网页据此收起/恢复查看器上层的工具栏；PiP 里只留画面。
+     */
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (destroyed || !::web.isInitialized) return
+        web.evaluateJavascript(
+            "window.dispatchEvent(new CustomEvent('imi-pip',{detail:$isInPictureInPictureMode}))",
+            null,
+        )
+    }
+
     private fun askNotificationPermission() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
@@ -518,7 +569,10 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
-        web.onPause()
+        // 进系统小窗时 Activity 会 onPause，但画面仍然可见。这时若照常
+        // web.onPause()，WebView 会停掉渲染和 JS 定时器，小窗里只剩黑屏
+        // （真机实测：PiP 窗口、标题和 LIVE 都在，画面全黑）。
+        if (!isInPictureInPictureMode) web.onPause()
         super.onPause()
     }
 
@@ -726,6 +780,14 @@ class MainActivity : Activity() {
             chromeDark = night
             runOnUiThread { applyDarkChrome(night) }
         }
+
+        /**
+         * 系统级画中画（安卓 WebView 不支持 web 的 Picture-in-Picture API，
+         * document.pictureInPictureEnabled 恒为 false，只能走 Activity 这条路）。
+         * 返回 true 表示已进入；false 表示设备/系统不支持，网页据此回退到应用内小窗。
+         */
+        @JavascriptInterface
+        fun enterPip(): Boolean = enterPipOnMain()
     }
 
     /**

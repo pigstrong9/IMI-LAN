@@ -269,7 +269,10 @@
   .status-bar { padding-bottom: var(--inset-bottom); }
   .viewer-top { padding-top: calc(18px + var(--inset-top)); }
   .viewer-bottom { padding-bottom: calc(18px + var(--inset-bottom)); }
-  .app-header { padding-left: calc(18px + var(--inset-left)); padding-right: calc(18px + var(--inset-right)); }
+  .app-header {
+    padding-left: calc(18px + var(--inset-left));
+    padding-right: calc(18px + var(--inset-right));
+  }
 }
 @media (pointer: coarse) {
   .card-actions button, .card-actions .card-more-btn { opacity: 1; width: 28px; height: 28px; }
@@ -279,7 +282,9 @@
   .ptz-pad button { min-height: 38px; }
 }
 @media (pointer: coarse) and (min-width: 641px) {
-  .app-header { height: 48px; padding: 0 12px; gap: 8px; }
+  /* Tablets (incl. iPad) match this block; like the 900px rule it used the
+     padding shorthand, wiping the status-bar safe area. */
+  .app-header { height: calc(48px + var(--inset-top)); padding: var(--inset-top) calc(12px + var(--inset-right)) 0 calc(12px + var(--inset-left)); gap: 8px; }
   .brand-logo { width: 30px; height: 30px; }
   .app-body { grid-template-columns: 152px minmax(0, 1fr); }
   .sidebar { padding: 10px 8px; gap: 10px; }
@@ -373,3 +378,53 @@
   opacity: 0;
   pointer-events: none;
 }
+
+/* In-app PiP fallback for iOS Home Screen web apps, where the system PiP API
+   is unavailable (WebKit bug 303885). The viewer stays mounted so the stream
+   keeps playing; only its chrome and geometry change. */
+.viewer.is-mini {
+  inset: auto calc(12px + var(--inset-right)) calc(12px + var(--inset-bottom)) auto;
+  width: min(46vw, 380px);
+  height: auto;
+  aspect-ratio: 16 / 9;
+  border: 1px solid rgba(255,255,255,.18);
+  border-radius: 12px;
+  box-shadow: 0 12px 32px rgba(0,0,0,.5);
+}
+.viewer.is-mini .viewer-top,
+.viewer.is-mini .viewer-bottom,
+.viewer.is-mini .zoom-hud,
+.viewer.is-mini .ptz-pad,
+.viewer.is-mini .viewer-slow { display: none !important; }
+.viewer.is-mini .viewer-stage { pointer-events: none; }
+.viewer.is-mini .mini-restore {
+  position: absolute;
+  z-index: 8;
+  right: 8px;
+  bottom: 8px;
+  padding: 4px 9px;
+  border: 1px solid rgba(255,255,255,.2);
+  border-radius: 999px;
+  background: rgba(10,10,12,.72);
+  color: #fff;
+  font-size: 11px;
+  cursor: pointer;
+}
+@media (max-width: 640px) {
+  .viewer.is-mini { width: min(62vw, 280px); }
+}
+
+/* Android system PiP: the whole Activity is scaled into the small window, so
+   every piece of chrome would shrink into unreadable confetti. Keep the video
+   and drop the rest; the user expands the system window to get controls back. */
+.viewer.is-pip,
+.viewer.is-pip .viewer-stage,
+.viewer.is-pip .viewer-zoom-surface { inset: 0; }
+.viewer.is-pip .viewer-top,
+.viewer.is-pip .viewer-bottom,
+.viewer.is-pip .zoom-hud,
+.viewer.is-pip .ptz-pad,
+.viewer.is-pip .viewer-slow,
+.viewer.is-pip .mini-restore,
+.viewer.is-pip .viewer-still { display: none !important; }
+.viewer.is-pip .viewer-stage { cursor: default; pointer-events: none; }
