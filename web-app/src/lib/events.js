@@ -130,3 +130,47 @@ export async function fetchEvents(params = {}, options = {}) {
 export function clearEventCache() {
   cache.clear();
 }
+
+/* Thumbnails are fetched through a tiny concurrency limiter: a day can contain
+ * 50 events, and letting 10+ <img> requests occupy all browser connections
+ * starves the clip segment request for tens of seconds. */
+const THUMB_CONCURRENCY = 2;
+let thumbActive = 0;
+const thumbQueue = [];
+
+function pumpThumbs() {
+  while (thumbActive < THUMB_CONCURRENCY && thumbQueue.length) {
+    const job = thumbQueue.shift();
+    if (job.aborted) continue;
+    job.started = true;
+    thumbActive++;
+    fetch(job.url, { credentials: 'same-origin', cache: 'no-store', signal: job.signal })
+      .then((res) => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.blob();
+      })
+      .then((blob) => { if (!job.aborted) job.resolve(blob); })
+      .catch((err) => { if (!job.aborted) job.reject(err); })
+      .finally(() => { thumbActive--; pumpThumbs(); });
+  }
+}
+
+export function loadEventThumb(url, signal) {
+  return new Promise((resolve, reject) => {
+    const job = { url, signal, resolve, reject, aborted: false, started: false };
+    const onAbort = () => {
+      job.aborted = true;
+      if (!job.started) {
+        const i = thumbQueue.indexOf(job);
+        if (i >= 0) thumbQueue.splice(i, 1);
+        reject(new DOMException('Aborted', 'AbortError'));
+      }
+    };
+    if (signal) {
+      if (signal.aborted) { onAbort(); return; }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+    thumbQueue.push(job);
+    pumpThumbs();
+  });
+}

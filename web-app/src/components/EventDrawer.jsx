@@ -7,9 +7,30 @@ import {
   eventDuration,
   eventLabel,
   fetchEvents,
+  loadEventThumb,
   supportsHevc,
 } from '../lib/events.js';
 import './events.css';
+
+function EventThumb({ url }) {
+  const [src, setSrc] = useState('');
+  useEffect(() => {
+    if (!url) return undefined;
+    const controller = new AbortController();
+    let objectUrl = '';
+    loadEventThumb(url, controller.signal)
+      .then((blob) => {
+        objectUrl = URL.createObjectURL(blob);
+        setSrc(objectUrl);
+      })
+      .catch(() => {});
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [url]);
+  return src ? <img src={src} alt="" /> : <span className="event-thumb-empty" />;
+}
 
 /**
  * Xiaomi cloud event drawer: event list/grid, thumbnails and clip playback.
@@ -144,10 +165,8 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
 
   const openEvent = useCallback(async (ev) => {
     if (!ev?.clip_url) return;
-    // 50 thumbnails can occupy all browser connections; abort their pending
-    // <img> loads before requesting the clip/segment, otherwise the video can
-    // sit on the native spinner for tens of seconds.
-    document.querySelectorAll('.event-card img').forEach((img) => { img.src = ''; });
+    // Unmounting the grid aborts queued thumbnail fetches (see EventThumb), so
+    // the clip segment can use the freed browser connections.
     setSelected(ev);
     setClip(null);
     setSegIndex(0);
@@ -292,9 +311,7 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
                       {dayEvents.map((ev) => (
                         <button key={ev.file_id} type="button" className="event-card" onClick={() => openEvent(ev)}>
                           <span className="event-thumb">
-                            {ev.img_url
-                              ? <img src={ev.img_url} loading="lazy" alt="" />
-                              : <span className="event-thumb-empty" />}
+                            <EventThumb url={ev.img_url} />
                           </span>
                           <span className="event-card-row">
                             <span className="event-card-time">{eventClock(ev)}</span>
