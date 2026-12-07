@@ -2,7 +2,7 @@ diff --git a/internal/xiaomi/events.go b/internal/xiaomi/events.go
 new file mode 100644
 --- /dev/null
 +++ b/internal/xiaomi/events.go
-@@ -0,0 +1,1039 @@
+@@ -0,0 +1,1055 @@
 +package xiaomi
 +
 +import (
@@ -565,7 +565,7 @@ new file mode 100644
 +	}
 +	defer res.Body.Close()
 +
-+	raw, err := io.ReadAll(res.Body)
++	raw, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
 +	if err != nil || res.StatusCode != http.StatusOK || len(raw) < 16 {
 +		http.Error(w, "thumbnail fetch failed", http.StatusBadGateway)
 +		return
@@ -679,7 +679,7 @@ new file mode 100644
 +	}
 +	defer res.Body.Close()
 +
-+	body, err := io.ReadAll(res.Body)
++	body, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 +	if err != nil || res.StatusCode != http.StatusOK {
 +		http.Error(w, "m3u8 fetch failed", http.StatusBadGateway)
 +		return
@@ -692,6 +692,7 @@ new file mode 100644
 +
 +	var curKey []byte
 +	var curIV []byte
++	var segSeq uint64
 +	var curDur float64
 +	var totalDur float64
 +	var segs []segResp
@@ -707,8 +708,13 @@ new file mode 100644
 +			m := m3u8KeyRe.FindStringSubmatch(line)
 +			if len(m) >= 2 && isSmartCameraURL(m[1]) {
 +				keyURI := m[1]
++				curIV = nil
 +				if len(m) >= 3 && m[2] != "" {
 +					curIV, _ = hex.DecodeString(m[2])
++				} else {
++					// RFC 8216: an omitted IV is the segment's media sequence number.
++					curIV = make([]byte, 16)
++					binary.BigEndian.PutUint64(curIV[8:], uint64(segSeq))
 +				}
 +				if kb, ok := keyCache[keyURI]; ok {
 +					curKey = kb
@@ -716,7 +722,7 @@ new file mode 100644
 +					kr, _ := http.NewRequestWithContext(r.Context(), "GET", keyURI, nil)
 +					kr.Header.Set("Cookie", cloud.Cookies())
 +					if kres, kerr := cloud.HTTPClient().Do(kr); kerr == nil {
-+						kb, _ := io.ReadAll(kres.Body)
++						kb, _ := io.ReadAll(io.LimitReader(kres.Body, 64))
 +						kres.Body.Close()
 +						if len(kb) == 16 {
 +							keyCache[keyURI] = kb
@@ -734,6 +740,7 @@ new file mode 100644
 +			continue
 +		}
 +		if isSmartCameraURL(line) {
++			segSeq++
 +			tok := registerEventSegment(&cloudSegEntry{
 +				URL:       line,
 +				Key:       append([]byte(nil), curKey...),
@@ -822,7 +829,7 @@ new file mode 100644
 +	}
 +	defer res.Body.Close()
 +
-+	body, err := io.ReadAll(res.Body)
++	body, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 +	if err != nil || res.StatusCode != http.StatusOK {
 +		http.Error(w, "m3u8 fetch failed", http.StatusBadGateway)
 +		return
@@ -835,6 +842,7 @@ new file mode 100644
 +
 +	var curKey []byte
 +	var curIV []byte
++	var segSeq uint64
 +	keyCache := make(map[string][]byte)
 +	var out strings.Builder
 +	segCount := 0
@@ -848,8 +856,13 @@ new file mode 100644
 +			m := m3u8KeyRe.FindStringSubmatch(line)
 +			if len(m) >= 2 && isSmartCameraURL(m[1]) {
 +				keyURI := m[1]
++				curIV = nil
 +				if len(m) >= 3 && m[2] != "" {
 +					curIV, _ = hex.DecodeString(m[2])
++				} else {
++					// RFC 8216: an omitted IV is the segment's media sequence number.
++					curIV = make([]byte, 16)
++					binary.BigEndian.PutUint64(curIV[8:], uint64(segSeq))
 +				}
 +				if kb, ok := keyCache[keyURI]; ok {
 +					curKey = kb
@@ -857,7 +870,7 @@ new file mode 100644
 +					kr, _ := http.NewRequestWithContext(r.Context(), "GET", keyURI, nil)
 +					kr.Header.Set("Cookie", cloud.Cookies())
 +					if kres, kerr := cloud.HTTPClient().Do(kr); kerr == nil {
-+						kb, _ := io.ReadAll(kres.Body)
++						kb, _ := io.ReadAll(io.LimitReader(kres.Body, 64))
 +						kres.Body.Close()
 +						if len(kb) == 16 {
 +							keyCache[keyURI] = kb
@@ -870,6 +883,7 @@ new file mode 100644
 +			continue
 +		}
 +		if isSmartCameraURL(line) {
++			segSeq++
 +			tok := registerEventSegment(&cloudSegEntry{
 +				URL:       line,
 +				Key:       append([]byte(nil), curKey...),
@@ -978,7 +992,7 @@ new file mode 100644
 +				return
 +			}
 +		}
-+		raw, rerr := io.ReadAll(res.Body)
++		raw, rerr := io.ReadAll(io.LimitReader(res.Body, 128<<20))
 +		res.Body.Close()
 +		if rerr != nil || res.StatusCode != http.StatusOK || len(raw) == 0 {
 +			http.Error(w, "segment download failed", http.StatusBadGateway)
@@ -1011,7 +1025,9 @@ new file mode 100644
 +			for _, k := range eventSegKeys {
 +				if e := eventSegMap[k]; e != nil && len(e.Decrypted) > 0 {
 +					e.Decrypted = nil
++					e.transMu.Lock()
 +					e.H264 = nil
++					e.transMu.Unlock()
 +					decCount--
 +					if decCount < maxCachedDecs {
 +						break
@@ -1353,7 +1369,7 @@ index ece2e16..10489bb 100644
 +	if res.StatusCode != http.StatusOK {
 +		return nil, errors.New(res.Status)
 +	}
-+	body, err := io.ReadAll(res.Body)
++	body, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 +	if err != nil {
 +		return nil, err
 +	}

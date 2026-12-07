@@ -152,7 +152,7 @@ new file mode 100644
 index 0000000..835bc1d
 --- /dev/null
 +++ b/internal/xiaomi/timeline_cache.go
-@@ -0,0 +1,238 @@
+@@ -0,0 +1,253 @@
 +package xiaomi
 +
 +import (
@@ -216,7 +216,10 @@ index 0000000..835bc1d
 +		}
 +		return did + "|" + channel
 +	}
-+	return "name:" + name
++	if channel == "" {
++		channel = "0"
++	}
++	return "name:" + name + "|" + channel
 +}
 +
 +func timelineCachePath() string {
@@ -332,6 +335,18 @@ index 0000000..835bc1d
 +}
 +
 +func fetchTimelineEntry(key, name, did, channel string, info *playbackSourceInfo) {
++	defer func() {
++		if r := recover(); r != nil {
++			tlStore.mu.Lock()
++			if e := tlStore.entries[key]; e != nil {
++				e.fetching = false
++				e.LastError = "timeline fetch panic"
++				e.CooldownUntil = time.Now().Add(timelineCooldown).Unix()
++				tlStore.saveLocked()
++			}
++			tlStore.mu.Unlock()
++		}
++	}()
 +	progress := func(received, total int) {
 +		tlStore.mu.Lock()
 +		if entry := tlStore.entries[key]; entry != nil {
@@ -396,7 +411,7 @@ new file mode 100644
 index 0000000..5504e93
 --- /dev/null
 +++ b/internal/xiaomi/timeline_cache_test.go
-@@ -0,0 +1,106 @@
+@@ -0,0 +1,109 @@
 +package xiaomi
 +
 +import (
@@ -423,7 +438,10 @@ index 0000000..5504e93
 +	if got := timelineKey("123", "2", "cam_123_ch2"); got != "123|2" {
 +		t.Fatalf("key=%q", got)
 +	}
-+	if got := timelineKey("", "", "cam_x"); got != "name:cam_x" {
++	if got := timelineKey("", "", "cam_x"); got != "name:cam_x|0" {
++		t.Fatalf("key=%q", got)
++	}
++	if got := timelineKey("", "2", "cam_x"); got != "name:cam_x|2" {
 +		t.Fatalf("key=%q", got)
 +	}
 +}

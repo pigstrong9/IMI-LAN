@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..529345b
 --- /dev/null
 +++ b/internal/xiaomi/playback.go
-@@ -0,0 +1,274 @@
+@@ -0,0 +1,276 @@
 +package xiaomi
 +
 +import (
@@ -180,13 +180,15 @@ index 0000000..529345b
 +		switch query.Get("action") {
 +		case "seek":
 +			ts, err := strconv.Atoi(query.Get("ts"))
-+			if err != nil || ts <= 0 {
++			// Bound before narrowing to uint32/int32 downstream: on 64-bit
++			// builds Atoi(2^32) succeeds and would wrap to ts=0 (first clip).
++			if err != nil || int64(ts) <= 0 || int64(ts) > 4294967295 {
 +				http.Error(w, "invalid ts", http.StatusBadRequest)
 +				return
 +			}
 +			speed := 1
 +			if s := query.Get("speed"); s != "" {
-+				if speed, err = strconv.Atoi(s); err != nil || speed <= 0 {
++				if speed, err = strconv.Atoi(s); err != nil || speed <= 0 || speed > 16 {
 +					http.Error(w, "invalid speed", http.StatusBadRequest)
 +					return
 +				}
@@ -283,7 +285,7 @@ new file mode 100644
 index 0000000..871b531
 --- /dev/null
 +++ b/internal/xiaomi/playback_test.go
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,154 @@
 +package xiaomi
 +
 +import (
@@ -357,6 +359,31 @@ index 0000000..871b531
 +	}
 +	if body["file_start"] != float64(100) || body["offset"] != float64(5) {
 +		t.Fatalf("body=%v", body)
++	}
++}
++
++func TestPlaybackSeekRejectsOutOfRange(t *testing.T) {
++	called := false
++	old := lookupPlayback
++	lookupPlayback = func(name string) (playbackController, error) {
++		return fakePlayback{seek: func(ts, speed int) (int, int, error) {
++			called = true
++			return 0, 0, nil
++		}}, nil
++	}
++	t.Cleanup(func() { lookupPlayback = old })
++
++	for _, q := range []string{
++		"action=seek&ts=4294967296",           // wraps to 0 as uint32
++		"action=seek&ts=100&speed=2147483648", // wraps negative as int32
++		"action=seek&ts=0",
++	} {
++		rec := httptest.NewRecorder()
++		apiPlayback(rec, httptest.NewRequest(http.MethodPost,
++			"/api/xiaomi/playback?name=cam_1&"+q, nil))
++		if rec.Code != http.StatusBadRequest || called {
++			t.Fatalf("%s: code=%d called=%v", q, rec.Code, called)
++		}
 +	}
 +}
 +
@@ -1067,7 +1094,7 @@ index adcab65..56be006 100644
  	return
  }
  
-@@ -493,9 +620,12 @@ type dataChannel struct {
+@@ -493,9 +620,20 @@ type dataChannel struct {
  func (c *dataChannel) Push(b []byte) error {
  	c.waitData = append(c.waitData, b...)
  
@@ -1079,6 +1106,14 @@ index adcab65..56be006 100644
 +				break
 +			}
  			c.waitSize = int(binary.BigEndian.Uint32(c.waitData))
++			// Size comes from the device; cap it before more bytes are appended,
++			// otherwise a corrupt frame can grow waitData to ~2GB.
++			if c.waitSize <= 0 || c.waitSize > 16*1024*1024 {
++				n := c.waitSize
++				c.waitData = nil
++				c.waitSize = 0
++				return fmt.Errorf("cs2: invalid RDT frame size: %d", n)
++			}
  			c.waitData = c.waitData[4:]
  		}
 @@ -503,13 +633,18 @@ func (c *dataChannel) Push(b []byte) error {
@@ -1117,7 +1152,7 @@ index 85254de..45da315 100644
  	}
  
  	done := make(chan struct{})
-@@ -74,6 +75,36 @@ func drwFrame(ch byte, seq uint16, payload []byte) []byte {
+@@ -74,6 +75,42 @@ func drwFrame(ch byte, seq uint16, payload []byte) []byte {
  	return buf
  }
  
@@ -1126,8 +1161,14 @@ index 85254de..45da315 100644
 +	audio := newDataChannel(250, -1)
 +	audio.popBuf = c.channels[2].popBuf
 +	c.channels[3] = audio
-+	// Cleanup closes the transport and waits for worker shutdown. Both channel
-+	// objects reference one queue, which must be closed exactly once.
++	// Both channels share one popBuf: writing through each must not panic or
++	// deadlock, and t.Cleanup asserts the worker still shuts down afterwards.
++	if err := c.channels[2].Push([]byte("abc")); err != nil {
++		t.Fatal(err)
++	}
++	if err := audio.Push([]byte("def")); err != nil {
++		t.Fatal(err)
++	}
 +}
 +
 +func TestWriteRDTFrame(t *testing.T) {
@@ -1170,7 +1211,7 @@ index 3d80920..8c87742 100644
  	"time"
  
  	"github.com/AlexxIT/go2rtc/pkg/core"
-@@ -15,8 +19,51 @@ import (
+@@ -15,8 +19,52 @@ import (
  type Producer struct {
  	core.Connection
  	client *Client
@@ -1187,6 +1228,7 @@ index 3d80920..8c87742 100644
 +	prevPlaybackTS atomic.Uint32
 +	liveSwitchWall atomic.Int64
 +	seeking        atomic.Bool
++	seekWall       atomic.Int64
 +
 +	ctrlMu sync.Mutex
 +
@@ -1333,7 +1375,7 @@ index 3d80920..8c87742 100644
  	}, nil
  }
  
-@@ -134,66 +265,329 @@ func probe(client *Client, audio bool) ([]*core.Media, error) {
+@@ -134,66 +265,344 @@ func probe(client *Client, audio bool) ([]*core.Media, error) {
  
  const timestamp40ms = 48000 * 0.040
  
@@ -1406,6 +1448,7 @@ index 3d80920..8c87742 100644
 +	prevTS := p.currentTS.Load()
 +
 +	p.seeking.Store(true)
++	p.seekWall.Store(time.Now().UnixNano())
 +	p.isPlayback.Store(true)
 +	p.speed.Store(int32(speed))
 +	p.startTime.Store(int64(actualTS))
@@ -1418,6 +1461,7 @@ index 3d80920..8c87742 100644
 +		p.startTime.Store(prevStart)
 +		p.currentTS.Store(prevTS)
 +		p.seeking.Store(false)
++		p.seekWall.Store(0)
 +		return 0, 0, err
 +	}
 +	return fileStart, offset, nil
@@ -1439,6 +1483,7 @@ index 3d80920..8c87742 100644
 +	prevTS := p.currentTS.Load()
 +
 +	p.seeking.Store(true)
++	p.seekWall.Store(time.Now().UnixNano())
 +	p.isPlayback.Store(false)
 +	p.speed.Store(1)
 +	p.startTime.Store(0)
@@ -1458,6 +1503,7 @@ index 3d80920..8c87742 100644
 +		p.prevPlaybackTS.Store(0)
 +		p.liveSwitchWall.Store(0)
 +		p.seeking.Store(false)
++		p.seekWall.Store(0)
 +		return err
 +	}
 +	return nil
@@ -1529,6 +1575,16 @@ index 3d80920..8c87742 100644
 +		// During an in-place seek / live switch, discard stale P-frames until
 +		// the new stream's clean IDR keyframe arrives.
 +		if p.seeking.Load() {
++			if sw := p.seekWall.Load(); sw > 0 && now.Sub(time.Unix(0, sw)) > 5*time.Second {
++				// No clean IDR arrived (bad fileStart, SD card removed, or the
++				// session was taken over). Unstick the gate instead of dropping
++				// frames forever.
++				p.prevPlaybackTS.Store(0)
++				p.liveSwitchWall.Store(0)
++				p.seekWall.Store(0)
++				p.seeking.Store(false)
++				return
++			}
 +			if !isKey {
 +				return
  			}
@@ -1580,6 +1636,7 @@ index 3d80920..8c87742 100644
 -				Payload: pkt.Payload,
 +			p.prevPlaybackTS.Store(0)
 +			p.liveSwitchWall.Store(0)
++			p.seekWall.Store(0)
 +			p.seeking.Store(false)
 +			p.outVideoMS += 40
 +			p.lastRawVTS = pkt.Timestamp

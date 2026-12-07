@@ -26,7 +26,7 @@ index 835bc1d..578f772 100644
  	if app.ConfigPath != "" {
  		dir := filepath.Dir(app.ConfigPath)
  		if filepath.Base(filepath.Dir(dir)) == "@appconf" {
-@@ -122,15 +139,19 @@ func (s *timelineStore) saveLocked() {
+@@ -122,15 +139,22 @@ func (s *timelineStore) saveLocked() {
  		return
  	}
  	if err = os.MkdirAll(filepath.Dir(s.file), 0o755); err != nil {
@@ -39,11 +39,15 @@ index 835bc1d..578f772 100644
  		return
  	}
  	if err = os.Rename(tmp, s.file); err != nil {
- 		_ = os.Remove(s.file)
+-		_ = os.Remove(s.file)
 -		_ = os.Rename(tmp, s.file)
-+		if err = os.Rename(tmp, s.file); err != nil {
-+			log.Warn().Err(err).Str("file", s.file).Msg("timeline cache rename")
++		// Windows cannot rename over an existing file. Write in place
++		// instead of unlinking first: a failed save must not lose the
++		// previous cache file.
++		if werr := os.WriteFile(s.file, b, 0o600); werr != nil {
++			log.Warn().Err(werr).Str("file", s.file).Msg("timeline cache write fallback")
 +		}
++		_ = os.Remove(tmp)
  	}
  }
  

@@ -418,7 +418,6 @@ def main() -> None:
     BUILD.mkdir(parents=True, exist_ok=True)
     DIST.mkdir(parents=True, exist_ok=True)
 
-    src_tar = download_source()
     if args.reuse_source:
         src = BUILD / f"go2rtc-{GO2RTC_VERSION}" / f"go2rtc-{GO2RTC_VERSION}"
         if not src.is_dir():
@@ -426,6 +425,8 @@ def main() -> None:
         verify_patches(src)
         info(f"reusing {src}")
     else:
+        # --reuse-source doesn't need the tarball at all (useful offline).
+        src_tar = download_source()
         src = extract_source(src_tar)
         apply_patch(src)
     if args.prepare_only:
