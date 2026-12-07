@@ -120,6 +120,17 @@
               "size": 11597055
             }
           }
+        },
+        "2.1.6": {
+          "updated_at": "2026-12-08T00:00:55+08:00",
+          "changelog": "新增 CamDeck 风格云端事件页（播放器+录制列表、日期筛选、HEVC 自动转 H.264）；1 窗口可直接回看/云事件，时间轴改为紧凑底部栏并支持日历选日；平板默认 115% 界面缩放；修复手机横屏日期弹层被裁切；云端事件主机白名单与配置脱敏/写锁安全加固；修复单片段重播、连点串台、16:9 比例、seek 越界与 PLL 竞态。",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/pigstrong9/IMI-LAN/releases/download/v2.1.6/imi-lan_2.1.6_x86.fpk",
+              "sha256": "861d88340cf4d181b5f4d70045293b6f4ebdf7cbfe2ccc1e999f7b6a36985c4f",
+              "size": 11720440
+            }
+          }
         }
       }
     }
