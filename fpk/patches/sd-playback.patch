@@ -1,5 +1,433 @@
+diff --git a/internal/xiaomi/playback.go b/internal/xiaomi/playback.go
+new file mode 100644
+index 0000000..529345b
+--- /dev/null
++++ b/internal/xiaomi/playback.go
+@@ -0,0 +1,274 @@
++package xiaomi
++
++import (
++	"encoding/json"
++	"errors"
++	"fmt"
++	"net/http"
++	"net/url"
++	"sort"
++	"strconv"
++	"time"
++
++	"github.com/AlexxIT/go2rtc/internal/streams"
++	"github.com/AlexxIT/go2rtc/pkg/xiaomi/miss"
++)
++
++type playbackController interface {
++	GetSDTimeline() ([]miss.SDRecordSegment, error)
++	SeekPlayback(targetTS, speed int) (fileStart, offset int, err error)
++	SwitchToLive() error
++	PlaybackPos() miss.PlaybackPos
++}
++
++var (
++	errPlaybackNotFound = errors.New("stream not found")
++	errNoPlaybackStream = errors.New("no active playback-capable stream")
++	lookupPlayback      = defaultLookupPlayback
++)
++
++func defaultLookupPlayback(name string) (playbackController, error) {
++	stream := streams.Get(name)
++	if stream == nil {
++		return nil, errPlaybackNotFound
++	}
++	for _, conn := range stream.Conns() {
++		if pc, ok := conn.(playbackController); ok {
++			return pc, nil
++		}
++	}
++	return nil, errNoPlaybackStream
++}
++
++type playbackSourceInfo struct {
++	RawURL  string
++	DID     string
++	Channel string
++}
++
++func playbackSource(name string) (*playbackSourceInfo, error) {
++	stream := streams.Get(name)
++	if stream == nil {
++		return nil, errPlaybackNotFound
++	}
++	for _, src := range stream.Sources() {
++		u, err := url.Parse(src)
++		if err != nil || u.Scheme != "xiaomi" {
++			continue
++		}
++		raw := src
++		if u.User != nil {
++			if raw, err = getCameraURL(u); err != nil {
++				continue
++			}
++		}
++		q := u.Query()
++		return &playbackSourceInfo{
++			RawURL:  raw,
++			DID:     q.Get("did"),
++			Channel: q.Get("channel"),
++		}, nil
++	}
++	return nil, errNoPlaybackStream
++}
++
++type timelineSegment struct {
++	Start    uint32 `json:"start"`
++	End      uint32 `json:"end"`
++	Duration uint32 `json:"duration"`
++	Type     uint8  `json:"type"`
++}
++
++type timelineResponse struct {
++	Name      string            `json:"name"`
++	DID       string            `json:"did"`
++	Channel   string            `json:"channel"`
++	Segments  []timelineSegment `json:"segments"`
++	Days      []string          `json:"days"`
++	RawCount  int               `json:"raw_count"`
++	ElapsedMS int64             `json:"elapsed_ms"`
++	Protocol  string            `json:"protocol"`
++}
++
++func apiTimeline(w http.ResponseWriter, r *http.Request) {
++	name := r.URL.Query().Get("name")
++	if name == "" {
++		http.Error(w, "missing name", http.StatusBadRequest)
++		return
++	}
++
++	start := time.Now()
++	info, err := playbackSource(name)
++	if err != nil {
++		writePlaybackError(w, err)
++		return
++	}
++
++	channel := r.URL.Query().Get("channel")
++	if channel == "" {
++		channel = info.Channel
++	}
++
++	var segs []miss.SDRecordSegment
++	protocol := "active"
++	if pc, lerr := lookupPlayback(name); lerr == nil {
++		segs, err = pc.GetSDTimeline()
++	} else if errors.Is(lerr, errNoPlaybackStream) {
++		client, cerr := miss.NewClient(info.RawURL)
++		if cerr != nil {
++			writePlaybackError(w, errNoPlaybackStream)
++			return
++		}
++		protocol = client.Protocol()
++		segs, err = client.GetSDTimeline(channel)
++		_ = client.Close()
++	} else {
++		writePlaybackError(w, lerr)
++		return
++	}
++	if err != nil {
++		writePlaybackError(w, fmt.Errorf("timeline: %w", err))
++		return
++	}
++
++	writePlaybackJSON(w, timelineResponse{
++		Name:      name,
++		DID:       info.DID,
++		Channel:   channel,
++		Segments:  mergeTimeline(segs),
++		Days:      timelineDays(segs),
++		RawCount:  len(segs),
++		ElapsedMS: time.Since(start).Milliseconds(),
++		Protocol:  protocol,
++	})
++}
++
++func apiPlayback(w http.ResponseWriter, r *http.Request) {
++	name := r.URL.Query().Get("name")
++	if name == "" {
++		http.Error(w, "missing name", http.StatusBadRequest)
++		return
++	}
++
++	pc, err := lookupPlayback(name)
++	if err != nil {
++		writePlaybackError(w, err)
++		return
++	}
++
++	switch r.Method {
++	case http.MethodGet:
++		pos := pc.PlaybackPos()
++		writePlaybackJSON(w, map[string]any{
++			"name":        name,
++			"did":         pos.DID,
++			"start_time":  pos.StartTime,
++			"ts":          pos.Timestamp,
++			"speed":       pos.Speed,
++			"active":      pos.Active,
++			"is_playback": pos.IsPlayback,
++			"seeking":     pos.Seeking,
++		})
++	case http.MethodPost:
++		query := r.URL.Query()
++		switch query.Get("action") {
++		case "seek":
++			ts, err := strconv.Atoi(query.Get("ts"))
++			if err != nil || ts <= 0 {
++				http.Error(w, "invalid ts", http.StatusBadRequest)
++				return
++			}
++			speed := 1
++			if s := query.Get("speed"); s != "" {
++				if speed, err = strconv.Atoi(s); err != nil || speed <= 0 {
++					http.Error(w, "invalid speed", http.StatusBadRequest)
++					return
++				}
++			}
++			fileStart, offset, err := pc.SeekPlayback(ts, speed)
++			if err != nil {
++				writePlaybackError(w, err)
++				return
++			}
++			writePlaybackJSON(w, map[string]any{
++				"ok":         true,
++				"name":       name,
++				"file_start": fileStart,
++				"offset":     offset,
++				"speed":      speed,
++			})
++		case "live":
++			if err := pc.SwitchToLive(); err != nil {
++				writePlaybackError(w, err)
++				return
++			}
++			writePlaybackJSON(w, map[string]any{"ok": true, "name": name})
++		default:
++			http.Error(w, "unknown action", http.StatusBadRequest)
++		}
++	default:
++		w.Header().Set("Allow", "GET, POST")
++		http.Error(w, "", http.StatusMethodNotAllowed)
++	}
++}
++
++func mergeTimeline(segs []miss.SDRecordSegment) []timelineSegment {
++	sorted := append([]miss.SDRecordSegment(nil), segs...)
++	sort.Slice(sorted, func(i, j int) bool {
++		return sorted[i].Start < sorted[j].Start
++	})
++
++	out := make([]timelineSegment, 0, len(sorted))
++	for _, s := range sorted {
++		if s.Duration == 0 {
++			continue
++		}
++		end := s.Start + s.Duration
++		if n := len(out); n > 0 {
++			last := &out[n-1]
++			if last.Type == s.Type && s.Start <= last.End+2 {
++				if end > last.End {
++					last.End = end
++				}
++				last.Duration = last.End - last.Start
++				continue
++			}
++		}
++		out = append(out, timelineSegment{
++			Start:    s.Start,
++			End:      end,
++			Duration: s.Duration,
++			Type:     s.Type,
++		})
++	}
++	return out
++}
++
++func timelineDays(segs []miss.SDRecordSegment) []string {
++	set := make(map[string]bool, len(segs))
++	for _, s := range segs {
++		set[time.Unix(int64(s.Start), 0).Format("2006-01-02")] = true
++	}
++	days := make([]string, 0, len(set))
++	for d := range set {
++		days = append(days, d)
++	}
++	sort.Strings(days)
++	return days
++}
++
++func writePlaybackJSON(w http.ResponseWriter, v any) {
++	w.Header().Set("Content-Type", "application/json")
++	_ = json.NewEncoder(w).Encode(v)
++}
++
++func writePlaybackError(w http.ResponseWriter, err error) {
++	switch {
++	case errors.Is(err, errPlaybackNotFound):
++		http.Error(w, err.Error(), http.StatusNotFound)
++	case errors.Is(err, errNoPlaybackStream):
++		http.Error(w, err.Error(), http.StatusConflict)
++	default:
++		http.Error(w, err.Error(), http.StatusBadGateway)
++	}
++}
+diff --git a/internal/xiaomi/playback_test.go b/internal/xiaomi/playback_test.go
+new file mode 100644
+index 0000000..871b531
+--- /dev/null
++++ b/internal/xiaomi/playback_test.go
+@@ -0,0 +1,129 @@
++package xiaomi
++
++import (
++	"encoding/json"
++	"net/http"
++	"net/http/httptest"
++	"testing"
++
++	"github.com/AlexxIT/go2rtc/pkg/xiaomi/miss"
++)
++
++type fakePlayback struct {
++	timeline []miss.SDRecordSegment
++	seek     func(ts, speed int) (int, int, error)
++	live     func() error
++	pos      miss.PlaybackPos
++}
++
++func (f fakePlayback) GetSDTimeline() ([]miss.SDRecordSegment, error) { return f.timeline, nil }
++func (f fakePlayback) SeekPlayback(ts, speed int) (int, int, error) {
++	if f.seek == nil {
++		return 0, 0, nil
++	}
++	return f.seek(ts, speed)
++}
++func (f fakePlayback) SwitchToLive() error {
++	if f.live == nil {
++		return nil
++	}
++	return f.live()
++}
++func (f fakePlayback) PlaybackPos() miss.PlaybackPos { return f.pos }
++
++func TestTimelineMissingName(t *testing.T) {
++	rec := httptest.NewRecorder()
++	apiTimeline(rec, httptest.NewRequest(http.MethodGet, "/api/xiaomi/timeline", nil))
++	if rec.Code != http.StatusBadRequest {
++		t.Fatalf("code=%d", rec.Code)
++	}
++}
++
++func TestPlaybackMissingName(t *testing.T) {
++	rec := httptest.NewRecorder()
++	apiPlayback(rec, httptest.NewRequest(http.MethodPost, "/api/xiaomi/playback?action=seek&ts=1", nil))
++	if rec.Code != http.StatusBadRequest {
++		t.Fatalf("code=%d", rec.Code)
++	}
++}
++
++func TestPlaybackSeekForwards(t *testing.T) {
++	var gotTS, gotSpeed int
++	old := lookupPlayback
++	lookupPlayback = func(name string) (playbackController, error) {
++		return fakePlayback{seek: func(ts, speed int) (int, int, error) {
++			gotTS, gotSpeed = ts, speed
++			return 100, 5, nil
++		}}, nil
++	}
++	t.Cleanup(func() { lookupPlayback = old })
++
++	rec := httptest.NewRecorder()
++	apiPlayback(rec, httptest.NewRequest(http.MethodPost,
++		"/api/xiaomi/playback?name=cam_1&action=seek&ts=100&speed=4", nil))
++	if rec.Code != http.StatusOK || gotTS != 100 || gotSpeed != 4 {
++		t.Fatalf("code=%d ts=%d speed=%d", rec.Code, gotTS, gotSpeed)
++	}
++
++	var body map[string]any
++	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
++		t.Fatal(err)
++	}
++	if body["file_start"] != float64(100) || body["offset"] != float64(5) {
++		t.Fatalf("body=%v", body)
++	}
++}
++
++func TestPlaybackLiveForwards(t *testing.T) {
++	called := false
++	old := lookupPlayback
++	lookupPlayback = func(name string) (playbackController, error) {
++		return fakePlayback{live: func() error {
++			called = true
++			return nil
++		}}, nil
++	}
++	t.Cleanup(func() { lookupPlayback = old })
++
++	rec := httptest.NewRecorder()
++	apiPlayback(rec, httptest.NewRequest(http.MethodPost,
++		"/api/xiaomi/playback?name=cam_1&action=live", nil))
++	if rec.Code != http.StatusOK || !called {
++		t.Fatalf("code=%d called=%v", rec.Code, called)
++	}
++}
++
++func TestPlaybackBadAction(t *testing.T) {
++	old := lookupPlayback
++	lookupPlayback = func(name string) (playbackController, error) { return fakePlayback{}, nil }
++	t.Cleanup(func() { lookupPlayback = old })
++
++	rec := httptest.NewRecorder()
++	apiPlayback(rec, httptest.NewRequest(http.MethodPost,
++		"/api/xiaomi/playback?name=cam_1&action=pause", nil))
++	if rec.Code != http.StatusBadRequest {
++		t.Fatalf("code=%d", rec.Code)
++	}
++}
++
++func TestMergeTimeline(t *testing.T) {
++	segs := []miss.SDRecordSegment{
++		{Start: 300, Duration: 60, Type: 1},
++		{Start: 100, Duration: 60, Type: 0},
++		{Start: 162, Duration: 60, Type: 0},
++		{Start: 500, Duration: 30, Type: 0},
++	}
++	got := mergeTimeline(segs)
++	if len(got) != 3 {
++		t.Fatalf("got %d segments: %+v", len(got), got)
++	}
++	if got[0].Start != 100 || got[0].End != 222 || got[0].Duration != 122 {
++		t.Fatalf("first=%+v", got[0])
++	}
++	if got[1].Start != 300 || got[1].Type != 1 {
++		t.Fatalf("second=%+v", got[1])
++	}
++	if got[2].Start != 500 || got[2].End != 530 {
++		t.Fatalf("third=%+v", got[2])
++	}
++}
+diff --git a/internal/xiaomi/xiaomi.go b/internal/xiaomi/xiaomi.go
+index 9c04ea8..f1ac785 100644
+--- a/internal/xiaomi/xiaomi.go
++++ b/internal/xiaomi/xiaomi.go
+@@ -59,6 +59,8 @@ func Init() {
+ 
+ 	api.HandleFunc("api/xiaomi", apiXiaomi)
+ 	api.HandleFunc("api/xiaomi/command", apiCommand)
++	api.HandleFunc("api/xiaomi/timeline", apiTimeline)
++	api.HandleFunc("api/xiaomi/playback", apiPlayback)
+ 	api.HandleFunc("/ptz/spec", apiPTZSpec)
+ 	api.HandleFunc("/ptz", apiPTZ)
+ }
 diff --git a/pkg/xiaomi/miss/client.go b/pkg/xiaomi/miss/client.go
-index 18e898e..66f075c 100644
+index 18e898e..34ad340 100644
 --- a/pkg/xiaomi/miss/client.go
 +++ b/pkg/xiaomi/miss/client.go
 @@ -8,6 +8,8 @@ import (
@@ -19,7 +447,15 @@ index 18e898e..66f075c 100644
  }
  
  const (
-@@ -234,6 +237,215 @@ func (c *Client) StartMedia(channel, quality, audio string) error {
+@@ -98,6 +101,7 @@ const (
+ 	cmdGetAudioFormatRes = 0x10C
+ 	cmdPlaybackReq       = 0x10D
+ 	cmdPlaybackRes       = 0x10E
++	cmdPlaybackSetSpeed  = 0x10F
+ 	cmdDevInfoReq        = 0x110
+ 	cmdDevInfoRes        = 0x111
+ 	cmdMotorReq          = 0x112
+@@ -234,6 +238,260 @@ func (c *Client) StartMedia(channel, quality, audio string) error {
  	return c.WriteCommand(data)
  }
  
@@ -232,9 +668,78 @@ index 18e898e..66f075c 100644
 +	return out, nil
 +}
 +
++func (c *Client) StartPlayback(startTime, endTime, offset, speed int, channel ...string) error {
++	if speed <= 0 {
++		speed = 1
++	}
++	if offset < 0 {
++		offset = 0
++	}
++	autoSwitch := 0
++	if endTime <= 0 {
++		endTime = 0
++		autoSwitch = 1
++	}
++	storageCh := uint32(0)
++	if len(channel) > 0 {
++		storageCh = sdStorageChannel(channel[0])
++	}
++	data := binary.BigEndian.AppendUint32(nil, cmdPlaybackReq)
++	if storageCh > 0 {
++		// Dual-lens firmware (e.g. isa.camera.hlmax / CW500 Dual / C500 Dual / C300 Dual)
++		// switches to its array parser when "channel" is present and requires all five of
++		// starttime, endtime, offset, speed, and channel to be matching JSON integer arrays.
++		data = fmt.Appendf(
++			data,
++			`{"sessionid":%d,"starttime":[%d],"endtime":[%d],"offset":[%d],"speed":[%d],"channel":[%d],"avchannelmerge":1,"autoswitchtolive":%d}`,
++			startTime, startTime, endTime, offset, speed, storageCh, autoSwitch,
++		)
++	} else {
++		data = fmt.Appendf(
++			data,
++			`{"sessionid":%d,"starttime":%d,"endtime":%d,"autoswitchtolive":%d,"offset":%d,"speed":%d}`,
++			startTime, startTime, endTime, autoSwitch, offset, speed,
++		)
++	}
++	return c.WriteCommand(data)
++}
++
++func (c *Client) SetPlaybackSpeed(sessionID, speed int) error {
++	if speed <= 0 {
++		speed = 1
++	}
++	data := binary.BigEndian.AppendUint32(nil, cmdPlaybackSetSpeed)
++	data = fmt.Appendf(data, `{"sessionid":%d,"speed":%d}`, sessionID, speed)
++	return c.WriteCommand(data)
++}
++
  func (c *Client) StopMedia() error {
  	data := binary.BigEndian.AppendUint32(nil, cmdVideoStop)
  	if c.subdid != "" {
+@@ -281,10 +539,11 @@ func (c *Client) ReadPacket() (*Packet, error) {
+ 	}
+ 
+ 	pkt := &Packet{
+-		CodecID:  binary.LittleEndian.Uint32(hdr[4:]),
+-		Sequence: binary.LittleEndian.Uint32(hdr[8:]),
+-		Flags:    binary.LittleEndian.Uint32(hdr[12:]),
+-		Payload:  payload,
++		CodecID:    binary.LittleEndian.Uint32(hdr[4:]),
++		Sequence:   binary.LittleEndian.Uint32(hdr[8:]),
++		Flags:      binary.LittleEndian.Uint32(hdr[12:]),
++		TimestampS: binary.LittleEndian.Uint32(hdr[24:]),
++		Payload:    payload,
+ 	}
+ 
+ 	switch c.model {
+@@ -324,6 +583,7 @@ type Packet struct {
+ 	Flags     uint32
+ 	Timestamp uint64 // msec
+ 	//TimestampS uint32
++	TimestampS uint32 // unix sec (used during SD playback)
+ 	//Reserved uint32
+ 	Payload []byte
+ }
 diff --git a/pkg/xiaomi/miss/cs2/conn.go b/pkg/xiaomi/miss/cs2/conn.go
 index adcab65..56be006 100644
 --- a/pkg/xiaomi/miss/cs2/conn.go
@@ -649,17 +1154,609 @@ index 85254de..45da315 100644
  func TestWorkerUnknownChannelUDP(t *testing.T) {
  	_, conn := newTestConn(t, false)
  
+diff --git a/pkg/xiaomi/miss/producer.go b/pkg/xiaomi/miss/producer.go
+index 3d80920..56e34bb 100644
+--- a/pkg/xiaomi/miss/producer.go
++++ b/pkg/xiaomi/miss/producer.go
+@@ -2,7 +2,11 @@ package miss
+ 
+ import (
+ 	"fmt"
++	"math"
+ 	"net/url"
++	"sort"
++	"sync"
++	"sync/atomic"
+ 	"time"
+ 
+ 	"github.com/AlexxIT/go2rtc/pkg/core"
+@@ -15,8 +19,51 @@ import (
+ type Producer struct {
+ 	core.Connection
+ 	client *Client
++
++	did     string
++	channel string
++	quality string
++	audio   string
++
++	isPlayback     atomic.Bool
++	speed          atomic.Int32
++	startTime      atomic.Int64
++	currentTS      atomic.Uint32
++	prevPlaybackTS atomic.Uint32
++	liveSwitchWall atomic.Int64
++	seeking        atomic.Bool
++
++	ctrlMu sync.Mutex
++
++	// Continuous monotonic output RTP timeline across live <-> playback <-> seek transitions.
++	dispatchMu     sync.Mutex
++	hasRawVTS      bool
++	lastRawVTS     uint64
++	outVideoMS     uint64
++	videoSeq       uint16
++	audioSeq       uint16
++	lastVideoWall  time.Time
++	lastEmitWall   time.Time
++	ffSmoothStepMS float64
++	ffAnchorWall   time.Time
++	ffAnchorOutMS  uint64
+ }
+ 
++type PlaybackPos struct {
++	DID        string `json:"did"`
++	StartTime  int    `json:"start_time"`
++	Timestamp  uint32 `json:"ts"`
++	Speed      int    `json:"speed"`
++	Active     bool   `json:"active"`
++	IsPlayback bool   `json:"is_playback"`
++	Seeking    bool   `json:"seeking"`
++}
++
++var (
++	timelineMu    sync.RWMutex
++	timelineCache = map[string][]SDRecordSegment{}
++)
++
+ // SendCommand 在播放过程中给摄像头发一条原始 MISS 命令（云台、变焦等）。
+ // 摄像头只接受「正在视频连接里」的命令，所以必须复用已有连接，不能另开一条。
+ func (p *Producer) SendCommand(cmd uint32, payload []byte) ([]byte, error) {
+@@ -24,6 +71,87 @@ func (p *Producer) SendCommand(cmd uint32, payload []byte) ([]byte, error) {
+ 	return p.client.SendCommand(cmd, payload)
+ }
+ 
++// CacheSDTimeline stores sorted raw 1-minute SD file headers for a camera (did, channel)
++// so arbitrary playback seek timestamps can be snapped to exact (fileStart, offset).
++// Passing an empty slice explicitly records a known-empty card and clears stale entries.
++func CacheSDTimeline(did string, segs []SDRecordSegment, channel ...string) {
++	ch := ""
++	if len(channel) > 0 {
++		ch = channel[0]
++	}
++	key := sessionKey(did, ch)
++	if key == "" {
++		return
++	}
++	cp := make([]SDRecordSegment, len(segs))
++	copy(cp, segs)
++	sort.Slice(cp, func(i, j int) bool {
++		return cp[i].Start < cp[j].Start
++	})
++	timelineMu.Lock()
++	timelineCache[key] = cp
++	timelineMu.Unlock()
++}
++
++// resolvePlaybackTarget maps an arbitrary Unix timestamp to the exact SD file
++// start_time and intra-file second offset required by MISS_CMD_PLAYBACK_REQ.
++func resolvePlaybackTarget(did string, target int, channel ...string) (fileStart, offset int, cachedEmpty bool, ok bool) {
++	ch := ""
++	if len(channel) > 0 {
++		ch = channel[0]
++	}
++	key := sessionKey(did, ch)
++	if key == "" || target <= 0 {
++		return 0, 0, false, false
++	}
++	timelineMu.RLock()
++	segs, cached := timelineCache[key]
++	timelineMu.RUnlock()
++	if !cached {
++		return 0, 0, false, false
++	}
++	if len(segs) == 0 {
++		return 0, 0, true, false
++	}
++	t := uint32(target)
++	idx := sort.Search(len(segs), func(i int) bool {
++		return segs[i].Start > t
++	})
++	if idx > 0 {
++		prev := segs[idx-1]
++		if t >= prev.Start && t < prev.Start+prev.Duration+2 {
++			off := int(t - prev.Start)
++			if prev.Duration <= 2 {
++				off = 0
++			} else if off >= int(prev.Duration) {
++				off = int(prev.Duration) - 2
++			}
++			return int(prev.Start), off, false, true
++		}
++	}
++	if idx < len(segs) {
++		return int(segs[idx].Start), 0, false, true
++	}
++	last := segs[len(segs)-1]
++	off := 0
++	if last.Duration > 2 {
++		off = int(last.Duration) - 2
++	}
++	return int(last.Start), off, false, true
++}
++
++func sessionKey(did, channel string) string {
++	if did == "" {
++		return ""
++	}
++	switch channel {
++	case "", "0", "1":
++		return did
++	default:
++		return did + "#" + channel
++	}
++}
++
+ func Dial(rawURL string) (core.Producer, error) {
+ 	client, err := NewClient(rawURL)
+ 	if err != nil {
+@@ -33,8 +161,7 @@ func Dial(rawURL string) (core.Producer, error) {
+ 	u, _ := url.Parse(rawURL)
+ 	query := u.Query()
+ 
+-	err = client.StartMedia(query.Get("channel"), query.Get("subtype"), query.Get("audio"))
+-	if err != nil {
++	if err = client.StartMedia(query.Get("channel"), query.Get("subtype"), query.Get("audio")); err != nil {
+ 		_ = client.Close()
+ 		return nil, err
+ 	}
+@@ -55,7 +182,11 @@ func Dial(rawURL string) (core.Producer, error) {
+ 			Medias:     medias,
+ 			Transport:  client,
+ 		},
+-		client: client,
++		client:  client,
++		did:     query.Get("did"),
++		channel: query.Get("channel"),
++		quality: query.Get("subtype"),
++		audio:   query.Get("audio"),
+ 	}, nil
+ }
+ 
+@@ -134,66 +265,331 @@ func probe(client *Client, audio bool) ([]*core.Media, error) {
+ 
+ const timestamp40ms = 48000 * 0.040
+ 
+-func (p *Producer) Start() error {
+-	var audioTS uint32
++func (p *Producer) GetSDTimeline() ([]SDRecordSegment, error) {
++	segs, err := p.client.GetSDTimeline(p.channel)
++	if err == nil {
++		CacheSDTimeline(p.did, segs, p.channel)
++	}
++	return segs, err
++}
+ 
+-	for {
+-		_ = p.client.SetDeadline(time.Now().Add(10 * time.Second))
+-		pkt, err := p.client.ReadPacket()
+-		if err != nil {
+-			// Free the camera slot now: streams stops this producer only after
+-			// the reconnect succeeds, and the reconnect may need that slot.
+-			_ = p.client.Close()
+-			return err
++func (p *Producer) PlaybackPos() PlaybackPos {
++	isPB := p.isPlayback.Load()
++	ts := p.currentTS.Load()
++	if isPB && ts == 0 && p.startTime.Load() > 0 {
++		ts = uint32(p.startTime.Load())
++	}
++	return PlaybackPos{
++		DID:        p.did,
++		StartTime:  int(p.startTime.Load()),
++		Timestamp:  ts,
++		Speed:      int(p.speed.Load()),
++		Active:     true,
++		IsPlayback: isPB,
++		Seeking:    p.seeking.Load(),
++	}
++}
++
++func (p *Producer) SeekPlayback(targetTS, speed int) (int, int, error) {
++	p.ctrlMu.Lock()
++	defer p.ctrlMu.Unlock()
++
++	if p.client == nil {
++		return 0, 0, fmt.Errorf("miss: client closed")
++	}
++	if speed <= 0 {
++		speed = 1
++	}
++	fileStart, offset, cachedEmpty, ok := resolvePlaybackTarget(p.did, targetTS, p.channel)
++	if cachedEmpty {
++		return 0, 0, fmt.Errorf("miss: SD card has no recordings")
++	}
++	if !ok {
++		if segs, err := p.client.GetSDTimeline(p.channel); err == nil {
++			CacheSDTimeline(p.did, segs, p.channel)
++			fileStart, offset, cachedEmpty, ok = resolvePlaybackTarget(p.did, targetTS, p.channel)
++			if cachedEmpty {
++				return 0, 0, fmt.Errorf("miss: SD card has no recordings")
++			}
+ 		}
++	}
++	if !ok {
++		fileStart, offset = targetTS, 0
++	}
++
++	actualTS := fileStart + offset
++	prevPB := p.isPlayback.Load()
++	prevSpd := p.speed.Load()
++	prevStart := p.startTime.Load()
++	prevTS := p.currentTS.Load()
++
++	p.seeking.Store(true)
++	p.isPlayback.Store(true)
++	p.speed.Store(int32(speed))
++	p.startTime.Store(int64(actualTS))
++	p.currentTS.Store(uint32(actualTS))
++	p.resetFastForwardCache()
++
++	if err := p.client.StartPlayback(fileStart, 0, offset, speed, p.channel); err != nil {
++		p.isPlayback.Store(prevPB)
++		p.speed.Store(prevSpd)
++		p.startTime.Store(prevStart)
++		p.currentTS.Store(prevTS)
++		p.seeking.Store(false)
++		return 0, 0, err
++	}
++	return fileStart, offset, nil
++}
+ 
+-		p.Recv += len(pkt.Payload)
++func (p *Producer) SwitchToLive() error {
++	p.ctrlMu.Lock()
++	defer p.ctrlMu.Unlock()
+ 
+-		// TODO: rewrite this
++	if p.client == nil {
++		return fmt.Errorf("miss: client closed")
++	}
++
++	prevPB := p.isPlayback.Load()
++	prevSpd := p.speed.Load()
++	prevStart := p.startTime.Load()
++	prevTS := p.currentTS.Load()
++
++	p.seeking.Store(true)
++	p.isPlayback.Store(false)
++	p.speed.Store(1)
++	p.startTime.Store(0)
++	p.currentTS.Store(0)
++	p.prevPlaybackTS.Store(prevTS)
++	p.liveSwitchWall.Store(time.Now().UnixNano())
++	p.resetFastForwardCache()
++
++	_ = p.client.StopMedia()
++	time.Sleep(40 * time.Millisecond)
++	p.liveSwitchWall.Store(time.Now().UnixNano())
++	if err := p.client.StartMedia(p.channel, p.quality, p.audio); err != nil {
++		p.isPlayback.Store(prevPB)
++		p.speed.Store(prevSpd)
++		p.startTime.Store(prevStart)
++		p.currentTS.Store(prevTS)
++		p.prevPlaybackTS.Store(0)
++		p.liveSwitchWall.Store(0)
++		p.seeking.Store(false)
++		return err
++	}
++	return nil
++}
++
++func (p *Producer) resetFastForwardCache() {
++	p.hasRawVTS = false
++	p.lastRawVTS = 0
++	p.ffSmoothStepMS = 0
++	p.ffAnchorWall = time.Time{}
++	p.ffAnchorOutMS = 0
++	p.lastVideoWall = time.Time{}
++	p.lastEmitWall = time.Time{}
++}
++
++func (p *Producer) writeVideoLocked(codecName string, avcc []byte) {
++	p.videoSeq++
++	pkt := &core.Packet{
++		Header: rtp.Header{
++			Version:        2,
++			Marker:         true,
++			SequenceNumber: p.videoSeq,
++			Timestamp:      TimeToRTP(p.outVideoMS, 90000),
++		},
++		Payload: avcc,
++	}
++	for _, recv := range p.Receivers {
++		if recv.Codec.Name == codecName {
++			recv.WriteRTP(pkt)
++			break
++		}
++	}
++}
++
++func (p *Producer) dispatchPacket(pkt *Packet, audioTS *uint32) {
++	p.dispatchMu.Lock()
++	defer p.dispatchMu.Unlock()
++
++	p.Recv += len(pkt.Payload)
++
++	isPB := p.isPlayback.Load()
++	spd := uint64(p.speed.Load())
++	if spd == 0 {
++		spd = 1
++	}
++
++	switch pkt.CodecID {
++	case codecH264, codecH265:
++		avcc := annexb.EncodeToAVCC(pkt.Payload)
+ 		var name string
+-		var pkt2 *core.Packet
++		var isKey bool
++		if pkt.CodecID == codecH264 {
++			name = core.CodecH264
++			isKey = h264.IsKeyframe(avcc) || h264.NALUType(avcc) == h264.NALUTypeSPS
++		} else {
++			name = core.CodecH265
++			isKey = h265.IsKeyframe(avcc) || h265.NALUType(avcc) == h265.NALUTypeVPS
++		}
+ 
+-		switch pkt.CodecID {
+-		case codecH264, codecH265:
+-			pkt2 = &core.Packet{
+-				Header: rtp.Header{
+-					SequenceNumber: uint16(pkt.Sequence),
+-					Timestamp:      TimeToRTP(pkt.Timestamp, 90000),
+-				},
+-				Payload: annexb.EncodeToAVCC(pkt.Payload),
++		now := time.Now()
++
++		// During an in-place seek / live switch, discard stale P-frames until
++		// the new stream's clean IDR keyframe arrives.
++		if p.seeking.Load() {
++			if !isKey {
++				return
+ 			}
+-			if pkt.CodecID == codecH264 {
+-				name = core.CodecH264
+-			} else {
+-				name = core.CodecH265
++			if isPB && pkt.TimestampS > 0 && pkt.TimestampS < 1_000_000_000 {
++				return
+ 			}
+-		case codecPCMA:
+-			name = core.CodecPCMA
+-			pkt2 = &core.Packet{
+-				Header: rtp.Header{
+-					Version:        2,
+-					Marker:         true,
+-					SequenceNumber: uint16(pkt.Sequence),
+-					Timestamp:      audioTS,
+-				},
+-				Payload: pkt.Payload,
++			if !isPB && pkt.TimestampS > 1_000_000_000 {
++				swNano := p.liveSwitchWall.Load()
++				inGrace := swNano == 0 || now.Sub(time.Unix(0, swNano)) < 600*time.Millisecond
++				if inGrace {
++					if prevPB := p.prevPlaybackTS.Load(); prevPB > 0 {
++						ts := int64(pkt.TimestampS)
++						pb := int64(prevPB)
++						if ts >= pb-5 && ts <= pb+120 {
++							return
++						}
++					} else {
++						delta := now.Unix() - int64(pkt.TimestampS)
++						if delta > 300 || delta < -300 {
++							return
++						}
++					}
++				}
+ 			}
+-			audioTS += uint32(len(pkt.Payload))
+-		case codecOPUS:
+-			name = core.CodecOpus
+-			pkt2 = &core.Packet{
+-				Header: rtp.Header{
+-					Version:        2,
+-					Marker:         true,
+-					SequenceNumber: uint16(pkt.Sequence),
+-					Timestamp:      audioTS,
+-				},
+-				Payload: pkt.Payload,
++			p.prevPlaybackTS.Store(0)
++			p.liveSwitchWall.Store(0)
++			p.seeking.Store(false)
++			p.outVideoMS += 40
++			p.lastRawVTS = pkt.Timestamp
++			p.hasRawVTS = true
++			p.ffSmoothStepMS = 0
++			p.ffAnchorWall = now
++			p.ffAnchorOutMS = p.outVideoMS
++		} else if !p.hasRawVTS {
++			p.lastRawVTS = pkt.Timestamp
++			p.hasRawVTS = true
++			p.ffSmoothStepMS = 0
++			p.ffAnchorWall = now
++			p.ffAnchorOutMS = p.outVideoMS
++		} else if isPB && spd > 1 {
++			// 4x/16x playback jumps between GOPs in recording time; divide-by-speed
++			// timestamps would freeze at every jump. Pace output PTS with a smoothed
++			// wall-clock PLL so frames stay ~1.00x against real time.
++			realWallMS := int64(40)
++			if !p.lastVideoWall.IsZero() {
++				realWallMS = now.Sub(p.lastVideoWall).Milliseconds()
++			}
++			emitWallMS := realWallMS
++			if !p.lastEmitWall.IsZero() {
++				emitWallMS = now.Sub(p.lastEmitWall).Milliseconds()
+ 			}
+-			// known cameras sends packets with 40ms long
+-			audioTS += timestamp40ms
++			if p.ffAnchorWall.IsZero() || realWallMS > 600 {
++				clamped := emitWallMS
++				if clamped < 20 {
++					clamped = 20
++				} else if clamped > 2000 {
++					clamped = 2000
++				}
++				p.outVideoMS += uint64(clamped)
++				p.ffSmoothStepMS = 0
++				p.ffAnchorWall = now
++				p.ffAnchorOutMS = p.outVideoMS
++			} else {
++				sample := float64(realWallMS)
++				if sample < 10 {
++					sample = 10
++				} else if sample > 200 {
++					sample = 200
++				}
++				if p.ffSmoothStepMS <= 0 {
++					p.ffSmoothStepMS = sample
++				} else {
++					p.ffSmoothStepMS = p.ffSmoothStepMS*0.80 + sample*0.20
++				}
++				baseStep := p.ffSmoothStepMS
++				elapsedRaw := now.Sub(p.ffAnchorWall).Milliseconds()
++				if elapsedRaw < 0 {
++					elapsedRaw = 0
++				}
++				targetOutMS := p.ffAnchorOutMS + uint64(elapsedRaw)
++				proposed := float64(p.outVideoMS) + baseStep
++				drift := float64(targetOutMS) - proposed
++				corr := drift * 0.25
++				if corr < -baseStep*0.25 {
++					corr = -baseStep * 0.25
++				} else if corr > baseStep*0.35 {
++					corr = baseStep * 0.35
++				}
++				stepF := math.Round(baseStep + corr)
++				if stepF < 8 {
++					stepF = 8
++				} else if stepF > 250 {
++					stepF = 250
++				}
++				p.outVideoMS += uint64(stepF)
++			}
++			p.lastRawVTS = pkt.Timestamp
++		} else {
++			step := uint64(40)
++			if pkt.Timestamp > p.lastRawVTS {
++				delta := pkt.Timestamp - p.lastRawVTS
++				if delta <= 3000 {
++					step = delta
++					if step == 0 {
++						step = 1
++					} else if step > 1000 {
++						step = 1000
++					}
++				}
++			}
++			p.outVideoMS += step
++			p.lastRawVTS = pkt.Timestamp
++		}
++
++		p.lastVideoWall = now
++		p.lastEmitWall = now
++		if !(isPB && spd >= 4) {
++			p.ffSmoothStepMS = 0
++			p.ffAnchorWall = time.Time{}
++			p.ffAnchorOutMS = 0
++		}
++
++		if isPB && pkt.TimestampS > 1_000_000_000 {
++			p.currentTS.Store(pkt.TimestampS)
+ 		}
+ 
++		p.writeVideoLocked(name, avcc)
++
++	case codecPCMA, codecOPUS:
++		if p.seeking.Load() || (isPB && spd > 1) {
++			return
++		}
++		var name string
++		var step uint32
++		if pkt.CodecID == codecPCMA {
++			name = core.CodecPCMA
++			step = uint32(len(pkt.Payload))
++		} else {
++			name = core.CodecOpus
++			step = uint32(timestamp40ms)
++		}
++		p.audioSeq++
++		pkt2 := &core.Packet{
++			Header: rtp.Header{
++				Version:        2,
++				Marker:         true,
++				SequenceNumber: p.audioSeq,
++				Timestamp:      *audioTS,
++			},
++			Payload: pkt.Payload,
++		}
++		*audioTS += step
+ 		for _, recv := range p.Receivers {
+ 			if recv.Codec.Name == name {
+ 				recv.WriteRTP(pkt2)
+@@ -203,6 +599,27 @@ func (p *Producer) Start() error {
+ 	}
+ }
+ 
++func (p *Producer) Start() error {
++	var audioTS uint32
++
++	for {
++		timeout := 10 * time.Second
++		if p.isPlayback.Load() {
++			timeout = 15 * time.Second
++		}
++		_ = p.client.SetDeadline(time.Now().Add(timeout))
++		pkt, err := p.client.ReadPacket()
++		if err != nil {
++			// Free the camera slot now: streams stops this producer only after
++			// the reconnect succeeds, and the reconnect may need that slot.
++			_ = p.client.Close()
++			return err
++		}
++
++		p.dispatchPacket(pkt, &audioTS)
++	}
++}
++
+ func (p *Producer) Stop() error {
+ 	_ = p.client.StopMedia()
+ 	return p.Connection.Stop()
 diff --git a/pkg/xiaomi/miss/producer_test.go b/pkg/xiaomi/miss/producer_test.go
 new file mode 100644
-index 0000000..6294b8e
+index 0000000..cd0d65e
 --- /dev/null
 +++ b/pkg/xiaomi/miss/producer_test.go
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,173 @@
 +package miss
 +
 +import (
 +	"encoding/binary"
++	"io"
++	"net"
 +	"testing"
++	"time"
++
++	"github.com/AlexxIT/go2rtc/pkg/xiaomi/crypto"
 +)
 +
 +func TestSDStorageChannel(t *testing.T) {
@@ -704,5 +1801,122 @@ index 0000000..6294b8e
 +	}
 +	if prefers24ByteSDIndex("isa.camera.hlmax") {
 +		t.Fatal("isa.camera.hlmax should prefer 32-byte index")
++	}
++}
++
++type fakeConn struct {
++	packets []struct {
++		hdr     []byte
++		payload []byte
++	}
++	idx int
++}
++
++func (f *fakeConn) Protocol() string                     { return "fake" }
++func (f *fakeConn) Version() string                      { return "fake" }
++func (f *fakeConn) ReadCommand() (uint32, []byte, error) { return 0, nil, io.EOF }
++func (f *fakeConn) WriteCommand(uint32, []byte) error    { return nil }
++func (f *fakeConn) WritePacket([]byte, []byte) error     { return nil }
++func (f *fakeConn) RemoteAddr() net.Addr                 { return &net.TCPAddr{} }
++func (f *fakeConn) SetDeadline(time.Time) error          { return nil }
++func (f *fakeConn) Close() error                         { return nil }
++func (f *fakeConn) ReadPacket() ([]byte, []byte, error) {
++	if f.idx >= len(f.packets) {
++		return nil, nil, io.EOF
++	}
++	p := f.packets[f.idx]
++	f.idx++
++	return p.hdr, p.payload, nil
++}
++
++type captureCmdConn struct {
++	fakeConn
++	cmds []struct {
++		id   uint32
++		data []byte
++	}
++}
++
++func (c *captureCmdConn) WriteCommand(id uint32, data []byte) error {
++	cp := append([]byte(nil), data...)
++	c.cmds = append(c.cmds, struct {
++		id   uint32
++		data []byte
++	}{id: id, data: cp})
++	return nil
++}
++
++func TestResolvePlaybackTarget(t *testing.T) {
++	CacheSDTimeline("did-snap", []SDRecordSegment{
++		{Start: 1000, Duration: 60},
++		{Start: 1062, Duration: 60},
++	}, "")
++
++	if fs, off, empty, ok := resolvePlaybackTarget("did-snap", 1030); !ok || empty || fs != 1000 || off != 30 {
++		t.Fatalf("in-segment: fs=%d off=%d empty=%v ok=%v", fs, off, empty, ok)
++	}
++	if fs, off, _, ok := resolvePlaybackTarget("did-snap", 999); !ok || fs != 1000 || off != 0 {
++		t.Fatalf("before-first: fs=%d off=%d ok=%v", fs, off, ok)
++	}
++	if fs, _, _, ok := resolvePlaybackTarget("did-snap", 5000); !ok || fs != 1062 {
++		t.Fatalf("after-last: fs=%d ok=%v", fs, ok)
++	}
++
++	CacheSDTimeline("did-empty", nil, "")
++	if _, _, empty, ok := resolvePlaybackTarget("did-empty", 1000); !empty || ok {
++		t.Fatalf("empty card: empty=%v ok=%v", empty, ok)
++	}
++	if _, _, _, ok := resolvePlaybackTarget("did-missing", 1000); ok {
++		t.Fatal("missing cache must not resolve")
++	}
++}
++
++func TestPlaybackPosDefaults(t *testing.T) {
++	p := &Producer{did: "did-pos"}
++	p.isPlayback.Store(true)
++	p.startTime.Store(1234)
++	p.speed.Store(4)
++	pos := p.PlaybackPos()
++	if !pos.Active || !pos.IsPlayback || pos.StartTime != 1234 || pos.Timestamp != 1234 || pos.Speed != 4 {
++		t.Fatalf("unexpected pos: %+v", pos)
++	}
++}
++
++func TestPlaybackRequestPayloads(t *testing.T) {
++	conn := &captureCmdConn{}
++	key := make([]byte, 32)
++	cli := &Client{Conn: conn, key: key, model: "isa.camera.hlmax"}
++
++	decode := func(i int) string {
++		t.Helper()
++		dec, err := crypto.Decode(conn.cmds[i].data, key)
++		if err != nil {
++			t.Fatal(err)
++		}
++		return string(dec[4:])
++	}
++
++	if err := cli.StartPlayback(100, 0, 3, 4); err != nil {
++		t.Fatal(err)
++	}
++	wantSingle := `{"sessionid":100,"starttime":100,"endtime":0,"autoswitchtolive":1,"offset":3,"speed":4}`
++	if got := decode(0); got != wantSingle {
++		t.Fatalf("single payload: %s", got)
++	}
++
++	if err := cli.StartPlayback(100, 0, 3, 4, "2"); err != nil {
++		t.Fatal(err)
++	}
++	wantDual := `{"sessionid":100,"starttime":[100],"endtime":[0],"offset":[3],"speed":[4],"channel":[10],"avchannelmerge":1,"autoswitchtolive":1}`
++	if got := decode(1); got != wantDual {
++		t.Fatalf("dual payload: %s", got)
++	}
++
++	if err := cli.SetPlaybackSpeed(100, 4); err != nil {
++		t.Fatal(err)
++	}
++	wantSpeed := `{"sessionid":100,"speed":4}`
++	if got := decode(2); got != wantSpeed {
++		t.Fatalf("speed payload: %s", got)
 +	}
 +}
