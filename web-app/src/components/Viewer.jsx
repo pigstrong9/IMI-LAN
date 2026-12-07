@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import VideoStreamElement, { pickPlayerMode } from '../player/VideoStreamElement.jsx';
 import PtzPad from './PtzPad.jsx';
 import TimelineDrawer from './TimelineDrawer.jsx';
-import { goLive, isPlaybackCapable } from '../lib/playback.js';
+import { goLive, isPlaybackCapable, fetchTimeline } from '../lib/playback.js';
 import { IS_TAURI, IS_PHONE, IS_TV, HAS_SHELL, setNativeFullscreen, exitWebFullscreen, requestWebFullscreen, holdLandscape } from '../lib/platform.js';
 import { snapshot, download, safeFile, stamp } from '../lib/utils.js';
 import { getStill, rememberStill } from '../lib/stills.js';
@@ -128,6 +128,19 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
 
   // SD-card playback entry: only Xiaomi MISS streams expose a timeline.
   const playbackCapable = !demo && !!camera && isPlaybackCapable(camera, state.meta[camera?.name]);
+
+  // Optional background timeline refresh while the viewer is open but the
+  // timeline drawer is closed. The drawer runs its own timer when open; the
+  // engine enforces single-flight + cooldown either way.
+  useEffect(() => {
+    if (!state.settings.timelineAutoRefresh || timelineOpen || demo || !playbackCapable || !camera?.name) {
+      return undefined;
+    }
+    const timer = setInterval(() => {
+      fetchTimeline(camera.name, { refresh: true }).catch(() => {});
+    }, 5 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [state.settings.timelineAutoRefresh, timelineOpen, demo, playbackCapable, camera?.name]);
 
   // Put the camera back into live mode (ignoring "no active session" errors)
   // when the drawer closes, the camera changes, or the viewer unmounts.
