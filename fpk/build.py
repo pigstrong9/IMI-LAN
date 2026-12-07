@@ -102,6 +102,7 @@ PATCH_ORDER = [
     "decode-inplace.patch",
     "h265-compat.patch",
     "sd-playback.patch",
+    "timeline-cache.patch",
     "cloud-events.patch",
     "wan-p2p-relay.patch",
 ]

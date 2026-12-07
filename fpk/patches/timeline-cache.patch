@@ -1,0 +1,583 @@
+diff --git a/internal/xiaomi/playback.go b/internal/xiaomi/playback.go
+index 529345b..f2caaa5 100644
+--- a/internal/xiaomi/playback.go
++++ b/internal/xiaomi/playback.go
+@@ -80,14 +80,20 @@ type timelineSegment struct {
+ }
+ 
+ type timelineResponse struct {
+-	Name      string            `json:"name"`
+-	DID       string            `json:"did"`
+-	Channel   string            `json:"channel"`
+-	Segments  []timelineSegment `json:"segments"`
+-	Days      []string          `json:"days"`
+-	RawCount  int               `json:"raw_count"`
+-	ElapsedMS int64             `json:"elapsed_ms"`
+-	Protocol  string            `json:"protocol"`
++	Name       string            `json:"name"`
++	DID        string            `json:"did"`
++	Channel    string            `json:"channel"`
++	Segments   []timelineSegment `json:"segments"`
++	Days       []string          `json:"days"`
++	RawCount   int               `json:"raw_count"`
++	ElapsedMS  int64             `json:"elapsed_ms"`
++	Protocol   string            `json:"protocol"`
++	Cached     bool              `json:"cached"`
++	AgeSeconds int64             `json:"age_seconds"`
++	Refreshing bool              `json:"refreshing"`
++	Progress   timelineProgress  `json:"progress"`
++	CooldownMS int64             `json:"cooldown_ms"`
++	LastError  string            `json:"last_error,omitempty"`
+ }
+ 
+ func apiTimeline(w http.ResponseWriter, r *http.Request) {
+@@ -97,7 +103,6 @@ func apiTimeline(w http.ResponseWriter, r *http.Request) {
+ 		return
+ 	}
+ 
+-	start := time.Now()
+ 	info, err := playbackSource(name)
+ 	if err != nil {
+ 		writePlaybackError(w, err)
+@@ -109,38 +114,50 @@ func apiTimeline(w http.ResponseWriter, r *http.Request) {
+ 		channel = info.Channel
+ 	}
+ 
+-	var segs []miss.SDRecordSegment
+-	protocol := "active"
+-	if pc, lerr := lookupPlayback(name); lerr == nil {
+-		segs, err = pc.GetSDTimeline()
+-	} else if errors.Is(lerr, errNoPlaybackStream) {
+-		client, cerr := miss.NewClient(info.RawURL)
+-		if cerr != nil {
+-			writePlaybackError(w, errNoPlaybackStream)
++	refresh := r.URL.Query().Get("refresh") == "1"
++	entry := requestTimeline(name, info.DID, channel, info, refresh)
++
++	now := time.Now()
++	status := http.StatusOK
++	if entry.UpdatedAt == 0 {
++		if entry.fetching {
++			status = http.StatusAccepted
++		} else if entry.LastError != "" {
++			writePlaybackError(w, fmt.Errorf("timeline: %s", entry.LastError))
+ 			return
++		} else {
++			status = http.StatusAccepted
+ 		}
+-		protocol = client.Protocol()
+-		segs, err = client.GetSDTimeline(channel)
+-		_ = client.Close()
+-	} else {
+-		writePlaybackError(w, lerr)
+-		return
+ 	}
+-	if err != nil {
+-		writePlaybackError(w, fmt.Errorf("timeline: %w", err))
+-		return
++
++	segments := mergeTimeline(entry.Segments)
++	if r.URL.Query().Get("merge") == "0" {
++		segments = rawTimeline(entry.Segments)
+ 	}
+ 
+-	writePlaybackJSON(w, timelineResponse{
+-		Name:      name,
+-		DID:       info.DID,
+-		Channel:   channel,
+-		Segments:  mergeTimeline(segs),
+-		Days:      timelineDays(segs),
+-		RawCount:  len(segs),
+-		ElapsedMS: time.Since(start).Milliseconds(),
+-		Protocol:  protocol,
+-	})
++	resp := timelineResponse{
++		Name:       name,
++		DID:        info.DID,
++		Channel:    channel,
++		Segments:   segments,
++		Days:       timelineDays(entry.Segments),
++		RawCount:   len(entry.Segments),
++		Protocol:   entry.Protocol,
++		Cached:     entry.UpdatedAt > 0,
++		Refreshing: entry.fetching,
++		Progress: timelineProgress{
++			Received: entry.received,
++			Total:    entry.total,
++		},
++		LastError: entry.LastError,
++	}
++	if entry.UpdatedAt > 0 {
++		resp.AgeSeconds = now.Unix() - entry.UpdatedAt
++	}
++	if entry.CooldownUntil > now.Unix() {
++		resp.CooldownMS = (entry.CooldownUntil - now.Unix()) * 1000
++	}
++	writePlaybackJSONStatus(w, status, resp)
+ }
+ 
+ func apiPlayback(w http.ResponseWriter, r *http.Request) {
+@@ -257,8 +274,29 @@ func timelineDays(segs []miss.SDRecordSegment) []string {
+ 	return days
+ }
+ 
++func rawTimeline(segs []miss.SDRecordSegment) []timelineSegment {
++	out := make([]timelineSegment, 0, len(segs))
++	for _, s := range segs {
++		if s.Duration == 0 {
++			continue
++		}
++		out = append(out, timelineSegment{
++			Start:    s.Start,
++			End:      s.Start + s.Duration,
++			Duration: s.Duration,
++			Type:     s.Type,
++		})
++	}
++	return out
++}
++
+ func writePlaybackJSON(w http.ResponseWriter, v any) {
++	writePlaybackJSONStatus(w, http.StatusOK, v)
++}
++
++func writePlaybackJSONStatus(w http.ResponseWriter, status int, v any) {
+ 	w.Header().Set("Content-Type", "application/json")
++	w.WriteHeader(status)
+ 	_ = json.NewEncoder(w).Encode(v)
+ }
+ 
+diff --git a/internal/xiaomi/timeline_cache.go b/internal/xiaomi/timeline_cache.go
+new file mode 100644
+index 0000000..835bc1d
+--- /dev/null
++++ b/internal/xiaomi/timeline_cache.go
+@@ -0,0 +1,238 @@
++package xiaomi
++
++import (
++	"encoding/json"
++	"errors"
++	"os"
++	"path/filepath"
++	"sort"
++	"sync"
++	"time"
++
++	"github.com/AlexxIT/go2rtc/internal/app"
++	"github.com/AlexxIT/go2rtc/pkg/xiaomi/miss"
++)
++
++const (
++	timelineCacheVersion = 1
++	timelineCooldown     = 20 * time.Second
++)
++
++type timelineProgress struct {
++	Received int `json:"received"`
++	Total    int `json:"total"`
++}
++
++type timelineEntry struct {
++	Key           string                 `json:"-"`
++	Name          string                 `json:"name"`
++	DID           string                 `json:"did"`
++	Channel       string                 `json:"channel"`
++	Protocol      string                 `json:"protocol,omitempty"`
++	Segments      []miss.SDRecordSegment `json:"segments,omitempty"`
++	UpdatedAt     int64                  `json:"updated_at,omitempty"`
++	LastError     string                 `json:"last_error,omitempty"`
++	LastAttempt   int64                  `json:"last_attempt,omitempty"`
++	CooldownUntil int64                  `json:"cooldown_until,omitempty"`
++
++	fetching bool
++	received int
++	total    int
++}
++
++type timelineStore struct {
++	mu      sync.Mutex
++	loaded  bool
++	file    string
++	entries map[string]*timelineEntry
++}
++
++var tlStore = &timelineStore{entries: map[string]*timelineEntry{}}
++
++type timelineFile struct {
++	Version int                       `json:"version"`
++	Entries map[string]*timelineEntry `json:"entries"`
++}
++
++func timelineKey(did, channel, name string) string {
++	if did != "" {
++		if channel == "" {
++			channel = "0"
++		}
++		return did + "|" + channel
++	}
++	return "name:" + name
++}
++
++func timelineCachePath() string {
++	if p := os.Getenv("IMI_TIMELINE_CACHE"); p != "" {
++		return p
++	}
++	if app.ConfigPath != "" {
++		dir := filepath.Dir(app.ConfigPath)
++		if filepath.Base(filepath.Dir(dir)) == "@appconf" {
++			return filepath.Join(filepath.Dir(filepath.Dir(dir)), "@appdata", filepath.Base(dir), "timeline-cache.json")
++		}
++		return filepath.Join(dir, "timeline-cache.json")
++	}
++	if dir, err := os.UserCacheDir(); err == nil {
++		return filepath.Join(dir, "imi-lan", "timeline-cache.json")
++	}
++	return filepath.Join(os.TempDir(), "imi-lan-timeline-cache.json")
++}
++
++func (s *timelineStore) loadLocked() {
++	if s.loaded {
++		return
++	}
++	s.loaded = true
++	s.file = timelineCachePath()
++
++	b, err := os.ReadFile(s.file)
++	if err != nil {
++		return
++	}
++	var payload timelineFile
++	if json.Unmarshal(b, &payload) != nil || payload.Entries == nil {
++		return
++	}
++	for k, entry := range payload.Entries {
++		if entry == nil {
++			continue
++		}
++		entry.Key = k
++		// Drop a refresh/cooldown that was interrupted by a restart.
++		entry.fetching = false
++		entry.received = 0
++		entry.total = 0
++		if entry.CooldownUntil < time.Now().Unix()-int64(timelineCooldown/time.Second) {
++			entry.CooldownUntil = 0
++		}
++		s.entries[k] = entry
++	}
++}
++
++func (s *timelineStore) saveLocked() {
++	if s.file == "" {
++		s.file = timelineCachePath()
++	}
++	payload := timelineFile{Version: timelineCacheVersion, Entries: s.entries}
++	b, err := json.Marshal(payload)
++	if err != nil {
++		return
++	}
++	if err = os.MkdirAll(filepath.Dir(s.file), 0o755); err != nil {
++		return
++	}
++	tmp := s.file + ".tmp"
++	if err = os.WriteFile(tmp, b, 0o600); err != nil {
++		return
++	}
++	if err = os.Rename(tmp, s.file); err != nil {
++		_ = os.Remove(s.file)
++		_ = os.Rename(tmp, s.file)
++	}
++}
++
++func (s *timelineStore) snapshotLocked(entry *timelineEntry) timelineEntry {
++	cp := *entry
++	cp.Segments = append([]miss.SDRecordSegment(nil), entry.Segments...)
++	return cp
++}
++
++// requestTimeline returns the current cache state and starts a background fetch
++// when allowed. At most one fetch per camera can run, and a new fetch is blocked
++// for timelineCooldown after the previous one finished.
++func requestTimeline(name, did, channel string, info *playbackSourceInfo, force bool) timelineEntry {
++	key := timelineKey(did, channel, name)
++
++	tlStore.mu.Lock()
++	tlStore.loadLocked()
++	entry := tlStore.entries[key]
++	if entry == nil {
++		entry = &timelineEntry{Key: key}
++		tlStore.entries[key] = entry
++	}
++	entry.Name = name
++	entry.DID = did
++	entry.Channel = channel
++
++	now := time.Now()
++	started := false
++	if !entry.fetching && (force || entry.UpdatedAt == 0) && now.Unix() >= entry.CooldownUntil {
++		entry.fetching = true
++		entry.received = 0
++		entry.total = 0
++		entry.LastAttempt = now.Unix()
++		entry.LastError = ""
++		started = true
++	}
++	snap := tlStore.snapshotLocked(entry)
++	tlStore.mu.Unlock()
++
++	if started {
++		go fetchTimelineEntry(key, name, did, channel, info)
++	}
++	return snap
++}
++
++func fetchTimelineEntry(key, name, did, channel string, info *playbackSourceInfo) {
++	progress := func(received, total int) {
++		tlStore.mu.Lock()
++		if entry := tlStore.entries[key]; entry != nil {
++			entry.received = received
++			entry.total = total
++		}
++		tlStore.mu.Unlock()
++	}
++
++	segs, protocol, err := loadTimeline(name, channel, info, progress)
++
++	now := time.Now()
++	tlStore.mu.Lock()
++	entry := tlStore.entries[key]
++	if entry != nil {
++		entry.fetching = false
++		entry.received = 0
++		entry.total = 0
++		entry.CooldownUntil = now.Add(timelineCooldown).Unix()
++		if err == nil {
++			sort.Slice(segs, func(i, j int) bool { return segs[i].Start < segs[j].Start })
++			entry.Segments = segs
++			entry.Protocol = protocol
++			entry.UpdatedAt = now.Unix()
++			entry.LastError = ""
++			miss.CacheSDTimeline(did, segs, channel)
++		} else {
++			entry.LastError = err.Error()
++		}
++		tlStore.saveLocked()
++	}
++	tlStore.mu.Unlock()
++}
++
++type timelineProgressController interface {
++	GetSDTimelineProgress(func(received, total int)) ([]miss.SDRecordSegment, error)
++}
++
++func loadTimeline(name, channel string, info *playbackSourceInfo, progress func(int, int)) ([]miss.SDRecordSegment, string, error) {
++	if pc, err := lookupPlayback(name); err == nil {
++		if ppc, ok := pc.(timelineProgressController); ok {
++			segs, err := ppc.GetSDTimelineProgress(progress)
++			return segs, "active", err
++		}
++		segs, err := pc.GetSDTimeline()
++		return segs, "active", err
++	} else if !errors.Is(err, errNoPlaybackStream) {
++		return nil, "", err
++	}
++
++	client, err := miss.NewClient(info.RawURL)
++	if err != nil {
++		return nil, "", err
++	}
++	defer client.Close()
++	client.TimelineProgress = progress
++	segs, err := client.GetSDTimeline(channel)
++	return segs, client.Protocol(), err
++}
+diff --git a/internal/xiaomi/timeline_cache_test.go b/internal/xiaomi/timeline_cache_test.go
+new file mode 100644
+index 0000000..5504e93
+--- /dev/null
++++ b/internal/xiaomi/timeline_cache_test.go
+@@ -0,0 +1,106 @@
++package xiaomi
++
++import (
++	"path/filepath"
++	"testing"
++	"time"
++
++	"github.com/AlexxIT/go2rtc/pkg/xiaomi/miss"
++)
++
++func resetTimelineStore(t *testing.T) {
++	t.Helper()
++	t.Setenv("IMI_TIMELINE_CACHE", filepath.Join(t.TempDir(), "timeline-cache.json"))
++	tlStore = &timelineStore{entries: map[string]*timelineEntry{}}
++	t.Cleanup(func() {
++		tlStore = &timelineStore{entries: map[string]*timelineEntry{}}
++	})
++}
++
++func TestTimelineKey(t *testing.T) {
++	if got := timelineKey("123", "", "cam_123"); got != "123|0" {
++		t.Fatalf("key=%q", got)
++	}
++	if got := timelineKey("123", "2", "cam_123_ch2"); got != "123|2" {
++		t.Fatalf("key=%q", got)
++	}
++	if got := timelineKey("", "", "cam_x"); got != "name:cam_x" {
++		t.Fatalf("key=%q", got)
++	}
++}
++
++func TestRequestTimelineCacheHitDoesNotFetch(t *testing.T) {
++	resetTimelineStore(t)
++	now := time.Now()
++	e := &timelineEntry{
++		Key: "1|0", Name: "cam_1", DID: "1", Channel: "",
++		Segments:  []miss.SDRecordSegment{{Start: 100, Duration: 60}},
++		UpdatedAt: now.Unix(),
++	}
++	tlStore.entries[e.Key] = e
++
++	snap := requestTimeline("cam_1", "1", "", &playbackSourceInfo{}, false)
++	if snap.fetching || snap.UpdatedAt != e.UpdatedAt || len(snap.Segments) != 1 {
++		t.Fatalf("unexpected snapshot: %+v", snap)
++	}
++	if snap.LastAttempt != 0 {
++		t.Fatal("cache hit must not start a fetch")
++	}
++}
++
++func TestRequestTimelineSingleFlight(t *testing.T) {
++	resetTimelineStore(t)
++	e := &timelineEntry{
++		Key: "1|0", Name: "cam_1", DID: "1",
++		Segments:  []miss.SDRecordSegment{{Start: 100, Duration: 60}},
++		UpdatedAt: time.Now().Unix(),
++		fetching:  true,
++		received:  10,
++		total:     100,
++	}
++	tlStore.entries[e.Key] = e
++
++	snap := requestTimeline("cam_1", "1", "", &playbackSourceInfo{}, true)
++	if !snap.fetching || snap.received != 10 || snap.total != 100 {
++		t.Fatalf("single-flight snapshot: %+v", snap)
++	}
++}
++
++func TestRequestTimelineCooldown(t *testing.T) {
++	resetTimelineStore(t)
++	e := &timelineEntry{
++		Key: "1|0", Name: "cam_1", DID: "1",
++		Segments:      []miss.SDRecordSegment{{Start: 100, Duration: 60}},
++		UpdatedAt:     time.Now().Unix(),
++		CooldownUntil: time.Now().Add(15 * time.Second).Unix(),
++	}
++	tlStore.entries[e.Key] = e
++
++	snap := requestTimeline("cam_1", "1", "", &playbackSourceInfo{}, true)
++	if snap.fetching || snap.CooldownUntil != e.CooldownUntil {
++		t.Fatalf("cooldown snapshot: %+v", snap)
++	}
++	if snap.LastAttempt != 0 {
++		t.Fatal("cooldown must not start a fetch")
++	}
++}
++
++func TestTimelineStorePersist(t *testing.T) {
++	resetTimelineStore(t)
++	tlStore.loadLocked()
++	tlStore.mu.Lock()
++	tlStore.entries["9|0"] = &timelineEntry{
++		Key: "9|0", Name: "cam_9", DID: "9",
++		Segments:  []miss.SDRecordSegment{{Start: 200, Duration: 60, Type: 1}},
++		UpdatedAt: time.Now().Unix(),
++	}
++	tlStore.saveLocked()
++	tlStore.mu.Unlock()
++
++	next := &timelineStore{entries: map[string]*timelineEntry{}}
++	next.loadLocked()
++	got := next.entries["9|0"]
++	if got == nil || len(got.Segments) != 1 || got.Segments[0].Start != 200 || got.Name != "cam_9" {
++		t.Fatalf("persisted entry: %+v", got)
++	}
++}
+diff --git a/pkg/xiaomi/miss/client.go b/pkg/xiaomi/miss/client.go
+index 34ad340..326c705 100644
+--- a/pkg/xiaomi/miss/client.go
++++ b/pkg/xiaomi/miss/client.go
+@@ -83,6 +83,11 @@ type Client struct {
+ 	model  string
+ 	subdid string // camera DID behind a hub (mxiang.camera.mwc10)
+ 	rdtMu  sync.Mutex
++
++	// TimelineProgress reports bytes received / total for a running SD timeline
++	// request. Called from the RDT reader goroutine; callers must be fast and
++	// thread-safe.
++	TimelineProgress func(received, total int)
+ }
+ 
+ const (
+@@ -374,15 +379,21 @@ func (c *Client) getSDTimelineWithReq(req []byte) ([]SDRecordSegment, error) {
+ 	var totalLen int
+ 	var buf []byte
+ 	gotHeader := false
+-	totalDeadline := time.Now().Add(20 * time.Second)
++	totalDeadline := time.Now().Add(45 * time.Second)
++
++	report := func(received, total int) {
++		if c.TimelineProgress != nil {
++			c.TimelineProgress(received, total)
++		}
++	}
+ 
+ 	for !gotHeader || len(buf) < totalLen {
+ 		rem := time.Until(totalDeadline)
+ 		if rem <= 0 {
+ 			return nil, fmt.Errorf("miss: timeline overall timeout (%d/%d)", len(buf), totalLen)
+ 		}
+-		if rem > 15*time.Second {
+-			rem = 15 * time.Second
++		if rem > 20*time.Second {
++			rem = 20 * time.Second
+ 		}
+ 		chunk, err := c.ReadRDTTimeout(rem)
+ 		if err != nil {
+@@ -395,6 +406,7 @@ func (c *Client) getSDTimelineWithReq(req []byte) ([]SDRecordSegment, error) {
+ 			totalLen = int(binary.LittleEndian.Uint32(chunk[4:8]))
+ 			gotHeader = true
+ 			if totalLen == 0 {
++				report(0, 0)
+ 				return nil, nil
+ 			}
+ 			if totalLen > 16*1024*1024 {
+@@ -407,6 +419,7 @@ func (c *Client) getSDTimelineWithReq(req []byte) ([]SDRecordSegment, error) {
+ 		} else {
+ 			buf = append(buf, chunk...)
+ 		}
++		report(len(buf), totalLen)
+ 	}
+ 
+ 	if len(buf) > totalLen {
+diff --git a/pkg/xiaomi/miss/producer.go b/pkg/xiaomi/miss/producer.go
+index 8c87742..376491a 100644
+--- a/pkg/xiaomi/miss/producer.go
++++ b/pkg/xiaomi/miss/producer.go
+@@ -273,6 +273,16 @@ func (p *Producer) GetSDTimeline() ([]SDRecordSegment, error) {
+ 	return segs, err
+ }
+ 
++// GetSDTimelineProgress is GetSDTimeline with byte-level progress reporting.
++func (p *Producer) GetSDTimelineProgress(progress func(received, total int)) ([]SDRecordSegment, error) {
++	if p.client == nil {
++		return nil, fmt.Errorf("miss: client closed")
++	}
++	p.client.TimelineProgress = progress
++	defer func() { p.client.TimelineProgress = nil }()
++	return p.GetSDTimeline()
++}
++
+ func (p *Producer) PlaybackPos() PlaybackPos {
+ 	isPB := p.isPlayback.Load()
+ 	ts := p.currentTS.Load()
