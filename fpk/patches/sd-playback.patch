@@ -1155,7 +1155,7 @@ index 85254de..45da315 100644
  	_, conn := newTestConn(t, false)
  
 diff --git a/pkg/xiaomi/miss/producer.go b/pkg/xiaomi/miss/producer.go
-index 3d80920..56e34bb 100644
+index 3d80920..8c87742 100644
 --- a/pkg/xiaomi/miss/producer.go
 +++ b/pkg/xiaomi/miss/producer.go
 @@ -2,7 +2,11 @@ package miss
@@ -1333,7 +1333,7 @@ index 3d80920..56e34bb 100644
  	}, nil
  }
  
-@@ -134,66 +265,331 @@ func probe(client *Client, audio bool) ([]*core.Media, error) {
+@@ -134,66 +265,329 @@ func probe(client *Client, audio bool) ([]*core.Media, error) {
  
  const timestamp40ms = 48000 * 0.040
  
@@ -1477,8 +1477,6 @@ index 3d80920..56e34bb 100644
 +	p.videoSeq++
 +	pkt := &core.Packet{
 +		Header: rtp.Header{
-+			Version:        2,
-+			Marker:         true,
 +			SequenceNumber: p.videoSeq,
 +			Timestamp:      TimeToRTP(p.outVideoMS, 90000),
 +		},
@@ -1713,7 +1711,7 @@ index 3d80920..56e34bb 100644
  		for _, recv := range p.Receivers {
  			if recv.Codec.Name == name {
  				recv.WriteRTP(pkt2)
-@@ -203,6 +599,27 @@ func (p *Producer) Start() error {
+@@ -203,6 +597,27 @@ func (p *Producer) Start() error {
  	}
  }
  
