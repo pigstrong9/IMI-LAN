@@ -202,7 +202,10 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
                     <div className="event-player-bar">
                       <div className="event-player-meta">
                         <b>{eventLabel(selected)}</b>
-                        <span>{selected.day} {eventClock(selected)} · {eventDuration(selected)}</span>
+                        <span>
+                          {selected.day} {eventClock(selected)} · {eventDuration(selected)}
+                          {segments.length > 0 ? ` · 片段 ${segIndex + 1}/${segments.length}` : ''}
+                        </span>
                       </div>
                       <Button size="sm" variant="secondary" className="min-h-10" onPress={backToList}>返回列表</Button>
                     </div>
