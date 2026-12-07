@@ -340,11 +340,12 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
                       <div
                         className="timeline-segments"
                         aria-hidden="true"
-                        onClick={(ev) => {
-                          if (base == null) return;
+                        onPointerDown={(ev) => {
+                          if (ev.button !== 0 || base == null) return;
                           const rect = ev.currentTarget.getBoundingClientRect();
                           if (!rect.width) return;
                           const pct = Math.min(1, Math.max(0, (ev.clientX - rect.left) / rect.width));
+                          ev.preventDefault();
                           ev.stopPropagation();
                           submitSlider(pct * DAY_SECONDS);
                         }}
