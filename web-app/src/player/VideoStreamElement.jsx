@@ -64,6 +64,7 @@ const VideoStreamElement = forwardRef(function VideoStreamElement(
     holdWhileViewer = false,
     viewerOpen = false,
     reloadKey = 0,
+    forceH264 = false,
     onConfigure,
     onReady,
     onError,
@@ -110,6 +111,7 @@ const VideoStreamElement = forwardRef(function VideoStreamElement(
   useEffect(() => {
     const host = hostRef.current;
     if (!host || !name || bgSleeping) return undefined;
+    if (media.includes('video')) window.IMI_FORCE_H264 = !!forceH264;
 
     let cancelled = false;
 
@@ -180,7 +182,15 @@ const VideoStreamElement = forwardRef(function VideoStreamElement(
 
         v.addEventListener('loadeddata', () => { if (alive()) cb.current.onReady?.(); });
         v.addEventListener('playing', () => { if (alive()) cb.current.onReady?.(); });
-        v.addEventListener('error', () => { if (alive()) cb.current.onError?.(v.error?.code); });
+        v.addEventListener('error', () => {
+            if (!alive()) return;
+            // MDN MediaError.code — 保留可读文本，让上层能区分解码失败与网络失败，
+            // 而不是统一显示「播放器加载失败」坠入 E-200。
+            const names = { 1: 'MEDIA_ERR_ABORTED', 2: 'MEDIA_ERR_NETWORK', 3: 'MEDIA_ERR_DECODE', 4: 'MEDIA_ERR_SRC_NOT_SUPPORTED' };
+            const code = v.error?.code;
+            const codecs = el.mseCodecs || '';
+            cb.current.onError?.(`${names[code] || 'MEDIA_ERR_UNKNOWN'}${codecs ? ` codecs=${codecs}` : ''}`);
+        });
         v.addEventListener('stalled', () => {});
         // A re-attached player may already carry frames; don't wait for an
         // event that will never fire again.
@@ -233,7 +243,7 @@ const VideoStreamElement = forwardRef(function VideoStreamElement(
     // Recreate the player when the stream identity, transport, media tracks,
     // background sleep state, or an explicit retry changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [name, mode, media, reloadKey, visibilityCheck, bgSleeping]);
+  }, [name, mode, media, reloadKey, visibilityCheck, bgSleeping, forceH264]);
 
   return <div ref={hostRef} className={className} style={{ width: '100%', height: '100%', ...style }} />;
 });

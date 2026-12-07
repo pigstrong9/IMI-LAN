@@ -246,3 +246,30 @@ func TestPasswordChange(t *testing.T) {
 		t.Fatalf("fresh cookie rejected (status %d)", rec.Code)
 	}
 }
+
+func TestAuthAllowsPublicPWAStatic(t *testing.T) {
+	setupAuth(t)
+	h := newAuthHandler()
+
+	for _, path := range []string{
+		"/manifest.json",
+		"/icon-192.png",
+		"/icon-512.png",
+		"/apple-touch-icon.png",
+		"/favicon.ico",
+	} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Fatalf("%s status = %d, want 204", path, rec.Code)
+		}
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/config", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("/api/config status = %d, want 401", rec.Code)
+	}
+}

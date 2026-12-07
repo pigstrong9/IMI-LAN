@@ -100,9 +100,19 @@ func isSecure(r *http.Request) bool {
 	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 }
 
+// PWA static assets are public on purpose: browsers fetch the manifest and
+// icons without a session cookie, and a 401 here breaks the install prompt.
+var publicStaticPaths = map[string]bool{
+	"/manifest.json":        true,
+	"/icon-192.png":         true,
+	"/icon-512.png":         true,
+	"/apple-touch-icon.png": true,
+	"/favicon.ico":          true,
+}
+
 func auth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/__imi/health" || r.URL.Path == "/__imi/logout" || r.URL.Path == "/login" {
+		if r.URL.Path == "/__imi/health" || r.URL.Path == "/__imi/logout" || r.URL.Path == "/login" || publicStaticPaths[r.URL.Path] {
 			next.ServeHTTP(w, r)
 			return
 		}

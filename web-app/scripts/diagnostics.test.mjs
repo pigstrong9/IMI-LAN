@@ -53,3 +53,11 @@ test('设备 P2P 失效归类为 E-206，不坠入 E-200', () => {
   assert.equal(isAuthExpired(info), false);
   assert.match(info.steps.join(' '), /断电|重新上电/);
 });
+
+test('浏览器解码失败归类为 E-204，并引导开启服务端转码', () => {
+  const raw = 'MEDIA_ERR_DECODE codecs=hvc1.1.6.L153.B0, flac';
+  const info = explainStreamError(raw);
+  assert.equal(info.code, 'E-204');
+  assert.equal(isAuthExpired(info), false);
+  assert.match(info.steps.join(' '), /转码/);
+});

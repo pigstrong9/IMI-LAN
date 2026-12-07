@@ -201,7 +201,13 @@ export class VideoRTC extends HTMLElement {
 
     /** @param {Function} isSupported */
     codecs(isSupported) {
-        return this.CODECS
+        // 开启服务端转码时不再声明 H.265：部分浏览器（Windows 上的 Edge/Chromium
+        // 套壳）声称 MediaSource 支持 hvc1，实际解码报 PIPELINE_ERROR_DECODE，
+        // 且会因此一直选中直连的 H.265 producer、绕开 ffmpeg 的 H.264 轨。
+        const codecs = (typeof window !== 'undefined' && window.IMI_FORCE_H264)
+            ? this.CODECS.filter(codec => !codec.startsWith('hvc1') && !codec.startsWith('hev1'))
+            : this.CODECS;
+        return codecs
             .filter(codec => this.media.includes(codec.includes('vc1') ? 'video' : 'audio'))
             .filter(codec => isSupported(`video/mp4; codecs="${codec}"`)).join();
     }

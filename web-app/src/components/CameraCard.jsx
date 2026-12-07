@@ -8,6 +8,7 @@ import { snapshot } from '../lib/utils.js';
 import { signalTip } from '../lib/signal.js';
 import { getStill, rememberStill } from '../lib/stills.js';
 import { registerCardVideo, unregisterCardVideo } from '../lib/liveVideos.js';
+import { transcodeOn } from '../lib/transcode.js';
 import { useApp } from '../state/AppContext.jsx';
 import { usePtzProbe } from '../state/useAppEngine.js';
 import { useZoom } from '../state/useZoom.js';
@@ -82,6 +83,7 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
   // 这样开/关声音不会重建视频播放器，画面不会闪。
   const elementMuted = (HAS_SHELL || IS_TAURI) ? true : muted;
   const playerMode = pickPlayerMode({ isTauri: IS_TAURI, hasShell: HAS_SHELL });
+  const forceH264 = transcodeOn(state.streams);
   const paused = state.paused.has(camera.name);
   const quality = state.meta[camera.name]?.quality || state.settings.quality || 'sd';
   const ptzSpec = usePtzProbe(camera.name);
@@ -206,13 +208,16 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
     }
   }, [camera.name]);
 
-  const handleError = useCallback(() => {
-    const info = explainStreamError('播放器加载失败');
+  const handleError = useCallback((raw) => {
+    // raw 由 VideoStreamElement 传 MediaError 文本（如 MEDIA_ERR_DECODE codecs=hvc1...）。
+    // 之前写死「播放器加载失败」，把所有解码/网络错误都吞成 E-200。
+    const text = String(raw || '').trim() || '播放器加载失败';
+    const info = explainStreamError(text);
     recordStreamError(info.code);
     setHelpInfo(info);
     setStatus('err');
     setSlow(false);
-    setErrorText('播放器加载失败');
+    setErrorText(text);
     setReady(false);
     setCodec('');
     unregisterCardVideo(camera.name, playerRef.current?.video);
@@ -381,6 +386,7 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
               name={camera.name}
               mode={playerMode}
               media="video,audio"
+              forceH264={forceH264}
               muted={elementMuted}
               visibilityCheck={state.settings.keepAlive === false}
               contain={containMedia}

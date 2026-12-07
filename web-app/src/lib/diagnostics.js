@@ -148,10 +148,13 @@ const STREAM_RULES = [
   },
   {
     code: 'E-204', short: '浏览器无法解码', title: '当前浏览器无法解码这路画面',
-    test: /codecs not matched|h265|hevc/i,
-    reason: '摄像头输出 H.265，而当前浏览器没有对应的硬件解码能力。',
+    // 部分浏览器（Windows 上的 Edge / Chromium 套壳）谎报支持 H.265，
+    // 协商出 hvc1 后实际解码失败，报 MEDIA_ERR_DECODE / PIPELINE_ERROR_DECODE。
+    test: /codecs not matched|h265|hevc|hvc1|MEDIA_ERR_DECODE|PIPELINE_ERROR_DECODE/i,
+    reason: '摄像头输出 H.265，而当前浏览器没有可用的硬件解码能力（部分浏览器会谎报支持，协商后才解码失败）。',
     steps: [
-      '把这路画质切到「流畅」，通常会改用 H.264',
+      '到「设置 → 其他」打开「H.265 转 H.264」服务端转码，让 NAS 转成浏览器能解的 H.264',
+      '或把这路画质切到「流畅」，通常会改用 H.264 子码流',
       '或换用 Edge / Chrome 最新版本再试',
     ],
   },
