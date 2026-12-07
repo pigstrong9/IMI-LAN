@@ -373,3 +373,92 @@
   opacity: 0;
   pointer-events: none;
 }
+
+/* ------------------------------------------------------------------ */
+/* SD-card playback: "回看" entry + HeroUI timeline drawer             */
+/* (design: docs/design/camdeck-port/02-sd-playback.md §6.2/§6.3)      */
+/* ------------------------------------------------------------------ */
+.viewer-actions button.timeline-entry {
+  width: auto;
+  min-width: 56px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: rgba(255,255,255,.9);
+}
+.viewer-actions button.timeline-entry:hover { background: rgba(255,255,255,.14); }
+.viewer-actions button.timeline-entry.on { background: var(--accent); color: #fff; }
+
+/* Tablet / TV: visible focus ring on the entry (the rest of the chrome
+   keeps its native focus ring). */
+.viewer-actions button.timeline-entry:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+/* The drawer itself is HeroUI; only the 24h overlay needs app styling. */
+.timeline-slider .slider__track {
+  background: color-mix(in oklab, var(--foreground) 10%, transparent);
+  border-radius: 999px;
+  touch-action: none;
+}
+/* The slider has no Fill (recording runs, not continuous progress): the JSX
+   pins the fill-edge border colors transparent; these rules are a fallback. */
+.timeline-slider[data-orientation="horizontal"] .slider__track[data-fill-start="true"] { border-inline-start-color: transparent; }
+.timeline-slider[data-orientation="horizontal"] .slider__track[data-fill-end="true"] { border-inline-end-color: transparent; }
+.timeline-slider .slider__marks { margin-top: 2px; }
+.timeline-slider .slider__mark { font-size: 10px; }
+
+/* Recording ribbon stacked on the slider track (pointer-events stay on the
+   track so click/drag anywhere still seeks). */
+.timeline-segments {
+  position: absolute;
+  inset: 10px 0;
+  border-radius: 999px;
+  overflow: hidden;
+  pointer-events: none;
+}
+.timeline-seg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 2px;
+  border-radius: 999px;
+}
+.timeline-seg.type-0 { background: color-mix(in oklab, var(--muted) 62%, transparent); }
+.timeline-seg.type-1 { background: var(--warning); }
+.timeline-seg.type-2 { background: var(--danger); }
+
+/* Current playhead (only shown while the camera is in playback). */
+.timeline-playhead {
+  position: absolute;
+  top: -2px;
+  bottom: -2px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 2px;
+  background: var(--foreground);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--foreground) 22%, transparent);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.timeline-slider .slider__thumb { touch-action: none; }
+.timeline-slider .slider__thumb:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.legend-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: color-mix(in oklab, var(--muted) 62%, transparent);
+}
+.legend-dot.type-1 { background: var(--warning); }
+.legend-dot.type-2 { background: var(--danger); }
