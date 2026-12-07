@@ -360,6 +360,8 @@ def main() -> None:
                     help="optional Linux ffmpeg binary to bundle for transcoding")
     ap.add_argument("--prepare-only", action="store_true",
                     help="only download/extract/apply patches, then exit (for go test)")
+    ap.add_argument("--reuse-source", action="store_true",
+                    help="skip extract/patch and compile the already prepared source tree")
     args = ap.parse_args()
 
     go = shutil.which(args.go) if not Path(args.go).is_file() else args.go
@@ -373,8 +375,14 @@ def main() -> None:
     DIST.mkdir(parents=True, exist_ok=True)
 
     src_tar = download_source()
-    src = extract_source(src_tar)
-    apply_patch(src)
+    if args.reuse_source:
+        src = BUILD / f"go2rtc-{GO2RTC_VERSION}" / f"go2rtc-{GO2RTC_VERSION}"
+        if not src.is_dir():
+            die(f"prepared source not found: {src} (run --prepare-only first)")
+        info(f"reusing {src}")
+    else:
+        src = extract_source(src_tar)
+        apply_patch(src)
     if args.prepare_only:
         info(f"prepared {src}")
         return
