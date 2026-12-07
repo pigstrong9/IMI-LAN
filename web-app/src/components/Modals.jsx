@@ -456,7 +456,9 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
                         ? '请输入图片中的字符'
                         : `验证码已发送至 ${challenge.verify_phone || challenge.verify_email || '绑定手机/邮箱'}`}
                     </p>
-                    <label>验证码<input value={challengeCode} onChange={(e) => setChallengeCode(e.target.value)} placeholder="验证码" inputMode="numeric" autoComplete="one-time-code" /></label>
+                    <label>验证码<input value={challengeCode} onChange={(e) => setChallengeCode(e.target.value)} placeholder="验证码"
+                      inputMode={challenge.captcha ? 'text' : 'numeric'}
+                      autoComplete={challenge.captcha ? 'off' : 'one-time-code'} /></label>
                     <Button variant="primary" isPending={busy} onPress={doChallenge}>提交验证</Button>
                   </>
                 ) : (

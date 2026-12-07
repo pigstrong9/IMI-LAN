@@ -164,6 +164,16 @@ const STREAM_RULES = [
       '如果确实黑屏，先切换画质再试，并复制诊断信息反馈',
     ],
   },
+  {
+    code: 'E-206', short: '摄像头 P2P 失效', title: '摄像头未向云端注册 P2P 连接信息',
+    test: /no p2pid allocated|reboot device|p2pid/i,
+    reason: '摄像头长时间运行后，云端分配的 P2P 标识（p2pid）失效，引擎无法建立取流连接。这是设备侧状态问题，不是账号凭据或局域网配置错误。',
+    steps: [
+      '把这台摄像头断电 30 秒后重新上电，等 1–2 分钟再试',
+      '在米家 App 里确认摄像头在线，并退出其它正在预览的播放器',
+      '仍失败请用「复制诊断信息」反馈，不要发送 go2rtc.yaml 原文',
+    ],
+  },
 ];
 
 const GENERIC_DEVICE = {
@@ -273,6 +283,16 @@ function logNetworkSummary(logText) {
   return parts.length ? parts.join(' · ') : '未发现网络类错误关键词';
 }
 
+// 设备侧 P2P 注册失效：go2rtc 日志里的 "no p2pid allocated, please reboot device"
+// 属于设备状态问题，单独列出，避免被误读成网络或凭据故障（旧版只会坠入 E-200）
+function deviceStateSummary(logText) {
+  const text = String(logText || '');
+  const n = (text.match(/no p2pid allocated/gi) || []).length;
+  return n
+    ? `- 摄像头 P2P 标识失效（no p2pid allocated）×${n}：需断电重启摄像头，对应 E-206`
+    : '- 未发现设备 P2P 异常';
+}
+
 // 流配置 IP 和云端当前 IP 对照：不一致 = 摄像头换过 IP（最容易被当成"网络坏了"）
 function ipCompareLines(streams, rooms) {
   const facts = streamFacts(streams);
@@ -349,6 +369,9 @@ export async function buildDiagnosticReport(state) {
     '',
     '### 网络错误分布（最近日志）',
     logNetworkSummary(allLogs),
+    '',
+    '### 设备状态（最近日志）',
+    deviceStateSummary(allLogs),
     '',
     '### 网关日志（最近，已脱敏）',
     ...(hasGateway
