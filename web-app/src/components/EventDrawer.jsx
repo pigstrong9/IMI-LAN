@@ -144,6 +144,10 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
 
   const openEvent = useCallback(async (ev) => {
     if (!ev?.clip_url) return;
+    // 50 thumbnails can occupy all browser connections; abort their pending
+    // <img> loads before requesting the clip/segment, otherwise the video can
+    // sit on the native spinner for tens of seconds.
+    document.querySelectorAll('.event-card img').forEach((img) => { img.src = ''; });
     setSelected(ev);
     setClip(null);
     setSegIndex(0);
