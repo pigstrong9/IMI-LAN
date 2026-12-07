@@ -94,14 +94,25 @@ def extract_source(src_tar: Path) -> Path:
     return roots[0]
 
 
-LOGIN_PATCH = "xiaomi-login.patch"
+PATCH_ORDER = [
+    "xiaomi-login.patch",      # 必须第一：认证与配置结构
+    "android-webrtc-net.patch", # 保持原有顺序（webrtc，与本计划无重叠）
+    "xiaomi-control.patch",    # Conn()/Sources()/SendCommand
+    "credential-redaction.patch",
+    "decode-inplace.patch",
+    "h265-compat.patch",
+    "sd-playback.patch",
+    "cloud-events.patch",
+    "wan-p2p-relay.patch",
+]
 
 
 def patch_files() -> list[Path]:
-    """返回所有补丁。xiaomi-login 必须第一个应用：它改的是认证与配置，
-    xiaomi-control 依赖它引入的凭据结构。"""
-    files = sorted((FPK / "patches").glob("*.patch"))
-    return sorted(files, key=lambda p: (p.name != LOGIN_PATCH, p.name))
+    """按 PATCH_ORDER 返回补丁；未列出的补丁按文件名追加，便于临时调试。"""
+    files = {p.name: p for p in (FPK / "patches").glob("*.patch")}
+    ordered = [files.pop(name) for name in PATCH_ORDER if name in files]
+    ordered.extend(sorted(files.values(), key=lambda p: p.name))
+    return ordered
 
 
 def apply_patch(src_dir: Path) -> None:
@@ -332,6 +343,8 @@ def main() -> None:
     ap.add_argument("--version", default=None, help="override manifest version")
     ap.add_argument("--ffmpeg", default=None,
                     help="optional Linux ffmpeg binary to bundle for transcoding")
+    ap.add_argument("--prepare-only", action="store_true",
+                    help="only download/extract/apply patches, then exit (for go test)")
     args = ap.parse_args()
 
     go = shutil.which(args.go) if not Path(args.go).is_file() else args.go
@@ -347,6 +360,9 @@ def main() -> None:
     src_tar = download_source()
     src = extract_source(src_tar)
     apply_patch(src)
+    if args.prepare_only:
+        info(f"prepared {src}")
+        return
 
     bin_dir = BUILD / "bin"
     bin_dir.mkdir(exist_ok=True)

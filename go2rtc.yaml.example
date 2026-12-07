@@ -17,6 +17,11 @@ log:
 ffmpeg:
   bin: "./bin/ffmpeg.exe"
 
+# H.265 实验性兼容开关：部分 Android/Media3 客户端无法处理 RFC 7798 AP 聚合包，
+# 打开后改为单 NALU 发包。默认关闭；也可用环境变量 IMI_H265_SKIP_AGG=1 临时开启。
+h265:
+  skip_aggregation: false
+
 # 登录令牌：扫码或密码登录成功后，由 qr-login.js 写入「设备账号 ID -> passToken」。
 # 这一行必须独占一行、后面不接任何值，qr-login.js 才能识别并写进来。
 xiaomi:
