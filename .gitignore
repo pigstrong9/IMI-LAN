@@ -52,6 +52,9 @@ android/keystore.properties
 
 # UI 原型草稿：离线生成物，含内嵌画面、房间命名和局域网 IP，不入库
 design/
+# 但 docs/design/ 是引擎移植的设计 spec，必须入库（所有 plan 都引用它）
+!docs/design/
+!docs/design/**
 
 # 本地临时文件
 .tmp-*

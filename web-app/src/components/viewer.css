@@ -294,6 +294,11 @@
   .stage-head h1 { font-size: 14.5px; }
   .camera-grid { gap: 10px; }
   .status-bar { height: 26px; font-size: 10px; }
+
+  /* Tablet default zoom (the "自动" option in Settings → 其他 → 界面缩放).
+     Scales the whole UI as one — text, icons, spacing, controls and video.
+     A user-selected uiScale overrides this via document.body.style.zoom. */
+  body { zoom: 1.15; }
 }
 
 .viewer-still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; z-index: 1; }
@@ -381,6 +386,288 @@
   overflow: hidden;
   opacity: 0;
   pointer-events: none;
+}
+
+/* ------------------------------------------------------------------ */
+/* SD-card playback: "回看" entry + bottom timeline dock               */
+/* (design: docs/design/camdeck-port/02-sd-playback.md §6.2/§6.3)      */
+/* ------------------------------------------------------------------ */
+.viewer-actions button.timeline-entry {
+  width: 34px;
+  min-width: 34px;
+  padding: 0;
+  gap: 0;
+  font-size: 0;
+  color: rgba(255,255,255,.9);
+}
+.viewer-actions button.timeline-entry:hover { background: rgba(255,255,255,.14); }
+.viewer-actions button.timeline-entry.on { background: var(--accent); color: #fff; }
+
+/* Tablet / TV: visible focus ring on the entry (the rest of the chrome
+   keeps its native focus ring). */
+.viewer-actions button.timeline-entry:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.viewer-actions button.event-entry {
+  width: 34px;
+  min-width: 34px;
+  padding: 0;
+  font-size: 0;
+  color: rgba(255,255,255,.9);
+}
+.viewer-actions button.event-entry:hover { background: rgba(255,255,255,.14); }
+.viewer-actions button.event-entry.on { background: var(--accent); color: #fff; }
+.viewer-actions button.event-entry:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+/* Timeline loading/refresh progress (cached data stays visible). */
+.timeline-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 0;
+}
+.timeline-progress [role="progressbar"] { flex: 1; }
+
+/* Bottom dock, CamDeck-style: no modal backdrop. It is an in-flow section at
+   the bottom of the 1-window card, and an overlay dock at the bottom of the
+   fullscreen viewer (the stage shrinks so the picture stays unobscured). */
+.timeline-panel {
+  position: relative;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--surface);
+  color: var(--foreground);
+  border-top: 1px solid var(--border);
+  box-shadow: 0 -8px 24px rgba(0, 0, 0, .28);
+}
+.camera-card > .timeline-panel {
+  flex: 0 0 auto;
+  max-height: 48%;
+  box-shadow: none;
+}
+.timeline-panel-head {
+  flex: none;
+  min-height: 38px;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 4px 10px 4px 12px;
+  border-bottom: 1px solid var(--separator);
+}
+.timeline-panel-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 160px;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  overflow: hidden;
+}
+.timeline-panel-title span { font-size: 12px; font-weight: 700; letter-spacing: .04em; }
+.timeline-panel-title b {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.timeline-day-nav {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  height: 28px;
+  padding: 0 2px;
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+.timeline-day-step {
+  width: 22px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.timeline-day-step:hover:not(:disabled) { background: var(--surface-3); }
+.timeline-day-step:disabled { opacity: .3; cursor: default; }
+.timeline-day-trigger {
+  min-height: 24px !important;
+  height: 24px;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.timeline-day-trigger:hover { background: var(--surface-3); }
+.timeline-day-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.timeline-day-trigger svg { width: 13px; height: 13px; color: var(--muted); }
+.timeline-date-popover { z-index: 1100 !important; }
+.timeline-date-dialog { padding: 10px 12px; }
+.timeline-date-popover [data-slot="calendar"] { width: 292px; max-width: calc(100vw - 24px); }
+.timeline-clock {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.timeline-status {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.timeline-status::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.timeline-status.on { color: var(--foreground); }
+.timeline-status.on::before { background: var(--accent); box-shadow: 0 0 6px color-mix(in oklab, var(--accent) 55%, transparent); }
+.timeline-panel-actions { flex: none; margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.timeline-panel-actions button { min-height: 30px !important; font-size: 12px; }
+.timeline-close {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.timeline-close:hover { background: var(--surface-2); color: var(--foreground); }
+.timeline-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.timeline-panel-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 12px 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.timeline-speed button { min-height: 28px !important; min-width: 36px; padding: 0 7px; font-size: 11.5px; }
+
+/* Viewer: reserve the dock height so the live picture shrinks instead of
+   being covered. */
+.viewer { --timeline-panel-h: 144px; }
+@media (max-width: 640px) {
+  .viewer { --timeline-panel-h: min(200px, 46dvh); }
+  .timeline-panel-title b { display: none; }
+}
+.viewer .timeline-panel {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: var(--timeline-panel-h);
+  max-height: var(--timeline-panel-h);
+  z-index: 6;
+}
+.viewer.timeline-open .viewer-stage { bottom: var(--timeline-panel-h); }
+.viewer.timeline-open .viewer-bottom { bottom: var(--timeline-panel-h); }
+
+/* The dock itself is app chrome; only the 24h overlay needs app styling. */
+.timeline-slider .slider__track {
+  height: 28px !important;
+  background: color-mix(in oklab, var(--foreground) 9%, transparent);
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .06);
+  touch-action: none;
+}
+/* The slider has no Fill (recording runs, not continuous progress): the JSX
+   pins the fill-edge border colors transparent; these rules are a fallback. */
+.timeline-slider[data-orientation="horizontal"] .slider__track[data-fill-start="true"] { border-inline-start-color: transparent; }
+.timeline-slider[data-orientation="horizontal"] .slider__track[data-fill-end="true"] { border-inline-end-color: transparent; }
+.timeline-slider .slider__marks { margin-top: 2px; }
+.timeline-slider .slider__mark { font-size: 10px; color: color-mix(in oklab, var(--foreground) 55%, transparent); }
+
+/* Recording ribbon stacked on the slider track (pointer-events stay on the
+   track so click/drag anywhere still seeks). */
+.timeline-segments {
+  position: absolute;
+  inset: 6px 0;
+  border-radius: 999px;
+  overflow: hidden;
+  pointer-events: auto;
+  cursor: pointer;
+}
+.timeline-seg {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  min-width: 3px;
+  border-radius: 999px;
+}
+.timeline-seg.type-0 { background: color-mix(in oklab, var(--foreground) 42%, transparent); }
+.timeline-seg.type-1 { background: var(--warning); }
+.timeline-seg.type-2 { background: var(--danger); }
+
+/* Current playhead (only shown while the camera is in playback). */
+.timeline-playhead {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 2px;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in oklab, var(--accent) 26%, transparent);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.timeline-slider .slider__thumb {
+  width: 16px !important;
+  height: 16px !important;
+  min-width: 16px;
+  min-height: 16px;
+  border-radius: 50%;
+  background: var(--accent) !important;
+  border: 2px solid #fff;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, .5);
+  z-index: 4;
+  touch-action: none;
+}
+.timeline-slider .slider__thumb::before,
+.timeline-slider .slider__thumb::after { display: none !important; }
+.timeline-slider .slider__thumb:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
 }
 
 /* In-app PiP fallback for iOS Home Screen web apps, where the system PiP API

@@ -133,6 +133,14 @@ export function AppProvider({ children }) {
     syncShellChrome(dark);
   }, [dark]);
 
+  // Whole-UI zoom. 0 = platform default (CSS media query handles tablets);
+  // a positive value overrides it and scales text, icons, spacing and video
+  // together. useLayoutEffect avoids a visible jump after settings changes.
+  useLayoutEffect(() => {
+    const scale = Number(state.settings.uiScale);
+    document.body.style.zoom = Number.isFinite(scale) && scale > 0 ? String(scale) : '';
+  }, [state.settings.uiScale]);
+
   // Android shell keep-screen bridge (legacy applyKeepScreen).
   useEffect(() => {
     try { window.IMIShell?.setKeepScreenOn?.(state.settings.keepScreen !== false); } catch { /* noop */ }

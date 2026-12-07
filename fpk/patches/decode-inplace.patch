@@ -1,0 +1,114 @@
+diff --git a/pkg/xiaomi/crypto/crypto.go b/pkg/xiaomi/crypto/crypto.go
+index 16d6d1b..854126c 100644
+--- a/pkg/xiaomi/crypto/crypto.go
++++ b/pkg/xiaomi/crypto/crypto.go
+@@ -3,6 +3,7 @@ package crypto
+ import (
+ 	"crypto/rand"
+ 	"encoding/hex"
++	"errors"
+ 
+ 	"golang.org/x/crypto/chacha20"
+ 	"golang.org/x/crypto/nacl/box"
+@@ -35,10 +36,10 @@ func Encode(src, key32 []byte) ([]byte, error) {
+ 		return nil, err
+ 	}
+ 
+-	nonce12 := make([]byte, 12)
++	var nonce12 [12]byte
+ 	copy(nonce12[4:], dst[:8])
+ 
+-	c, err := chacha20.NewUnauthenticatedCipher(key32, nonce12)
++	c, err := chacha20.NewUnauthenticatedCipher(key32, nonce12[:])
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -49,14 +50,35 @@ func Encode(src, key32 []byte) ([]byte, error) {
+ }
+ 
+ func Decode(src, key32 []byte) ([]byte, error) {
++	if len(src) < 8 {
++		return nil, errors.New("crypto: payload too short")
++	}
+ 	return DecodeNonce(src[8:], src[:8], key32)
+ }
+ 
++// DecodeInPlace decrypts src[8:] in place using src[:8] as the nonce, avoiding a full-frame allocation per packet.
++func DecodeInPlace(src, key32 []byte) ([]byte, error) {
++	if len(src) < 8 {
++		return nil, errors.New("crypto: payload too short")
++	}
++	var nonce12 [12]byte
++	copy(nonce12[4:], src[:8])
++
++	c, err := chacha20.NewUnauthenticatedCipher(key32, nonce12[:])
++	if err != nil {
++		return nil, err
++	}
++
++	plain := src[8:]
++	c.XORKeyStream(plain, plain)
++	return plain, nil
++}
++
+ func DecodeNonce(src, nonce8, key32 []byte) ([]byte, error) {
+-	nonce12 := make([]byte, 12)
++	var nonce12 [12]byte
+ 	copy(nonce12[4:], nonce8)
+ 
+-	c, err := chacha20.NewUnauthenticatedCipher(key32, nonce12)
++	c, err := chacha20.NewUnauthenticatedCipher(key32, nonce12[:])
+ 	if err != nil {
+ 		return nil, err
+ 	}
+diff --git a/pkg/xiaomi/crypto/crypto_test.go b/pkg/xiaomi/crypto/crypto_test.go
+new file mode 100644
+index 0000000..22a9032
+--- /dev/null
++++ b/pkg/xiaomi/crypto/crypto_test.go
+@@ -0,0 +1,32 @@
++package crypto
++
++import (
++	"bytes"
++	"testing"
++)
++
++func TestDecodeInPlaceRoundTrip(t *testing.T) {
++	key := bytes.Repeat([]byte{7}, 32)
++	plain := []byte("miss-payload")
++	enc, err := Encode(plain, key)
++	if err != nil {
++		t.Fatal(err)
++	}
++	origNonce := append([]byte(nil), enc[:8]...)
++	got, err := DecodeInPlace(enc, key)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if !bytes.Equal(got, plain) {
++		t.Fatalf("got %q want %q", got, plain)
++	}
++	if !bytes.Equal(enc[:8], origNonce) {
++		t.Fatal("nonce prefix was modified")
++	}
++	if _, err := DecodeInPlace([]byte{1, 2, 3}, key); err == nil {
++		t.Fatal("short payload should fail")
++	}
++	if _, err := Decode([]byte{1, 2, 3}, key); err == nil {
++		t.Fatal("short payload should fail in Decode")
++	}
++}
+diff --git a/pkg/xiaomi/miss/client.go b/pkg/xiaomi/miss/client.go
+index 9dc0d6e..18e898e 100644
+--- a/pkg/xiaomi/miss/client.go
++++ b/pkg/xiaomi/miss/client.go
+@@ -275,7 +275,7 @@ func (c *Client) ReadPacket() (*Packet, error) {
+ 		return nil, fmt.Errorf("miss: packet header too small")
+ 	}
+ 
+-	payload, err = crypto.Decode(payload, c.key)
++	payload, err = crypto.DecodeInPlace(payload, c.key)
+ 	if err != nil {
+ 		return nil, err
+ 	}

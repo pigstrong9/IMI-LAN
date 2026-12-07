@@ -150,6 +150,36 @@ function startWeb() {
         }
         return send(res, 200, 'application/json', JSON.stringify(state.streams));
       }
+      // Cloud-event UI scenario: deterministic list/thumbnail/clip fixture.
+      if (p === '/api/xiaomi/events') {
+        logRequest('engine', req, url);
+        const events = [
+          { file_id: 'e1', day: '2026-12-07', time_str: '10:20:30', duration: 12,
+            event_type: 'motion', img_url: '/api/xiaomi/events/img?tok=i1',
+            clip_url: '/api/xiaomi/events/clip?tok=c1' },
+          { file_id: 'e2', day: '2026-12-07', time_str: '09:15:00', duration: 8,
+            event_type: 'ring', img_url: '/api/xiaomi/events/img?tok=i2',
+            clip_url: '/api/xiaomi/events/clip?tok=c2' },
+        ];
+        return send(res, 200, 'application/json', JSON.stringify({ days: ['2026-12-07'], events }));
+      }
+      if (p === '/api/xiaomi/events/img') {
+        logRequest('engine', req, url);
+        // 1x1 transparent PNG.
+        return send(res, 200, 'image/png', Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==', 'base64'));
+      }
+      if (p === '/api/xiaomi/events/clip') {
+        logRequest('engine', req, url);
+        return send(res, 200, 'application/json', JSON.stringify({ segments: [
+          { url: '/api/xiaomi/events/seg?tok=s1', duration: 6 },
+          { url: '/api/xiaomi/events/seg?tok=s2', duration: 6 },
+        ] }));
+      }
+      if (p === '/api/xiaomi/events/seg') {
+        logRequest('engine', req, url);
+        return send(res, 200, 'video/mp4', Buffer.alloc(0));
+      }
       if (p === '/api/xiaomi') {
         logRequest('engine', req, url);
         if (req.method === 'GET') {

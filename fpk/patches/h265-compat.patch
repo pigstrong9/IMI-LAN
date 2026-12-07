@@ -1,0 +1,162 @@
+diff --git a/internal/xiaomi/h265_test.go b/internal/xiaomi/h265_test.go
+new file mode 100644
+index 0000000..8cc3f95
+--- /dev/null
++++ b/internal/xiaomi/h265_test.go
+@@ -0,0 +1,30 @@
++package xiaomi
++
++import (
++	"testing"
++
++	"github.com/AlexxIT/go2rtc/pkg/h265"
++)
++
++func TestApplyH265Tuning(t *testing.T) {
++	old := h265.DefaultSkipAggregation
++	t.Cleanup(func() { h265.DefaultSkipAggregation = old })
++
++	t.Setenv("IMI_H265_SKIP_AGG", "")
++	applyH265Tuning(false)
++	if h265.DefaultSkipAggregation {
++		t.Fatal("default should be off")
++	}
++
++	applyH265Tuning(true)
++	if !h265.DefaultSkipAggregation {
++		t.Fatal("config should enable")
++	}
++
++	applyH265Tuning(false)
++	t.Setenv("IMI_H265_SKIP_AGG", "1")
++	applyH265Tuning(false)
++	if !h265.DefaultSkipAggregation {
++		t.Fatal("env should enable")
++	}
++}
+diff --git a/internal/xiaomi/xiaomi.go b/internal/xiaomi/xiaomi.go
+index 95f3fa9..9c04ea8 100644
+--- a/internal/xiaomi/xiaomi.go
++++ b/internal/xiaomi/xiaomi.go
+@@ -8,6 +8,7 @@ import (
+ 	"fmt"
+ 	"net/http"
+ 	"net/url"
++	"os"
+ 	"strconv"
+ 	"strings"
+ 	"sync"
+@@ -16,6 +17,7 @@ import (
+ 	"github.com/AlexxIT/go2rtc/internal/app"
+ 	"github.com/AlexxIT/go2rtc/internal/streams"
+ 	"github.com/AlexxIT/go2rtc/pkg/core"
++	"github.com/AlexxIT/go2rtc/pkg/h265"
+ 	"github.com/AlexxIT/go2rtc/pkg/xiaomi"
+ 	"github.com/AlexxIT/go2rtc/pkg/xiaomi/crypto"
+ 	"github.com/rs/zerolog"
+@@ -25,8 +27,12 @@ func Init() {
+ 	var v struct {
+ 		Cfg         map[string]string            `yaml:"xiaomi"`
+ 		Credentials map[string]map[string]string `yaml:"xiaomi-credentials"`
++		H265        struct {
++			SkipAggregation bool `yaml:"skip_aggregation"`
++		} `yaml:"h265"`
+ 	}
+ 	app.LoadConfig(&v)
++	applyH265Tuning(v.H265.SkipAggregation)
+ 
+ 	tokens = v.Cfg
+ 	creds = v.Credentials
+@@ -57,6 +63,13 @@ func Init() {
+ 	api.HandleFunc("/ptz", apiPTZ)
+ }
+ 
++func applyH265Tuning(skip bool) {
++	if os.Getenv("IMI_H265_SKIP_AGG") == "1" {
++		skip = true
++	}
++	h265.DefaultSkipAggregation = skip
++}
++
+ // commandSender 由 pkg/xiaomi/miss.Producer 实现。
+ type commandSender interface {
+ 	SendCommand(cmd uint32, payload []byte) ([]byte, error)
+diff --git a/pkg/h265/rtp.go b/pkg/h265/rtp.go
+index cf522b0..46cb45d 100644
+--- a/pkg/h265/rtp.go
++++ b/pkg/h265/rtp.go
+@@ -186,12 +186,16 @@ func hasVCL(avcc []byte) bool {
+ 	return false
+ }
+ 
++// DefaultSkipAggregation disables RFC 7798 AP (type 48) packetization when true,
++// emitting single-NALU RTP packets for maximum compatibility (e.g. Android Media3 RtpH265Reader).
++var DefaultSkipAggregation bool
++
+ func RTPPay(mtu uint16, handler core.HandlerFunc) core.HandlerFunc {
+ 	if mtu == 0 {
+ 		mtu = 1472
+ 	}
+ 
+-	payloader := &Payloader{}
++	payloader := &Payloader{SkipAggregation: DefaultSkipAggregation}
+ 	sequencer := rtp.NewRandomSequencer()
+ 	mtu -= 12 // rtp.Header size
+ 
+diff --git a/pkg/h265/skip_aggregation_test.go b/pkg/h265/skip_aggregation_test.go
+new file mode 100644
+index 0000000..7edcc18
+--- /dev/null
++++ b/pkg/h265/skip_aggregation_test.go
+@@ -0,0 +1,51 @@
++package h265
++
++import (
++	"testing"
++
++	"github.com/AlexxIT/go2rtc/pkg/h264"
++	"github.com/pion/rtp"
++	"github.com/stretchr/testify/require"
++)
++
++func testAVCC() []byte {
++	vps := []byte{byte(NALUTypeVPS << 1), 1, 0xAA}
++	sps := []byte{byte(NALUTypeSPS << 1), 1, 0xBB}
++	return h264.JoinNALU(vps, sps)
++}
++
++func TestPayloaderSkipAggregation(t *testing.T) {
++	avcc := testAVCC()
++
++	normal := (&Payloader{}).Payload(1200, avcc)
++	require.Len(t, normal, 1)
++	require.Equal(t, byte(h265NaluAggregationPacketType<<1), normal[0][0])
++
++	skip := (&Payloader{SkipAggregation: true}).Payload(1200, avcc)
++	require.Len(t, skip, 2)
++	require.Equal(t, byte(NALUTypeVPS<<1), skip[0][0])
++	require.Equal(t, byte(NALUTypeSPS<<1), skip[1][0])
++}
++
++func TestRTPPayHonorsDefaultSkipAggregation(t *testing.T) {
++	old := DefaultSkipAggregation
++	t.Cleanup(func() { DefaultSkipAggregation = old })
++
++	packet := &rtp.Packet{
++		Header:  rtp.Header{Version: h264.RTPPacketVersionAVC},
++		Payload: testAVCC(),
++	}
++
++	DefaultSkipAggregation = false
++	var normal [][]byte
++	RTPPay(1200, func(p *rtp.Packet) { normal = append(normal, p.Payload) })(packet)
++	require.Len(t, normal, 1)
++	require.Equal(t, byte(h265NaluAggregationPacketType<<1), normal[0][0])
++
++	DefaultSkipAggregation = true
++	var skip [][]byte
++	RTPPay(1200, func(p *rtp.Packet) { skip = append(skip, p.Payload) })(packet)
++	require.Len(t, skip, 2)
++	require.Equal(t, byte(NALUTypeVPS<<1), skip[0][0])
++	require.Equal(t, byte(NALUTypeSPS<<1), skip[1][0])
++}

@@ -75,7 +75,20 @@ def download_source() -> Path:
 def extract_source(src_tar: Path) -> Path:
     dest = BUILD / f"go2rtc-{GO2RTC_VERSION}"
     if dest.exists():
-        shutil.rmtree(dest)
+        # Windows file watchers (and the IDE indexer) keep a handle on the old
+        # tree; rmtree then fails with WinError 32. Move it aside first so a
+        # fresh tree can be extracted, and best-effort clean stale trees.
+        stale = dest.with_name(f"{dest.name}.stale-{os.getpid()}")
+        i = 0
+        while stale.exists():
+            i += 1
+            stale = dest.with_name(f"{dest.name}.stale-{os.getpid()}-{i}")
+        try:
+            dest.rename(stale)
+        except OSError:
+            shutil.rmtree(dest)
+        for old in BUILD.glob(f"{dest.name}.stale-*"):
+            shutil.rmtree(old, ignore_errors=True)
     dest.mkdir(parents=True)
     with tarfile.open(src_tar, "r:gz") as tf:
         members = []
@@ -94,40 +107,97 @@ def extract_source(src_tar: Path) -> Path:
     return roots[0]
 
 
-LOGIN_PATCH = "xiaomi-login.patch"
+PATCH_ORDER = [
+    "xiaomi-login.patch",      # 必须第一：认证与配置结构
+    "android-webrtc-net.patch", # 保持原有顺序（webrtc，与本计划无重叠）
+    "xiaomi-control.patch",    # Conn()/Sources()/SendCommand
+    "credential-redaction.patch",
+    "decode-inplace.patch",
+    "h265-compat.patch",
+    "sd-playback.patch",
+    "timeline-cache.patch",
+    "timeline-cache2.patch",
+    "cloud-events.patch",
+    "wan-p2p-relay.patch",
+]
 
 
 def patch_files() -> list[Path]:
-    """返回所有补丁。xiaomi-login 必须第一个应用：它改的是认证与配置，
-    xiaomi-control 依赖它引入的凭据结构。"""
-    files = sorted((FPK / "patches").glob("*.patch"))
-    return sorted(files, key=lambda p: (p.name != LOGIN_PATCH, p.name))
+    """按 PATCH_ORDER 返回补丁；未列出的补丁按文件名追加，便于临时调试。"""
+    files = {p.name: p for p in (FPK / "patches").glob("*.patch")}
+    ordered = [files.pop(name) for name in PATCH_ORDER if name in files]
+    ordered.extend(sorted(files.values(), key=lambda p: p.name))
+    return ordered
+
+
+# Marker strings that must exist in the prepared tree after each patch is
+# applied. GNU patch exits 0 after skipping hunks in some cases (and git apply
+# outside a real repo silently skips ignored paths), so exit codes alone are
+# not proof that the engine is patched.
+PATCH_MARKERS: dict[str, tuple[str, ...]] = {
+    "xiaomi-login.patch": ("func NewCloudWithCredentials(",),
+    "android-webrtc-net.patch": ("type androidNet struct {",),
+    "xiaomi-control.patch": ("func sendStreamCommand(",),
+    "credential-redaction.patch": ("func restoreRedactedConfig(",),
+    "decode-inplace.patch": ("func DecodeInPlace(",),
+    "h265-compat.patch": ("func applyH265Tuning(",),
+    "sd-playback.patch": ("func defaultLookupPlayback(",),
+    "timeline-cache.patch": ("type timelineStore struct {",),
+    "timeline-cache2.patch": ('filepath.Base(filepath.Dir(appRoot)) == "@appcenter"',),
+    "cloud-events.patch": ("func isSmartCameraURL(",),
+}
+
+
+def find_patch_exe() -> str:
+    exe = shutil.which("patch")
+    if exe:
+        return exe
+    roots = [Path(r"C:/Program Files/Git"), Path(r"C:/Program Files (x86)/Git")]
+    git = shutil.which("git")
+    if git:
+        roots.insert(0, Path(git).resolve().parent.parent)
+    for root in roots:
+        cand = root / "usr" / "bin" / ("patch.exe" if os.name == "nt" else "patch")
+        if cand.is_file():
+            return str(cand)
+    die("patch executable not found; install Git for Windows (usr/bin/patch) "
+        "or add GNU patch to PATH")
+
+
+def verify_patches(src_dir: Path) -> None:
+    blob = "\n".join(
+        p.read_text(encoding="utf-8", errors="replace")
+        for p in src_dir.rglob("*.go")
+    )
+    for patch_file in patch_files():
+        text = patch_file.read_text(encoding="utf-8", errors="replace")
+        for line in text.splitlines():
+            if line.startswith("+++ b/"):
+                rel = line[6:].strip()
+                if not (src_dir / rel).is_file():
+                    die(f"{patch_file.name} did not create {rel} (patch skipped?)")
+        for marker in PATCH_MARKERS.get(patch_file.name, ()):
+            if marker not in blob:
+                die(f"{patch_file.name} did not apply: marker {marker!r} missing")
 
 
 def apply_patch(src_dir: Path) -> None:
     files = patch_files()
     if not files:
         die(f"no patch found in {FPK / 'patches'}")
+    patch_exe = find_patch_exe()
     env = os.environ.copy()
     env.setdefault("LC_ALL", "C")
     for patch_file in files:
-        applied = False
-        for cmd in (
-            ["patch", "-p1", "--forward", "--batch", "-i", str(patch_file)],
-            ["git", "apply", "-p1", "--whitespace=nowarn", str(patch_file)],
-        ):
-            exe = shutil.which(cmd[0])
-            if not exe:
-                continue
-            info(f"applying {patch_file.name} with {cmd[0]}")
-            res = subprocess.run([exe, *cmd[1:]], cwd=src_dir, env=env,
-                                 capture_output=True, text=True)
-            if res.returncode == 0:
-                applied = True
-                break
+        info(f"applying {patch_file.name} with {patch_exe}")
+        res = subprocess.run(
+            [patch_exe, "-p1", "--forward", "--batch", "-i", str(patch_file)],
+            cwd=src_dir, env=env, capture_output=True, text=True)
+        if res.returncode != 0:
             print(res.stdout, res.stderr, file=sys.stderr)
-        if not applied:
             die(f"could not apply {patch_file}")
+    verify_patches(src_dir)
+    info("patch verification ok")
 
 
 def go_env(goos: str = "linux", goarch: str = "amd64") -> dict[str, str]:
@@ -332,6 +402,10 @@ def main() -> None:
     ap.add_argument("--version", default=None, help="override manifest version")
     ap.add_argument("--ffmpeg", default=None,
                     help="optional Linux ffmpeg binary to bundle for transcoding")
+    ap.add_argument("--prepare-only", action="store_true",
+                    help="only download/extract/apply patches, then exit (for go test)")
+    ap.add_argument("--reuse-source", action="store_true",
+                    help="skip extract/patch and compile the already prepared source tree")
     args = ap.parse_args()
 
     go = shutil.which(args.go) if not Path(args.go).is_file() else args.go
@@ -344,9 +418,20 @@ def main() -> None:
     BUILD.mkdir(parents=True, exist_ok=True)
     DIST.mkdir(parents=True, exist_ok=True)
 
-    src_tar = download_source()
-    src = extract_source(src_tar)
-    apply_patch(src)
+    if args.reuse_source:
+        src = BUILD / f"go2rtc-{GO2RTC_VERSION}" / f"go2rtc-{GO2RTC_VERSION}"
+        if not src.is_dir():
+            die(f"prepared source not found: {src} (run --prepare-only first)")
+        verify_patches(src)
+        info(f"reusing {src}")
+    else:
+        # --reuse-source doesn't need the tarball at all (useful offline).
+        src_tar = download_source()
+        src = extract_source(src_tar)
+        apply_patch(src)
+    if args.prepare_only:
+        info(f"prepared {src}")
+        return
 
     bin_dir = BUILD / "bin"
     bin_dir.mkdir(exist_ok=True)

@@ -229,6 +229,7 @@ imi-lan/
 本项目原创代码以 **MIT 许可证**发布，详见 [LICENSE](LICENSE)。第三方组件与分发合规说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)：
 
 - [go2rtc](https://github.com/AlexxIT/go2rtc)（MIT）：核心流媒体引擎与播放器基础代码。
+- [CamDeck](https://github.com/lovemelong1/CamDeck)（MIT）：小米云端事件、SD 卡回放与引擎补丁的移植参考。感谢 CamDeck 作者与贡献者的开源工作。
 - [MijiaLAN](https://github.com/iPocket-APP/MijiaLAN)（MIT）：二维码登录协议流程参考。
 - [hass-xiaomi-miot](https://github.com/al-one/hass-xiaomi-miot)（Apache-2.0）：设备型号与规格资料参考。
 - **Electron / Chromium**（MIT 等）：桌面安装包内随附的 `LICENSE` 与 `LICENSES.chromium.html` 分发时请予以保留；仓库与安装包均不含 GPL 协议的 `ffmpeg`。
