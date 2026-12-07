@@ -1,0 +1,49 @@
+diff --git a/internal/xiaomi/timeline_cache.go b/internal/xiaomi/timeline_cache.go
+index 835bc1d..578f772 100644
+--- a/internal/xiaomi/timeline_cache.go
++++ b/internal/xiaomi/timeline_cache.go
+@@ -68,6 +68,23 @@ func timelineCachePath() string {
+ 	if p := os.Getenv("IMI_TIMELINE_CACHE"); p != "" {
+ 		return p
+ 	}
++
++	// fnOS installs the engine at <root>/@appcenter/<app>/server/go2rtc.
++	// The appdata sibling is the only directory guaranteed writable for the
++	// service user, and HOME may be unset for the engine process.
++	if exe, err := os.Executable(); err == nil {
++		if resolved, err := filepath.EvalSymlinks(exe); err == nil {
++			exe = resolved
++		}
++		appRoot := filepath.Dir(filepath.Dir(exe))
++		if filepath.Base(filepath.Dir(appRoot)) == "@appcenter" {
++			dataDir := filepath.Join(filepath.Dir(filepath.Dir(appRoot)), "@appdata", filepath.Base(appRoot))
++			if st, err := os.Stat(dataDir); err == nil && st.IsDir() {
++				return filepath.Join(dataDir, "timeline-cache.json")
++			}
++		}
++	}
++
+ 	if app.ConfigPath != "" {
+ 		dir := filepath.Dir(app.ConfigPath)
+ 		if filepath.Base(filepath.Dir(dir)) == "@appconf" {
+@@ -122,15 +139,19 @@ func (s *timelineStore) saveLocked() {
+ 		return
+ 	}
+ 	if err = os.MkdirAll(filepath.Dir(s.file), 0o755); err != nil {
++		log.Warn().Err(err).Str("file", s.file).Msg("timeline cache mkdir")
+ 		return
+ 	}
+ 	tmp := s.file + ".tmp"
+ 	if err = os.WriteFile(tmp, b, 0o600); err != nil {
++		log.Warn().Err(err).Str("file", tmp).Msg("timeline cache write")
+ 		return
+ 	}
+ 	if err = os.Rename(tmp, s.file); err != nil {
+ 		_ = os.Remove(s.file)
+-		_ = os.Rename(tmp, s.file)
++		if err = os.Rename(tmp, s.file); err != nil {
++			log.Warn().Err(err).Str("file", s.file).Msg("timeline cache rename")
++		}
+ 	}
+ }
+ 
