@@ -137,9 +137,9 @@ async function s_mount() {
   const actionOpacity = await js(`getComputedStyle(document.querySelector('.card-actions button')).opacity`);
   record('小窗按钮常显', actionOpacity === '1', `opacity=${actionOpacity}`);
   await session.screenshot(resolve(SHOTS, '01-dashboard.png'));
-  // 引擎状态/版本在 78f4ff1 后移到 设置 → 其他，顶栏只留品牌/布局/添加。
+  // 引擎状态/版本在 78f4ff1 后移到设置，后续又拆到 设置 → 关于。
   await openSettings();
-  await clickTab('其他');
+  await clickTab('关于');
   await sleep(300);
   const drawer = await js(`document.querySelector('[data-testid="settings-drawer"]')?.textContent || ''`);
   record('挂载 / 引擎状态', drawer.includes('已连接') && /GO2RTC[^0-9]*1\.10\.0-verify/.test(drawer), (drawer.match(/GO2RTC[^|]{0,24}/) || [''])[0]);
@@ -579,10 +579,16 @@ async function s_copy() {
   await openSettings();
   await clickTab('其他');
   await sleep(300);
-  await js(`[...document.querySelectorAll('[data-testid="settings-drawer"] .link-btn')].find(b=>b.textContent.includes('verify'))?.click()`);
+  await js(`(() => {
+    const d = document.querySelector('[data-testid="settings-drawer"]');
+    const row = [...d.querySelectorAll('.settings-row')].find(r => r.querySelector('span')?.textContent.trim() === '当前账号');
+    row?.querySelector('.link-btn')?.click();
+  })()`);
   await sleep(600);
   const toast = await js(`document.querySelector('.toast-host')?.textContent || ''`);
   record('复制账号有反馈', toast.length > 0, toast);
+  await clickTab('关于');
+  await sleep(300);
   await js(`[...document.querySelectorAll('[data-testid="settings-drawer"] .link-btn')].find(b=>b.textContent.includes('复制诊断信息'))?.click()`);
   await sleep(1500);
   const manual = await js(`!!document.querySelector('.manual-copy')`);
@@ -787,7 +793,7 @@ async function s_update() {
   await resetMock(true);
   await seed();
   await openSettings();
-  await clickTab('其他');
+  await clickTab('关于');
   await sleep(300);
   const seq = await maxSeq();
   await clickText('[data-testid="settings-drawer"] button', '点击检查');
@@ -825,7 +831,7 @@ async function s_native_update() {
   await seed();
   record('安卓桥：启动静默检查', await js(`window.__nu.calls.includes('check:false')`));
   await openSettings();
-  await clickTab('其他');
+  await clickTab('关于');
   await sleep(400);
   record('安卓桥：初始显示点击检查', await js(`document.querySelector('[data-testid="settings-drawer"]').textContent.includes('点击检查')`));
   await clickText('[data-testid="settings-drawer"] button', '点击检查');

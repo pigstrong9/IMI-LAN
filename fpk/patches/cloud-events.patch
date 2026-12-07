@@ -1,9 +1,8 @@
 diff --git a/internal/xiaomi/events.go b/internal/xiaomi/events.go
 new file mode 100644
-index 0000000..e95d134
 --- /dev/null
 +++ b/internal/xiaomi/events.go
-@@ -0,0 +1,990 @@
+@@ -0,0 +1,1039 @@
 +package xiaomi
 +
 +import (
@@ -149,12 +148,40 @@ index 0000000..e95d134
 +	return patched
 +}
 +
-+func smartCameraHost(region, sub string) string {
++var smartCameraRegionRe = regexp.MustCompile(`^[a-z0-9-]{1,16}$`)
++
++// normalizeSmartCameraRegion keeps only plain region codes; anything that could
++// inject a host, port or path (dots, '@', '#', '/', ':') falls back to cn.
++func normalizeSmartCameraRegion(region string) string {
 +	r := strings.ToLower(strings.TrimSpace(region))
-+	if r != "" && r != "cn" {
++	if r == "" || !smartCameraRegionRe.MatchString(r) {
++		return "cn"
++	}
++	return r
++}
++
++func smartCameraHost(region, sub string) string {
++	r := normalizeSmartCameraRegion(region)
++	if r != "cn" {
 +		return "https://" + r + "." + sub + ".smartcamera.api.io.mi.com"
 +	}
 +	return "https://" + sub + ".smartcamera.api.io.mi.com"
++}
++
++// isSmartCameraURL reports whether rawURL is an HTTPS URL on Xiaomi's
++// SmartCamera cloud. Playlist key/segment URLs and signed API URLs may only be
++// contacted (and only receive session cookies) when this returns true.
++func isSmartCameraURL(rawURL string) bool {
++	u, err := url.Parse(rawURL)
++	if err != nil || u.Scheme != "https" || u.User != nil {
++		return false
++	}
++	if p := u.Port(); p != "" && p != "443" {
++		return false
++	}
++	host := strings.ToLower(u.Hostname())
++	return host == "smartcamera.api.io.mi.com" ||
++		strings.HasSuffix(host, ".smartcamera.api.io.mi.com")
 +}
 +
 +func isDoorbellModel(model string) bool {
@@ -256,6 +283,7 @@ index 0000000..e95d134
 +		http.Error(w, "missing id or did", http.StatusBadRequest)
 +		return
 +	}
++	region = normalizeSmartCameraRegion(region)
 +	days := 7
 +	if d, err := strconv.Atoi(q.Get("days")); err == nil && d >= 1 && d <= 30 {
 +		days = d
@@ -313,6 +341,9 @@ index 0000000..e95d134
 +			pageLimit = 1
 +		}
 +		ep := smartCameraHost(region, "business") + "/common/app/get/eventlist"
++		if !isSmartCameraURL(ep) {
++			return nil, fmt.Errorf("blocked upstream host")
++		}
 +		payload, _ := json.Marshal(map[string]any{
 +			"did":       did,
 +			"model":     model,
@@ -478,6 +509,7 @@ index 0000000..e95d134
 +		http.Error(w, "missing params", http.StatusBadRequest)
 +		return
 +	}
++	region = normalizeSmartCameraRegion(region)
 +
 +	cacheKey := did + ":" + fileID + ":" + stoID
 +	eventImgMu.Lock()
@@ -508,6 +540,10 @@ index 0000000..e95d134
 +	signedURL, _, err := cloud.SmartCameraSignedURL(ep, string(payload), true)
 +	if err != nil {
 +		http.Error(w, err.Error(), http.StatusInternalServerError)
++		return
++	}
++	if !isSmartCameraURL(signedURL) {
++		http.Error(w, "blocked upstream host", http.StatusBadGateway)
 +		return
 +	}
 +
@@ -620,6 +656,10 @@ index 0000000..e95d134
 +		http.Error(w, err.Error(), http.StatusInternalServerError)
 +		return
 +	}
++	if !isSmartCameraURL(signedURL) {
++		http.Error(w, "blocked upstream host", http.StatusBadGateway)
++		return
++	}
 +
 +	req, err := http.NewRequestWithContext(r.Context(), "GET", signedURL, nil)
 +	if err != nil {
@@ -665,7 +705,7 @@ index 0000000..e95d134
 +		}
 +		if strings.HasPrefix(line, "#EXT-X-KEY:") {
 +			m := m3u8KeyRe.FindStringSubmatch(line)
-+			if len(m) >= 2 {
++			if len(m) >= 2 && isSmartCameraURL(m[1]) {
 +				keyURI := m[1]
 +				if len(m) >= 3 && m[2] != "" {
 +					curIV, _ = hex.DecodeString(m[2])
@@ -693,7 +733,7 @@ index 0000000..e95d134
 +			}
 +			continue
 +		}
-+		if strings.HasPrefix(line, "https://") || strings.HasPrefix(line, "http://") {
++		if isSmartCameraURL(line) {
 +			tok := registerEventSegment(&cloudSegEntry{
 +				URL:       line,
 +				Key:       append([]byte(nil), curKey...),
@@ -759,6 +799,10 @@ index 0000000..e95d134
 +		http.Error(w, err.Error(), http.StatusInternalServerError)
 +		return
 +	}
++	if !isSmartCameraURL(signedURL) {
++		http.Error(w, "blocked upstream host", http.StatusBadGateway)
++		return
++	}
 +
 +	req, err := http.NewRequestWithContext(r.Context(), "GET", signedURL, nil)
 +	if err != nil {
@@ -802,7 +846,7 @@ index 0000000..e95d134
 +		}
 +		if strings.HasPrefix(line, "#EXT-X-KEY:") {
 +			m := m3u8KeyRe.FindStringSubmatch(line)
-+			if len(m) >= 2 {
++			if len(m) >= 2 && isSmartCameraURL(m[1]) {
 +				keyURI := m[1]
 +				if len(m) >= 3 && m[2] != "" {
 +					curIV, _ = hex.DecodeString(m[2])
@@ -825,7 +869,7 @@ index 0000000..e95d134
 +			// Omit EXT-X-KEY because /api/xiaomi/events/seg decrypts server-side to clean MP4.
 +			continue
 +		}
-+		if strings.HasPrefix(line, "https://") || strings.HasPrefix(line, "http://") {
++		if isSmartCameraURL(line) {
 +			tok := registerEventSegment(&cloudSegEntry{
 +				URL:       line,
 +				Key:       append([]byte(nil), curKey...),
@@ -915,6 +959,10 @@ index 0000000..e95d134
 +			http.Error(w, err.Error(), http.StatusBadGateway)
 +			return
 +		}
++		if !isSmartCameraURL(entry.URL) {
++			http.Error(w, "blocked upstream host", http.StatusBadGateway)
++			return
++		}
 +		req, err := http.NewRequest("GET", entry.URL, nil)
 +		if err != nil {
 +			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -996,10 +1044,9 @@ index 0000000..e95d134
 +}
 diff --git a/internal/xiaomi/events_test.go b/internal/xiaomi/events_test.go
 new file mode 100644
-index 0000000..7cd4201
 --- /dev/null
 +++ b/internal/xiaomi/events_test.go
-@@ -0,0 +1,95 @@
+@@ -0,0 +1,152 @@
 +package xiaomi
 +
 +import (
@@ -1093,6 +1140,63 @@ index 0000000..7cd4201
 +	// Truncated / malformed input must be safe.
 +	if got := patchMP4HEV1ToHVC1([]byte{0, 0, 0, 99, 'm', 'o', 'o', 'v'}); got != 0 {
 +		t.Fatalf("malformed input patched = %d, want 0", got)
++	}
++}
++
++func TestNormalizeSmartCameraRegion(t *testing.T) {
++	cases := map[string]string{
++		"":               "cn",
++		"cn":             "cn",
++		"CN":             "cn",
++		"sg":             "sg",
++		"us-east":        "us-east",
++		" evil.com:8443": "cn",
++		"sg.attacker":    "cn",
++		"a/b":            "cn",
++		"..":             "cn",
++		"a@b":            "cn",
++	}
++	for in, want := range cases {
++		if got := normalizeSmartCameraRegion(in); got != want {
++			t.Fatalf("normalizeSmartCameraRegion(%q) = %q, want %q", in, got, want)
++		}
++	}
++}
++
++func TestSmartCameraHostStaysOnVendorDomain(t *testing.T) {
++	for _, region := range []string{"", "cn", "sg", "evil.com:8443#", "a/../b", "evil.com@x"} {
++		host := smartCameraHost(region, "business")
++		if !isSmartCameraURL(host) {
++			t.Fatalf("smartCameraHost(%q) = %q, not an allowed vendor URL", region, host)
++		}
++	}
++}
++
++func TestIsSmartCameraURL(t *testing.T) {
++	allowed := []string{
++		"https://business.smartcamera.api.io.mi.com/common/app/m3u8",
++		"https://sg.app.processor.smartcamera.api.io.mi.com/common/app/play/v1/key?did=1",
++		"https://smartcamera.api.io.mi.com/x",
++		"https://BUSINESS.SmartCamera.api.io.mi.com/x",
++	}
++	for _, raw := range allowed {
++		if !isSmartCameraURL(raw) {
++			t.Fatalf("expected %q to be allowed", raw)
++		}
++	}
++	blocked := []string{
++		"",
++		"http://business.smartcamera.api.io.mi.com/x",
++		"https://evil.com/x",
++		"https://smartcamera.api.io.mi.com.evil.com/x",
++		"https://evil.com@business.smartcamera.api.io.mi.com/x",
++		"https://business.smartcamera.api.io.mi.com:8443/x",
++		"https://127.0.0.1/x",
++	}
++	for _, raw := range blocked {
++		if isSmartCameraURL(raw) {
++			t.Fatalf("expected %q to be blocked", raw)
++		}
 +	}
 +}
 diff --git a/internal/xiaomi/xiaomi.go b/internal/xiaomi/xiaomi.go

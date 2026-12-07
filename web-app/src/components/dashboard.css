@@ -191,8 +191,6 @@ body.is-electron .viewer { -webkit-app-region: no-drag; }
 .camera-grid {
   flex: 1; min-height: 0; width: 100%;
   box-sizing: border-box;
-  /* Room for the card's hover shadow; the grid clips at its padding edge. */
-  padding: 12px;
   /* The one place allowed to scroll: too many cameras for the window height. */
   overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
   display: grid; gap: 14px;

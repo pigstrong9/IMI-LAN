@@ -130,30 +130,74 @@ def patch_files() -> list[Path]:
     return ordered
 
 
+# Marker strings that must exist in the prepared tree after each patch is
+# applied. GNU patch exits 0 after skipping hunks in some cases (and git apply
+# outside a real repo silently skips ignored paths), so exit codes alone are
+# not proof that the engine is patched.
+PATCH_MARKERS: dict[str, tuple[str, ...]] = {
+    "xiaomi-login.patch": ("func NewCloudWithCredentials(",),
+    "android-webrtc-net.patch": ("type androidNet struct {",),
+    "xiaomi-control.patch": ("func sendStreamCommand(",),
+    "credential-redaction.patch": ("func restoreRedactedConfig(",),
+    "decode-inplace.patch": ("func DecodeInPlace(",),
+    "h265-compat.patch": ("func applyH265Tuning(",),
+    "sd-playback.patch": ("func defaultLookupPlayback(",),
+    "timeline-cache.patch": ("type timelineStore struct {",),
+    "timeline-cache2.patch": ('filepath.Base(filepath.Dir(appRoot)) == "@appcenter"',),
+    "cloud-events.patch": ("func isSmartCameraURL(",),
+}
+
+
+def find_patch_exe() -> str:
+    exe = shutil.which("patch")
+    if exe:
+        return exe
+    roots = [Path(r"C:/Program Files/Git"), Path(r"C:/Program Files (x86)/Git")]
+    git = shutil.which("git")
+    if git:
+        roots.insert(0, Path(git).resolve().parent.parent)
+    for root in roots:
+        cand = root / "usr" / "bin" / ("patch.exe" if os.name == "nt" else "patch")
+        if cand.is_file():
+            return str(cand)
+    die("patch executable not found; install Git for Windows (usr/bin/patch) "
+        "or add GNU patch to PATH")
+
+
+def verify_patches(src_dir: Path) -> None:
+    blob = "\n".join(
+        p.read_text(encoding="utf-8", errors="replace")
+        for p in src_dir.rglob("*.go")
+    )
+    for patch_file in patch_files():
+        text = patch_file.read_text(encoding="utf-8", errors="replace")
+        for line in text.splitlines():
+            if line.startswith("+++ b/"):
+                rel = line[6:].strip()
+                if not (src_dir / rel).is_file():
+                    die(f"{patch_file.name} did not create {rel} (patch skipped?)")
+        for marker in PATCH_MARKERS.get(patch_file.name, ()):
+            if marker not in blob:
+                die(f"{patch_file.name} did not apply: marker {marker!r} missing")
+
+
 def apply_patch(src_dir: Path) -> None:
     files = patch_files()
     if not files:
         die(f"no patch found in {FPK / 'patches'}")
+    patch_exe = find_patch_exe()
     env = os.environ.copy()
     env.setdefault("LC_ALL", "C")
     for patch_file in files:
-        applied = False
-        for cmd in (
-            ["patch", "-p1", "--forward", "--batch", "-i", str(patch_file)],
-            ["git", "apply", "-p1", "--whitespace=nowarn", str(patch_file)],
-        ):
-            exe = shutil.which(cmd[0])
-            if not exe:
-                continue
-            info(f"applying {patch_file.name} with {cmd[0]}")
-            res = subprocess.run([exe, *cmd[1:]], cwd=src_dir, env=env,
-                                 capture_output=True, text=True)
-            if res.returncode == 0:
-                applied = True
-                break
+        info(f"applying {patch_file.name} with {patch_exe}")
+        res = subprocess.run(
+            [patch_exe, "-p1", "--forward", "--batch", "-i", str(patch_file)],
+            cwd=src_dir, env=env, capture_output=True, text=True)
+        if res.returncode != 0:
             print(res.stdout, res.stderr, file=sys.stderr)
-        if not applied:
             die(f"could not apply {patch_file}")
+    verify_patches(src_dir)
+    info("patch verification ok")
 
 
 def go_env(goos: str = "linux", goarch: str = "amd64") -> dict[str, str]:
@@ -379,6 +423,7 @@ def main() -> None:
         src = BUILD / f"go2rtc-{GO2RTC_VERSION}" / f"go2rtc-{GO2RTC_VERSION}"
         if not src.is_dir():
             die(f"prepared source not found: {src} (run --prepare-only first)")
+        verify_patches(src)
         info(f"reusing {src}")
     else:
         src = extract_source(src_tar)
