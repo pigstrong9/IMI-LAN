@@ -18,6 +18,7 @@ const TABS = [
   { key: 'display', label: '显示' },
   { key: 'ptz', label: '云台' },
   { key: 'more', label: '其他' },
+  { key: 'about', label: '关于' },
 ];
 
 /**
@@ -268,7 +269,7 @@ export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, o
             <p className="muted small">只对支持云台的机型生效。</p>
           </>}
 
-          {tab === 'more' && <>
+          {tab === 'about' && <>
             <div className="settings-list">
               <div className="settings-row">
                 <span>检查更新</span>
@@ -313,6 +314,11 @@ export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, o
               <div className="settings-row"><span>引擎版本</span>
                 <button type="button" className="link-btn mono" onClick={() => copyText(String(state.engine || ''), toast)}>GO2RTC {state.engine || '—'}</button>
               </div>
+            </div>
+          </>}
+
+          {tab === 'more' && <>
+            <div className="settings-list">
               <div className="settings-row"><span>当前账号</span>
                 <button type="button" className="link-btn" onClick={() => copyText(state.user, toast)}>{maskUser(state.user)}</button>
               </div>
