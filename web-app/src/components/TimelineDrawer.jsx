@@ -377,7 +377,7 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
     <Drawer.Backdrop isOpen={isOpen} onOpenChange={handleOpenChange}>
       <Drawer.Content placement="bottom">
         <Drawer.Dialog
-          className="timeline-dialog h-[50dvh] max-h-[50dvh] p-4 sm:p-6"
+          className="timeline-dialog h-auto max-h-[50dvh] p-4 sm:p-6"
           aria-label={`回看 ${displayName || name || ''}`}
         >
           <Drawer.Handle />
@@ -443,11 +443,11 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
                       if (next) { setDay(String(next)); setDraft(null); }
                     }}
                     isDisabled={seekBusy}
-                    className="flex-wrap"
+                    className="timeline-days flex-wrap"
                     aria-label="选择日期"
                   >
                     {timeline.days.map((d) => (
-                      <ToggleButton key={d} id={d} className="min-h-11">
+                      <ToggleButton key={d} id={d} className="min-h-9">
                         {formatClock(d)}
                       </ToggleButton>
                     ))}
