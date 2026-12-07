@@ -1085,6 +1085,27 @@ async function s_tv() {
   await session.removeInitScript(initId);
 }
 
+async function s_events() {
+  await resetMock(true);
+  // Event/timeline entries are intentionally hidden in compact grids.
+  await seed({ layout: '1x1', gridLayout: '1x1' });
+  await sleep(400);
+  const btn = `document.querySelector('.camera-card button[aria-label="云端事件"]')`;
+  record('1 窗口卡片提供云端事件入口', await js(`!!${btn}`));
+  if (!(await js(`!!${btn}`))) return;
+  await js(`${btn}.click()`);
+  record('云端事件页打开', await session.waitFor(`!!document.querySelector('.event-page')`, 6000));
+  await sleep(700);
+  const rows = await js(`document.querySelectorAll('.event-row').length`);
+  record('云端事件列表渲染', rows >= 2, `rows=${rows}`);
+  await js(`document.querySelector('.event-row')?.click()`);
+  await sleep(900);
+  const clipReq = session.requests.some((r) => /\/api\/xiaomi\/events\/clip/.test(r.url || ''));
+  record('点击事件读取片段清单', clipReq);
+  await js(`document.querySelector('.event-page-close')?.click()`);
+  record('云端事件页可关闭', await session.waitFor(`!document.querySelector('.event-page')`, 4000));
+}
+
 const ONLY = (process.env.VERIFY_ONLY || '').split(',').map((s) => s.trim()).filter(Boolean);
 const scenarios = [
   ['mount', s_mount],
@@ -1116,6 +1137,7 @@ const scenarios = [
   ['reimport', s_reimport],
   ['update check', s_update],
   ['native update', s_native_update],
+  ['cloud events', s_events],
   ['dead controls', s_dead_controls],
   ['tv navigator', s_tv],
 ].filter(([name]) => !ONLY.length || ONLY.includes(name));

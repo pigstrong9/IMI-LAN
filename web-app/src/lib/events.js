@@ -159,12 +159,15 @@ export function loadEventThumb(url, signal) {
   return new Promise((resolve, reject) => {
     const job = { url, signal, resolve, reject, aborted: false, started: false };
     const onAbort = () => {
+      if (job.aborted) return;
       job.aborted = true;
       if (!job.started) {
         const i = thumbQueue.indexOf(job);
         if (i >= 0) thumbQueue.splice(i, 1);
-        reject(new DOMException('Aborted', 'AbortError'));
       }
+      // Settle the promise even when the fetch already started: otherwise
+      // callers that await the thumbnail hang forever after an abort.
+      reject(new DOMException('Aborted', 'AbortError'));
     };
     if (signal) {
       if (signal.aborted) { onAbort(); return; }

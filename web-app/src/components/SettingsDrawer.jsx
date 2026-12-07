@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Button, Switch } from '@heroui/react';
 import { useApp } from '../state/AppContext.jsx';
-import { HAS_SHELL, PREFER_SD } from '../lib/platform.js';
+import { HAS_SHELL, PREFER_SD, IS_PHONE } from '../lib/platform.js';
 import { copyText, maskUser } from '../lib/utils.js';
 import { appVersion, ISSUES_PAGE, openExternal, openReleases, PROJECT_PAGE } from '../lib/update.js';
 import {
@@ -346,6 +346,13 @@ export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, o
                   onChange={(v) => patch({ timelineAutoRefresh: v })} />
               </div>
               <p className="set-hint">开启后每 5 分钟刷新一次；默认关闭，仍可在回看里手动刷新。</p>
+              {!IS_PHONE && <>
+                <div className="settings-row"><span>界面缩放</span>
+                  <Seg label="界面缩放" value={String(s.uiScale || 0)} onChange={(v) => patch({ uiScale: Number(v) })}
+                    options={[['0', '自动'], ['1', '100%'], ['1.1', '110%'], ['1.15', '115%'], ['1.25', '125%']]} />
+                </div>
+                <p className="set-hint">自动：平板默认 115%，其它设备 100%；手动选择会整体放大文字、按钮、间距和画面。</p>
+              </>}
             </div>
             {state.gateway && !HAS_SHELL && (
               <Section title="访问密码" hint="修改后，其它已登录设备需要重新输入密码。">

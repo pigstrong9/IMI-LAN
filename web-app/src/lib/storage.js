@@ -36,6 +36,9 @@ export const DEFAULT_SETTINGS = {
   ptzStep: 1,
   setTab: 'display',
   timelineAutoRefresh: false,
+  // 0 = follow platform default (tablets get the CSS zoom in viewer.css).
+  // A positive number is applied as document.body.style.zoom by AppContext.
+  uiScale: 0,
 };
 
 export function initialSettings() {

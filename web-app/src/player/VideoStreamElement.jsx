@@ -19,6 +19,11 @@ function appAssetVersion() {
 }
 
 let loadPromise = null;
+
+// Owners of the global H.264-only flag (one entry per mounted video player).
+// video-rtc.js reads window.IMI_FORCE_H264 when negotiating codecs.
+const forceH264Owners = new Map();
+
 function ensureRegistered() {
   if (typeof customElements === 'undefined') return Promise.resolve();
   if (customElements.get('video-stream')) return Promise.resolve();
@@ -111,7 +116,14 @@ const VideoStreamElement = forwardRef(function VideoStreamElement(
   useEffect(() => {
     const host = hostRef.current;
     if (!host || !name || bgSleeping) return undefined;
-    if (media.includes('video')) window.IMI_FORCE_H264 = !!forceH264;
+    const owner = media.includes('video') ? {} : null;
+    if (owner) {
+      // Several players can be mounted at once; keep the global flag true
+      // while *any* of them needs the H.264-only codec list, and restore it
+      // when the last one goes away.
+      forceH264Owners.set(owner, !!forceH264);
+      window.IMI_FORCE_H264 = [...forceH264Owners.values()].some(Boolean);
+    }
 
     let cancelled = false;
 
@@ -231,6 +243,10 @@ const VideoStreamElement = forwardRef(function VideoStreamElement(
       cancelled = true;
       apiRef.current = null;
       elRef.current = null;
+      if (owner) {
+        forceH264Owners.delete(owner);
+        window.IMI_FORCE_H264 = [...forceH264Owners.values()].some(Boolean);
+      }
     };
     // Recreate the player when the stream identity, transport, media tracks,
     // background sleep state, or an explicit retry changes.

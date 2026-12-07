@@ -145,7 +145,8 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
       .then((data) => {
         if (!alive) return;
         const list = Array.isArray(data?.events) ? data.events : [];
-        const dayList = eventDayList(list).length ? eventDayList(list) : (Array.isArray(data?.days) ? data.days : []);
+        const fromEvents = eventDayList(list);
+        const dayList = fromEvents.length ? fromEvents : (Array.isArray(data?.days) ? data.days : []);
         setEvents(list);
         setDays(dayList);
         setLoad('ready');
@@ -267,6 +268,7 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
     // connections for the segment requests.
     stopVideo();
     clearSegmentCache();
+    const gen = loadSeqRef.current;
     setSelected(ev);
     setClip(null);
     setSegIndex(0);
@@ -278,13 +280,14 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
     try {
       const res = await fetch(ev.clip_url, { credentials: 'same-origin', cache: 'no-store' });
       const data = await res.json().catch(() => null);
+      if (gen !== loadSeqRef.current) return;
       if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
       if (!Array.isArray(data?.segments) || !data.segments.length) throw new Error('没有可播放的片段');
       setClip(data);
     } catch (err) {
-      setPlayerError(err.message || '片段加载失败');
+      if (gen === loadSeqRef.current) setPlayerError(err.message || '片段加载失败');
     } finally {
-      setClipBusy(false);
+      if (gen === loadSeqRef.current) setClipBusy(false);
     }
   }, [stopVideo, clearSegmentCache]);
 
@@ -320,16 +323,25 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
   );
 
   const togglePlay = useCallback(() => {
+    const v = videoRef.current;
     if (finished) {
       setFinished(false);
-      setSegIndex(0);
+      if (segIndex === 0) {
+        // The segment-loading effect won't rerun for a single-segment clip, so
+        // restart the same <video> directly instead of relying on state change.
+        if (v) {
+          try { v.currentTime = 0; } catch { /* noop */ }
+          v.play().catch(() => {});
+        }
+      } else {
+        setSegIndex(0);
+      }
       return;
     }
-    const v = videoRef.current;
     if (!v) return;
     if (v.paused) v.play().catch(() => {});
     else v.pause();
-  }, [finished]);
+  }, [finished, segIndex]);
 
   const toggleMute = useCallback(() => {
     const next = !muted;
