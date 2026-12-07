@@ -7,7 +7,6 @@ import {
   ProgressBar,
   Slider,
   Spinner,
-  Switch,
   ToggleButton,
   ToggleButtonGroup,
 } from '@heroui/react';
@@ -58,7 +57,7 @@ function segmentBox(seg, base) {
  * disabled, and the 1s position poll pauses so it cannot fight the seek.
  */
 export default function TimelineDrawer({ isOpen = false, onClose, name, displayName, onPlaybackChange }) {
-  const { state, dispatch } = useApp();
+  const { state } = useApp();
   const autoRefresh = !!state.settings.timelineAutoRefresh;
   const [load, setLoad] = useState('idle'); // idle | loading | ready | error
   const [timeline, setTimeline] = useState(null);
@@ -476,18 +475,6 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
                         ? `${Math.ceil(cooldownLeft / 1000)}s`
                         : '刷新'}
                   </Button>
-                  <Switch.Root
-                    size="sm"
-                    isSelected={autoRefresh}
-                    onChange={(selected) => dispatch({ type: 'settings', patch: { timelineAutoRefresh: !!selected } })}
-                    aria-label="自动刷新时间轴"
-                    data-testid="timeline-auto-refresh"
-                  >
-                    <Switch.Control>
-                      <Switch.Thumb />
-                    </Switch.Control>
-                    <Switch.Content>自动刷新</Switch.Content>
-                  </Switch.Root>
                 </div>
 
                 <div>

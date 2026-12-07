@@ -335,6 +335,11 @@ export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, o
                 <Toggle label="屏幕常亮" checked={s.keepScreen !== false}
                   onChange={(v) => patch({ keepScreen: v })} />
               </div>}
+              <div className="settings-row"><span>自动刷新回看时间轴</span>
+                <Toggle label="自动刷新回看时间轴" checked={!!s.timelineAutoRefresh}
+                  onChange={(v) => patch({ timelineAutoRefresh: v })} />
+              </div>
+              <p className="set-hint">开启后每 5 分钟刷新一次；默认关闭，仍可在回看里手动刷新。</p>
             </div>
             {state.gateway && !HAS_SHELL && (
               <Section title="访问密码" hint="修改后，其它已登录设备需要重新输入密码。">
