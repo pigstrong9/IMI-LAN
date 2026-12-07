@@ -79,6 +79,13 @@ SOFTWARE.
 - Kotlin 标准库与 Android Gradle Plugin（Apache-2.0）：仅用于构建 App 壳，运行时随 APK 附带 Kotlin 标准库。
 - Android 平台代码（Apache-2.0）：来自 Android SDK，不随本项目源码分发。
 
+## CamDeck（MIT，引擎补丁参考实现）
+
+- 项目：https://github.com/lovemelong1/CamDeck
+- 使用方式：其 go2rtc v1.10.0 补丁（`engine_patch/`）作为移植参考，按函数摘取后融合进本项目的 `fpk/patches/{credential-redaction,decode-inplace,h265-compat,sd-playback,cloud-events}.patch`；未包含其 Python 桌面端、登录实现或 iOS 端代码。
+- 版权：Copyright (c) 2026 CamDeck Contributors。
+- 许可证：MIT，文本同上面的 MIT 许可全文（Copyright 行以 CamDeck 的版权声明为准）。复制/派生的源码文件头保留其原始版权声明。
+
 ## CA 证书包（MPL-2.0）
 
 - 来源：Mozilla 的 CA 证书库，经 Python `certifi` 汇总。
