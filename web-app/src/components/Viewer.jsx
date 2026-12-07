@@ -561,7 +561,7 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
   };
 
   return (
-    <div className={`viewer${miniPlayer ? ' is-mini' : ''}${pipMode ? ' is-pip' : ''}`} role="dialog" aria-modal={miniPlayer ? 'false' : 'true'} aria-label={`查看 ${displayName}`} data-testid="viewer">
+    <div className={`viewer${miniPlayer ? ' is-mini' : ''}${pipMode ? ' is-pip' : ''}${timelineOpen ? ' timeline-open' : ''}`} role="dialog" aria-modal={miniPlayer ? 'false' : 'true'} aria-label={`查看 ${displayName}`} data-testid="viewer">
       <div
         ref={bindStage}
         className="viewer-stage"
@@ -644,7 +644,7 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
               </button>}
               {playbackCapable && (
                 <button type="button" title="回看 SD 卡录像" aria-label="回看 SD 卡录像" aria-pressed={timelineOpen}
-                  className={`timeline-entry${timelineOpen ? ' on' : ''}`} onClick={openTimeline}>
+                  className={`timeline-entry${timelineOpen ? ' on' : ''}`} onClick={timelineOpen ? closeTimeline : openTimeline}>
                   <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7"><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" strokeLinecap="round" /></svg>
                 </button>
               )}

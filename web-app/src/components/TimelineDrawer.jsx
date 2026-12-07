@@ -3,7 +3,6 @@ import {
   Alert,
   Button,
   Chip,
-  Drawer,
   ProgressBar,
   Slider,
   Spinner,
@@ -11,7 +10,6 @@ import {
   ToggleButtonGroup,
 } from '@heroui/react';
 import { useApp } from '../state/AppContext.jsx';
-import { getCardVideo } from '../lib/liveVideos.js';
 import {
   clampSeek,
   dayOf,
@@ -57,7 +55,7 @@ function segmentBox(seg, base) {
  * onChangeEnd). While a seek is in flight the slider and speed chips are
  * disabled, and the 1s position poll pauses so it cannot fight the seek.
  */
-export default function TimelineDrawer({ isOpen = false, onClose, name, displayName, onPlaybackChange, showPreview = false }) {
+export default function TimelineDrawer({ isOpen = false, onClose, name, displayName, onPlaybackChange }) {
   const { state } = useApp();
   const autoRefresh = !!state.settings.timelineAutoRefresh;
   const [load, setLoad] = useState('idle'); // idle | loading | ready | error
@@ -93,34 +91,17 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
   const pollRef = useRef(0);
   const reqIdRef = useRef(0);
   const fetchingRef = useRef(false);
-  const previewRef = useRef(null);
 
-  // 1-window card: mirror the live card video so the picture stays visible
-  // while the drawer covers the lower half of the card.
   useEffect(() => {
-    if (!isOpen || !showPreview || !name) return undefined;
-    const el = previewRef.current;
-    if (!el) return undefined;
-    let stream = null;
-    const timer = setTimeout(() => {
-      const card = getCardVideo(name);
-      if (!card) return;
-      try {
-        if (typeof card.captureStream === 'function') {
-          stream = card.captureStream();
-          el.srcObject = stream;
-          el.play?.().catch(() => {});
-        } else if (typeof MediaStream !== 'undefined' && card.srcObject instanceof MediaStream) {
-          el.srcObject = card.srcObject;
-        }
-      } catch { /* preview is best effort */ }
-    }, 300);
-    return () => {
-      clearTimeout(timer);
-      if (stream) stream.getTracks().forEach((t) => t.stop());
-      if (el) el.srcObject = null;
+    if (!isOpen) return undefined;
+    const onKey = (ev) => {
+      if (ev.key !== 'Escape') return;
+      ev.stopPropagation();
+      onClose?.();
     };
-  }, [isOpen, showPreview, name]);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [isOpen, onClose]);
 
   const isPlayback = !!position?.is_playback;
   const progressPct = progress.total > 0
@@ -398,33 +379,51 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
   const playheadPct = playheadTs ? positionToPercent(playheadTs, day) : null;
   const hasDays = !!timeline?.days?.length;
 
-  const handleOpenChange = (open) => {
-    if (!open) onClose?.();
-  };
+  if (!isOpen) return null;
 
   return (
-    <Drawer.Backdrop isOpen={isOpen} onOpenChange={handleOpenChange}>
-      <Drawer.Content placement="bottom">
-        <Drawer.Dialog
-          className="timeline-dialog h-auto max-h-[50dvh] p-4 sm:p-6"
-          aria-label={`回看 ${displayName || name || ''}`}
-        >
-          <Drawer.Handle />
-          <Drawer.CloseTrigger className="min-h-11 min-w-11" />
-          <Drawer.Header>
-            <Drawer.Heading className="flex items-center gap-2 pr-10">
-              <span>回看</span>
-              {displayName && <span className="truncate text-sm font-normal text-muted">{displayName}</span>}
-            </Drawer.Heading>
-          </Drawer.Header>
+    <section
+      className="timeline-panel"
+      role="region"
+      aria-label={`回看 ${displayName || name || ''}`}
+    >
+      <header className="timeline-panel-head">
+        <div className="timeline-panel-title">
+          <span>回看</span>
+          {displayName && <b>{displayName}</b>}
+        </div>
+        <div className="timeline-panel-actions">
+          <Button
+            size="sm"
+            variant={isPlayback ? 'primary' : 'secondary'}
+            className="min-h-8"
+            isDisabled={!isPlayback || seekBusy}
+            onPress={backToLive}
+            data-testid="timeline-live"
+          >
+            实时
+          </Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            className="min-h-8"
+            isDisabled={!canRefresh}
+            onPress={() => loadTimeline({ refresh: true })}
+            data-testid="timeline-refresh"
+          >
+            {fetchingTimeline || refreshing
+              ? '刷新中…'
+              : cooldownLeft > 0
+                ? `${Math.ceil(cooldownLeft / 1000)}s`
+                : '刷新'}
+          </Button>
+          <button type="button" className="timeline-close" aria-label="关闭回看" title="关闭回看" onClick={onClose}>
+            ×
+          </button>
+        </div>
+      </header>
 
-          <Drawer.Body className="flex flex-col gap-3 overflow-y-auto">
-            {showPreview && (
-              <div className="timeline-preview-wrap">
-                <video ref={previewRef} className="timeline-preview" muted autoPlay playsInline />
-                <span className="timeline-preview-label">{isPlayback ? '回放预览' : '实时预览'}</span>
-              </div>
-            )}
+      <div className="timeline-panel-body">
             {(load === 'loading' || refreshing) && (
               <div className="timeline-progress" data-testid="timeline-progress">
                 <ProgressBar.Root
@@ -468,7 +467,7 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
 
             {load === 'ready' && hasDays && (
               <>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="timeline-days-row">
                   <ToggleButtonGroup
                     selectionMode="single"
                     disallowEmptySelection
@@ -478,7 +477,7 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
                       if (next) { setDay(String(next)); setDraft(null); }
                     }}
                     isDisabled={seekBusy}
-                    className="timeline-days flex-wrap"
+                    className="timeline-days"
                     aria-label="选择日期"
                   >
                     {timeline.days.map((d) => (
@@ -487,29 +486,6 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
                       </ToggleButton>
                     ))}
                   </ToggleButtonGroup>
-                  <Button
-                    className="ms-auto min-h-11"
-                    variant={isPlayback ? 'primary' : 'secondary'}
-                    isDisabled={!isPlayback || seekBusy}
-                    onPress={backToLive}
-                    data-testid="timeline-live"
-                  >
-                    实时
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    className="min-h-11"
-                    isDisabled={!canRefresh}
-                    onPress={() => loadTimeline({ refresh: true })}
-                    data-testid="timeline-refresh"
-                  >
-                    {fetchingTimeline || refreshing
-                      ? '刷新中…'
-                      : cooldownLeft > 0
-                        ? `${Math.ceil(cooldownLeft / 1000)}s`
-                        : '刷新'}
-                  </Button>
                 </div>
 
                 <div>
@@ -591,6 +567,7 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
                     onSelectionChange={changeSpeed}
                     isDisabled={seekBusy}
                     aria-label="回放倍速"
+                    className="timeline-speed"
                   >
                     {SPEEDS.map((sp) => (
                       <ToggleButton key={sp} id={String(sp)} className="min-h-11 min-w-14">
@@ -645,9 +622,7 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
                 )}
               </>
             )}
-          </Drawer.Body>
-        </Drawer.Dialog>
-      </Drawer.Content>
-    </Drawer.Backdrop>
+      </div>
+    </section>
   );
 }

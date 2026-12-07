@@ -587,16 +587,14 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
         />,
         document.body,
       )}
-      {timelineCapable && createPortal(
+      {timelineCapable && (
         <TimelineDrawer
           isOpen={timelineOpen}
           onClose={closeCardTimeline}
           name={camera.name}
           displayName={displayName}
           onPlaybackChange={setTimelinePlayback}
-          showPreview
-        />,
-        document.body,
+        />
       )}
       {eventCapable && createPortal(
         <EventDrawer
