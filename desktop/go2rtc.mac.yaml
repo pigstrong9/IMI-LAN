@@ -6,8 +6,10 @@
 api:
   listen: "127.0.0.1:19840"
   static_dir: "web"
-  # 允许任意 Origin 的 WS 握手；引擎仅监听回环，桌面端由 Electron 隔离。
-  origin: "*"
+  # 不要在这里开 origin: "*"。go2rtc 1.10.0 见到它就给整个 HTTP API 挂上
+  # Access-Control-Allow-Origin: *，而 /api/config 直接返回本文件原文（含 xiaomi
+  # 段的令牌），等于把它们暴露给用户访问的任意网页（Safari/Firefox 没有 PNA 兜底）。
+  # 桌面端是纯同源：Electron 打开的就是 127.0.0.1:19840，默认同源校验本来就通。
 
 rtsp:
   listen: "127.0.0.1:8554"

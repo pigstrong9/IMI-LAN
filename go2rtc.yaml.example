@@ -1,9 +1,10 @@
 api:
   listen: "127.0.0.1:19840"
   static_dir: "web"
-  # 允许任意 Origin 的 WS 握手：经网关/反代后浏览器 Origin 与 Host 不一致，
-  # go2rtc 默认同源校验会拒绝 /api/ws（表现为无码率）。引擎仅监听回环，安全边界由网关保证。
-  origin: "*"
+  # 同源校验保持默认（开启）。经网关/反代后浏览器 Origin 与 Host 不一致的问题由
+  # 网关的 wsOriginGuard 处理（fpk/gateway/main.go），不要在这里开 origin: "*"：
+  # 那会给整个 HTTP API 挂上 Access-Control-Allow-Origin: *，把 /api/config
+  # （含令牌原文）暴露给浏览器里任意网页。
 
 rtsp:
   listen: "127.0.0.1:8554"

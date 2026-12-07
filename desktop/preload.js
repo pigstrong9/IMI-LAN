@@ -4,10 +4,12 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('IMIWin', {
   isMac: process.platform === 'darwin',
+  platform: process.platform,
   minimize: () => ipcRenderer.send('win:minimize'),
   maximize: () => ipcRenderer.send('win:maximize'),
   close: () => ipcRenderer.send('win:close'),
   isMaximized: () => ipcRenderer.invoke('win:isMaximized'),
+  repairFirewall: () => ipcRenderer.invoke('win:repairFirewall'),
   onMaximized: (cb) => {
     ipcRenderer.on('win:maximized', (_ev, value) => cb(!!value));
     return () => ipcRenderer.removeAllListeners('win:maximized');

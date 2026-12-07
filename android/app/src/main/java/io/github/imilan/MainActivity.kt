@@ -3,6 +3,7 @@ package io.github.imilan
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.PictureInPictureParams
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
@@ -18,6 +19,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import android.util.Rational
 import android.view.InputDevice
 import android.view.View
 import android.view.ViewGroup
@@ -494,6 +496,54 @@ class MainActivity : Activity() {
         web.evaluateJavascript("window.dispatchEvent(new Event('imi-native-update'))", null)
     }
 
+    /**
+     * 系统级画中画。@JavascriptInterface 的方法跑在 WebView 的 JavaBridge 线程上，
+     * 而 enterPictureInPictureMode() 必须回到主线程调用。
+     *
+     * 这里**不能**等结果：所有 JS 桥调用都排在这一条线程上（更新进度轮询、全屏、
+     * 下载分片），阻塞一次就是整体卡顿；主线程正好忙时还会误判成「不支持」。
+     * 改成排队执行 + 事件回报：成功后由 onPictureInPictureModeChanged(true) 的
+     * imi-pip 事件确认，失败立刻发 imi-pip-unavailable，网页据此回退到应用内小窗。
+     */
+    private fun requestPip() {
+        runOnUiThread {
+            if (destroyed) return@runOnUiThread
+            if (doEnterPip()) return@runOnUiThread
+            if (destroyed || !::web.isInitialized) return@runOnUiThread
+            web.evaluateJavascript(
+                "window.dispatchEvent(new Event('imi-pip-unavailable'))",
+                null,
+            )
+        }
+    }
+
+    private fun doEnterPip(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        if (!packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) return false
+        return try {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(16, 9))
+                .build()
+            enterPictureInPictureMode(params)
+        } catch (t: Throwable) {
+            Log.w("IMI-Main", "enterPip failed", t)
+            false
+        }
+    }
+
+    /**
+     * 系统小窗状态变化（用户放大回全屏、或按 X 关掉小窗）。
+     * 网页据此收起/恢复查看器上层的工具栏；PiP 里只留画面。
+     */
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (destroyed || !::web.isInitialized) return
+        web.evaluateJavascript(
+            "window.dispatchEvent(new CustomEvent('imi-pip',{detail:$isInPictureInPictureMode}))",
+            null,
+        )
+    }
+
     private fun askNotificationPermission() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
         if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
@@ -518,7 +568,10 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
-        web.onPause()
+        // 进系统小窗时 Activity 会 onPause，但画面仍然可见。这时若照常
+        // web.onPause()，WebView 会停掉渲染和 JS 定时器，小窗里只剩黑屏
+        // （真机实测：PiP 窗口、标题和 LIVE 都在，画面全黑）。
+        if (!isInPictureInPictureMode) web.onPause()
         super.onPause()
     }
 
@@ -726,6 +779,15 @@ class MainActivity : Activity() {
             chromeDark = night
             runOnUiThread { applyDarkChrome(night) }
         }
+
+        /**
+         * 系统级画中画（安卓 WebView 不支持 web 的 Picture-in-Picture API，
+         * document.pictureInPictureEnabled 恒为 false，只能走 Activity 这条路）。
+         * 不返回结果、也不阻塞：成功走 imi-pip 事件，失败走 imi-pip-unavailable，
+         * 网页据此收起工具栏或回退到应用内小窗（见 requestPip 的注释）。
+         */
+        @JavascriptInterface
+        fun enterPip() = requestPip()
     }
 
     /**

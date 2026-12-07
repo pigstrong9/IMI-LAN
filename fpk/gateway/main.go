@@ -414,6 +414,54 @@ func (t basicAuthTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	return t.base.RoundTrip(r)
 }
 
+// isWSUpgrade 判断这是不是一个 WebSocket 升级请求。
+func isWSUpgrade(r *http.Request) bool {
+	return strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
+}
+
+// wsOriginTrusted 判断一个 WS 握手的 Origin 能否安全地归一到入站 Host。
+//
+// go2rtc 的 /api/ws 要求 Origin 的 host 等于 Host，经 fnOS 反代或外部门户转发后
+// 两者必然不一致，所以网关必须改写。但「无条件改写」等于替所有来源关掉引擎的同源
+// 校验：用户正在浏览的别的网站也能直连本网关建立 WS（经典 CSWSH）。目前只有 cookie
+// 的 SameSite=Lax 在兜底，一旦改成 None 就被击穿。
+//
+// 收紧规则（只认能证明「前面还有一跳反代」的请求）：
+//   - 带任何 X-Forwarded-*/Forwarded —— 浏览器给 WS 握手加不了自定义头，
+//     直连的跨站握手带不上这些头，所以有头就说明经过反代；
+//   - 或者 Origin 为空（非浏览器客户端，本来没有同源语义）；
+//   - 或者 Origin 的 host 已经等于入站 Host（本来就是同源）。
+func wsOriginTrusted(r *http.Request) bool {
+	for _, h := range []string{"X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-For", "Forwarded"} {
+		if r.Header.Get(h) != "" {
+			return true
+		}
+	}
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
+}
+
+// wsOriginGuard 在转发前挡掉直连的跨站 WS 握手（见 wsOriginTrusted）。
+// 放在这张网里而不是只依赖 Director，是因为 Director 没法返回错误、只能改写请求；
+// 拒绝必须发生在转发之前，才不会被当成一次正常的上游连接。
+func wsOriginGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isWSUpgrade(r) && !wsOriginTrusted(r) {
+			log.Printf("reject cross-site ws: host=%q origin=%q", r.Host, r.Header.Get("Origin"))
+			http.Error(w, "跨站 WebSocket 被拒绝", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // flush 语义：-1 = 每次 write 立即刷（流式），0 = 交给标准库默认节奏。
 func newProxy(raw, user, pass string, flush time.Duration) *httputil.ReverseProxy {
 	target, err := url.Parse(raw)
@@ -426,18 +474,20 @@ func newProxy(raw, user, pass string, flush time.Duration) *httputil.ReverseProx
 	// 否则拒绝握手（"request origin not allowed by Upgrader.CheckOrigin"）。
 	// 经 fnOS 反代或外部门户转发后，浏览器 Origin 是外层域名，Host 被改成网关域名，
 	// 两者必然不一致。网关侧已有密码鉴权，这里把 WS 请求的 Origin 归一到入站 Host，
-	// 让 go2rtc 的同源判断通过；只对升级为 WebSocket 的请求动手，不影响普通 API。
+	// 让 go2rtc 的同源判断通过；只对升级为 WebSocket、且 wsOriginTrusted 认可的
+	// 请求动手，不影响普通 API。
 	baseDirector := proxy.Director
 	proxy.Director = func(req *http.Request) {
 		baseDirector(req)
-		if strings.EqualFold(req.Header.Get("Upgrade"), "websocket") {
-			host := req.Host
-			if host == "" {
-				host = req.URL.Host
-			}
-			if host != "" {
-				req.Header.Set("Origin", "http://"+host)
-			}
+		if !isWSUpgrade(req) || !wsOriginTrusted(req) {
+			return
+		}
+		host := req.Host
+		if host == "" {
+			host = req.URL.Host
+		}
+		if host != "" {
+			req.Header.Set("Origin", "http://"+host)
 		}
 	}
 
@@ -506,10 +556,12 @@ func main() {
 
 	go2rtcProxy := newProxy(*go2rtcAddr, *go2rtcUser, *go2rtcPass, 0)
 	streamProxy := newProxy(*go2rtcAddr, *go2rtcUser, *go2rtcPass, -1)
+	// 流路径里有 /api/ws：直连的跨站握手在转发前就被挡掉（wsOriginGuard）。
+	streamHandler := wsOriginGuard(streamProxy)
 	helperProxy := newProxy(*helperAddr, "", "", 0)
 	apiRouter := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isStreamPath(r.URL.Path) {
-			streamProxy.ServeHTTP(w, r)
+			streamHandler.ServeHTTP(w, r)
 			return
 		}
 		go2rtcProxy.ServeHTTP(w, r)
@@ -546,6 +598,17 @@ func main() {
 	mux.HandleFunc("/__imi/password", passwordHandler)
 	mux.Handle("/api", apiRouter)
 	mux.Handle("/api/", apiRouter)
+
+	// 诊断日志接口：不依赖 -qr/-config，任何网关模式都能返回网关日志尾部，
+	// 供「复制诊断信息」定位云端设备列表 5xx（该文件不在 go2rtc 的 /api/log 里）。
+	logSvc := &qrService{configPath: *configPath}
+	if *logDir != "" {
+		logSvc.logPath = filepath.Join(*logDir, "qr-login.log")
+	} else if *configPath != "" {
+		logSvc.logPath = filepath.Join(filepath.Dir(*configPath), "qr-login.log")
+	}
+	logSvc.registerLog(mux)
+
 	var qr *qrService
 	if *enableQR {
 		qrLog := *logDir

@@ -45,3 +45,11 @@ test('超时仍是 E-201，不误判为凭据失效', () => {
   assert.equal(info.code, 'E-201');
   assert.equal(isAuthExpired(info), false);
 });
+
+test('设备 P2P 失效归类为 E-206，不坠入 E-200', () => {
+  const raw = 'streams: xiaomi: no p2pid allocated, please reboot device';
+  const info = explainStreamError(raw);
+  assert.equal(info.code, 'E-206');
+  assert.equal(isAuthExpired(info), false);
+  assert.match(info.steps.join(' '), /断电|重新上电/);
+});

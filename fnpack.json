@@ -98,6 +98,17 @@
               "size": 11590121
             }
           }
+        },
+        "2.1.4": {
+          "updated_at": "2026-12-06T11:22:49+08:00",
+          "changelog": "Windows 安装时自动写入防火墙规则（专用/公用网络都能出画面），E-201 帮助与托盘新增「修复网络权限」，覆盖安装不再重复弹 UAC；新增安卓系统级画中画，小窗不再黑屏；首次启动默认全部摄像头 + 四窗口，移动端改用真实设备宽度并修正安全区；移除 api.origin \"*\" 并把网关 WS Origin 校验收紧为白名单式，避免配置文件里的令牌被任意网页读取。",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/pigstrong9/IMI-LAN/releases/download/v2.1.4/imi-lan_2.1.4_x86.fpk",
+              "sha256": "35c98c4fe01d28cd6d6cd6621e916a5d95de06760d6c0a0f85c164a826f967f6",
+              "size": 11595751
+            }
+          }
         }
       }
     }

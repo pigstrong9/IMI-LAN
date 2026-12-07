@@ -260,10 +260,13 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
       return () => { clearTimeout(slowTimer); clearTimeout(t); };
     }
     setSlow(false);
+    // 帮助弹窗打开时暂停自动重试：retry() 会关闭弹窗，用户正在看 E-201
+    // 的修复入口时不能被定时器抢走。关掉弹窗后 effect 重跑，重试继续。
+    if (helpOpen) return undefined;
     const delay = Math.min(30000, 5000 * 2 ** Math.min(attempt, 3));
     const t = setTimeout(retry, delay);
     return () => clearTimeout(t);
-  }, [status, attempt, retry, paused]);
+  }, [status, attempt, retry, paused, helpOpen]);
 
   // Reset the local state whenever a new player instance is created.
   useEffect(() => {
@@ -363,6 +366,11 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
     },
   } : {};
 
+  // Wall mode must always show the complete frame. Cropping a tile hides exactly
+  // what the wall exists to show, so it is exempt from the `display: fill` mode
+  // (previously `&& !wall` forced cover and every tile was centre-cropped).
+  const containMedia = wall || state.settings.display === 'fit';
+
   return (
     <article className={`camera-card${status === 'live' ? ' live' : ''}${paused ? ' paused' : ''}`} data-name={camera.name}>
       <div ref={zoomSurfaceRef} className="card-media" {...tvMedia} onDoubleClick={openFromSurface}
@@ -378,7 +386,7 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
               forceH264={forceH264}
               muted={elementMuted}
               visibilityCheck={state.settings.keepAlive === false}
-              contain={state.settings.display === 'fit' && !wall}
+              contain={containMedia}
               reloadKey={`${attempt}:${state.reloadEpoch || 0}`}
               onStatus={handleStatus}
               onMode={handleMode}
