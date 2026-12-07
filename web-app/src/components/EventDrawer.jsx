@@ -1,0 +1,271 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Alert, Button, Chip, Drawer, Spinner, ToggleButton, ToggleButtonGroup } from '@heroui/react';
+import {
+  clipSegmentUrls,
+  eventClock,
+  eventDayList,
+  eventDuration,
+  eventLabel,
+  fetchEvents,
+  supportsHevc,
+} from '../lib/events.js';
+import './events.css';
+
+/**
+ * Xiaomi cloud event drawer: event list/grid, thumbnails and clip playback.
+ * Clips come from the engine as short MP4 segments. Browsers without HEVC
+ * (Edge/Chrome on Windows) request `codec=h264`; the engine transcodes each
+ * segment server-side.
+ */
+export default function EventDrawer({ isOpen = false, onClose, name, displayName, userID, region, meta }) {
+  const did = String(meta?.did || '');
+  const model = String(meta?.model || '');
+  const [load, setLoad] = useState('idle'); // idle|loading|ready|error
+  const [events, setEvents] = useState([]);
+  const [days, setDays] = useState([]);
+  const [day, setDay] = useState('');
+  const [error, setError] = useState(null);
+  const [reloadSeq, setReloadSeq] = useState(0);
+
+  const [selected, setSelected] = useState(null);
+  const [clip, setClip] = useState(null);
+  const [segIndex, setSegIndex] = useState(0);
+  const [clipBusy, setClipBusy] = useState(false);
+  const [playerError, setPlayerError] = useState('');
+  const videoRef = useRef(null);
+
+  const hevc = useMemo(() => supportsHevc(), []);
+
+  const stopVideo = useCallback(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    try { v.pause(); } catch { /* noop */ }
+    v.removeAttribute('src');
+    try { v.load(); } catch { /* noop */ }
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen || !userID || !did) return undefined;
+    let alive = true;
+    setLoad('loading');
+    setEvents([]);
+    setDays([]);
+    setDay('');
+    setError(null);
+    setSelected(null);
+    setClip(null);
+    setSegIndex(0);
+    setClipBusy(false);
+    setPlayerError('');
+    stopVideo();
+
+    fetchEvents({ id: userID, region, did, model, days: 7 })
+      .then((data) => {
+        if (!alive) return;
+        const list = Array.isArray(data?.events) ? data.events : [];
+        const dayList = eventDayList(list).length ? eventDayList(list) : (Array.isArray(data?.days) ? data.days : []);
+        setEvents(list);
+        setDays(dayList);
+        setDay(dayList[0] || '');
+        setLoad('ready');
+      })
+      .catch((err) => {
+        if (!alive) return;
+        setError(err);
+        setLoad('error');
+      });
+
+    return () => {
+      alive = false;
+      stopVideo();
+    };
+  }, [isOpen, userID, region, did, model, reloadSeq, stopVideo]);
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    return () => {
+      stopVideo();
+      setSelected(null);
+      setClip(null);
+    };
+  }, [isOpen, stopVideo]);
+
+  const segments = useMemo(
+    () => (clip ? clipSegmentUrls(clip, hevc ? '' : 'h264') : []),
+    [clip, hevc],
+  );
+
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v || !selected || !segments.length) return;
+    v.src = segments[segIndex] || '';
+    v.load();
+    v.play().catch(() => {});
+  }, [selected, segments, segIndex]);
+
+  const openEvent = useCallback(async (ev) => {
+    if (!ev?.clip_url) return;
+    setSelected(ev);
+    setClip(null);
+    setSegIndex(0);
+    setPlayerError('');
+    setClipBusy(true);
+    try {
+      const res = await fetch(ev.clip_url, { credentials: 'same-origin', cache: 'no-store' });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+      if (!Array.isArray(data?.segments) || !data.segments.length) throw new Error('没有可播放的片段');
+      setClip(data);
+    } catch (err) {
+      setPlayerError(err.message || '片段加载失败');
+    } finally {
+      setClipBusy(false);
+    }
+  }, []);
+
+  const backToList = useCallback(() => {
+    stopVideo();
+    setSelected(null);
+    setClip(null);
+    setSegIndex(0);
+    setPlayerError('');
+  }, [stopVideo]);
+
+  const onSegmentEnded = useCallback(() => {
+    setSegIndex((i) => {
+      if (i + 1 < segments.length) return i + 1;
+      return i;
+    });
+  }, [segments.length]);
+
+  const dayEvents = useMemo(
+    () => events.filter((ev) => ev.day === day),
+    [events, day],
+  );
+
+  const handleOpenChange = (open) => {
+    if (!open) onClose?.();
+  };
+
+  return (
+    <Drawer.Backdrop isOpen={isOpen} onOpenChange={handleOpenChange}>
+      <Drawer.Content placement="bottom">
+        <Drawer.Dialog className="event-dialog" aria-label={`云端事件 ${displayName || name || ''}`}>
+          <Drawer.Handle />
+          <Drawer.CloseTrigger className="min-h-11 min-w-11" />
+          <Drawer.Header>
+            <Drawer.Heading className="flex items-center gap-2 pr-10">
+              <span>云端事件</span>
+              {displayName && <span className="truncate text-sm font-normal text-muted">{displayName}</span>}
+            </Drawer.Heading>
+          </Drawer.Header>
+
+          <Drawer.Body className="flex flex-col gap-3 overflow-y-auto">
+            {load === 'loading' && (
+              <div className="event-loading"><Spinner color="accent" /><span>正在读取云端事件…</span></div>
+            )}
+
+            {load === 'error' && (
+              <Alert status="danger">
+                <Alert.Indicator />
+                <Alert.Content>
+                  <Alert.Title>事件读取失败</Alert.Title>
+                  <Alert.Description>{error?.message || '请稍后再试'}</Alert.Description>
+                </Alert.Content>
+                <Button size="sm" variant="secondary" onPress={() => setReloadSeq((n) => n + 1)}>重试</Button>
+              </Alert>
+            )}
+
+            {load === 'ready' && !events.length && (
+              <Alert status="warning">
+                <Alert.Indicator />
+                <Alert.Content>
+                  <Alert.Title>最近没有云端事件</Alert.Title>
+                  <Alert.Description>可尝试在米家中开启事件录像/消息提醒。</Alert.Description>
+                </Alert.Content>
+              </Alert>
+            )}
+
+            {load === 'ready' && events.length > 0 && (
+              <>
+                {selected ? (
+                  <div className="event-player">
+                    <video
+                      ref={videoRef}
+                      controls
+                      autoPlay
+                      playsInline
+                      muted
+                      onEnded={onSegmentEnded}
+                      onError={() => setPlayerError(hevc ? '片段加载失败' : '当前设备不支持 HEVC，且服务端转码不可用')}
+                    />
+                    <div className="event-player-bar">
+                      <div className="event-player-meta">
+                        <b>{eventLabel(selected)}</b>
+                        <span>{selected.day} {eventClock(selected)} · {eventDuration(selected)}</span>
+                      </div>
+                      <Button size="sm" variant="secondary" className="min-h-10" onPress={backToList}>返回列表</Button>
+                    </div>
+                    {clipBusy && <div className="event-loading small"><Spinner size="sm" color="accent" />正在解密片段…</div>}
+                    {playerError && (
+                      <Alert status="warning" className="mt-2">
+                        <Alert.Indicator />
+                        <Alert.Content>
+                          <Alert.Title>无法播放</Alert.Title>
+                          <Alert.Description>{playerError}</Alert.Description>
+                        </Alert.Content>
+                      </Alert>
+                    )}
+                  </div>
+                ) : (
+                  <>
+                    {days.length > 0 && (
+                      <ToggleButtonGroup
+                        selectionMode="single"
+                        disallowEmptySelection
+                        selectedKeys={[day]}
+                        onSelectionChange={(keys) => {
+                          const next = [...keys][0];
+                          if (next) setDay(String(next));
+                        }}
+                        aria-label="事件日期"
+                        className="flex-wrap"
+                      >
+                        {days.map((d) => (
+                          <ToggleButton key={d} id={d} className="min-h-9">
+                            {d.slice(5).replace('-', '/')}
+                          </ToggleButton>
+                        ))}
+                      </ToggleButtonGroup>
+                    )}
+
+                    <div className="event-grid">
+                      {dayEvents.map((ev) => (
+                        <button key={ev.file_id} type="button" className="event-card" onClick={() => openEvent(ev)}>
+                          <span className="event-thumb">
+                            {ev.img_url
+                              ? <img src={ev.img_url} loading="lazy" alt="" />
+                              : <span className="event-thumb-empty" />}
+                          </span>
+                          <span className="event-card-row">
+                            <span className="event-card-time">{eventClock(ev)}</span>
+                            {ev.is_alarm && <Chip size="sm" color="danger" variant="soft">告警</Chip>}
+                          </span>
+                          <span className="event-card-label">{eventLabel(ev)}</span>
+                          <span className="event-card-duration">{eventDuration(ev)}</span>
+                        </button>
+                      ))}
+                    </div>
+                    {!dayEvents.length && (
+                      <p className="set-hint">这一天没有事件，切到其他日期看看。</p>
+                    )}
+                  </>
+                )}
+              </>
+            )}
+          </Drawer.Body>
+        </Drawer.Dialog>
+      </Drawer.Content>
+    </Drawer.Backdrop>
+  );
+}

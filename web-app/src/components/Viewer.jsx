@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import VideoStreamElement, { pickPlayerMode } from '../player/VideoStreamElement.jsx';
 import PtzPad from './PtzPad.jsx';
 import TimelineDrawer from './TimelineDrawer.jsx';
+import EventDrawer from './EventDrawer.jsx';
 import { goLive, isPlaybackCapable, fetchTimeline } from '../lib/playback.js';
 import { IS_TAURI, IS_PHONE, IS_TV, HAS_SHELL, setNativeFullscreen, exitWebFullscreen, requestWebFullscreen, holdLandscape } from '../lib/platform.js';
 import { snapshot, download, safeFile, stamp } from '../lib/utils.js';
@@ -70,6 +71,7 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
   // SD-card playback (design §6.3): the drawer owns the timeline, Viewer owns
   // the open flag and the "back to live" handshake on close/switch.
   const [timelineOpen, setTimelineOpen] = useState(false);
+  const [eventsOpen, setEventsOpen] = useState(false);
   const [timelinePlayback, setTimelinePlayback] = useState(false);
   const timelineNameRef = useRef('');
   const timelinePlaybackRef = useRef(false);
@@ -128,6 +130,9 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
 
   // SD-card playback entry: only Xiaomi MISS streams expose a timeline.
   const playbackCapable = !demo && !!camera && isPlaybackCapable(camera, state.meta[camera?.name]);
+  const cloudMeta = camera ? state.meta[camera.name] : null;
+  // Cloud events need the Xiaomi account (user/region) and a camera did/model.
+  const cloudCapable = !demo && !!camera && !!state.user && !!state.region && !!cloudMeta?.did;
 
   // Optional background timeline refresh while the viewer is open but the
   // timeline drawer is closed. The drawer runs its own timer when open; the
@@ -156,9 +161,15 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
     setTimelineOpen(false);
   }, [returnTimelineToLive]);
   const openTimeline = useCallback(() => {
+    setEventsOpen(false);
     timelineNameRef.current = camera?.name || '';
     setTimelineOpen(true);
   }, [camera?.name]);
+  const closeEvents = useCallback(() => setEventsOpen(false), []);
+  const openEvents = useCallback(() => {
+    closeTimeline();
+    setEventsOpen(true);
+  }, [closeTimeline]);
 
   // Viewer unmount: never leave the camera stuck in playback mode.
   useEffect(() => () => {
@@ -313,6 +324,7 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
     primeSwitch(nextIndex);
     stopRecorder();
     closeTimeline();
+    setEventsOpen(false);
     setLive(demo);
     setIndex(nextIndex);
     setPtzOpen(false);
@@ -327,6 +339,7 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
     primeSwitch(nextIndex);
     stopRecorder();
     closeTimeline();
+    setEventsOpen(false);
     setLive(demo);
     setIndex(nextIndex);
     setPtzOpen(false);
@@ -337,9 +350,9 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
   // Global shortcuts: ←→ step, space mute, f fullscreen, 1-9 direct, Esc close
   useEffect(() => {
     const onKey = (ev) => {
-      // The timeline drawer is modal: its own Esc/arrow handling must win, and
-      // viewer shortcuts must not switch cameras behind the open drawer.
-      if (timelineOpen) return;
+      // Drawers are modal: their own Esc/arrow handling must win, and viewer
+      // shortcuts must not switch cameras behind the open drawer.
+      if (timelineOpen || eventsOpen) return;
       const tag = document.activeElement?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       // TV: arrows move D-pad focus (filmstrip / actions / PTZ), not the channel.
@@ -361,7 +374,7 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [step, selectIndex, cameras.length, onClose, dispatch, muted, camera?.name, timelineOpen]);
+  }, [step, selectIndex, cameras.length, onClose, dispatch, muted, camera?.name, timelineOpen, eventsOpen]);
 
   // TV: land the D-pad on the camera strip so OK/left/right feel natural.
   useEffect(() => {
@@ -635,6 +648,12 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
                   <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7"><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" strokeLinecap="round" /></svg>
                 </button>
               )}
+              {cloudCapable && (
+                <button type="button" title="云端事件" aria-label="云端事件" aria-pressed={eventsOpen}
+                  className={`event-entry${eventsOpen ? ' on' : ''}`} onClick={openEvents}>
+                  <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7"><path d="M6 9a6 6 0 0 1 12 0c0 4 1.4 5.4 2 6H4c.6-.6 2-2 2-6Z" strokeLinejoin="round" /><path d="M9.5 19a2.5 2.5 0 0 0 5 0" strokeLinecap="round" /></svg>
+                </button>
+              )}
               <button type="button" className="quality-chip" title="切换画质" aria-label="切换画质"
                 onClick={() => onQuality?.(camera, quality === 'hd' ? 'sd' : 'hd')}>
                 {quality === 'hd' ? '高清' : '流畅'}
@@ -666,6 +685,18 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
           name={camera.name}
           displayName={displayName}
           onPlaybackChange={setTimelinePlayback}
+        />
+      )}
+
+      {cloudCapable && camera && (
+        <EventDrawer
+          isOpen={eventsOpen}
+          onClose={closeEvents}
+          name={camera.name}
+          displayName={displayName}
+          userID={state.user}
+          region={state.region}
+          meta={cloudMeta}
         />
       )}
 

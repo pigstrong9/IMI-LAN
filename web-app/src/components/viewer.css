@@ -405,6 +405,20 @@
   outline-offset: 2px;
 }
 
+.viewer-actions button.event-entry {
+  width: 34px;
+  min-width: 34px;
+  padding: 0;
+  font-size: 0;
+  color: rgba(255,255,255,.9);
+}
+.viewer-actions button.event-entry:hover { background: rgba(255,255,255,.14); }
+.viewer-actions button.event-entry.on { background: var(--accent); color: #fff; }
+.viewer-actions button.event-entry:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
 /* Timeline loading/refresh progress (cached data stays visible). */
 .timeline-progress {
   display: flex;
