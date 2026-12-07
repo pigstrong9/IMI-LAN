@@ -1741,16 +1741,16 @@ index 3d80920..8c87742 100644
  	return p.Connection.Stop()
 diff --git a/pkg/xiaomi/miss/producer_test.go b/pkg/xiaomi/miss/producer_test.go
 new file mode 100644
-index 0000000..cd0d65e
 --- /dev/null
 +++ b/pkg/xiaomi/miss/producer_test.go
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,197 @@
 +package miss
 +
 +import (
 +	"encoding/binary"
 +	"io"
 +	"net"
++	"sync"
 +	"testing"
 +	"time"
 +
@@ -1917,4 +1917,27 @@ index 0000000..cd0d65e
 +	if got := decode(2); got != wantSpeed {
 +		t.Fatalf("speed payload: %s", got)
 +	}
++}
++
++// Run with -race: resetFastForwardCache clears PLL fields that dispatchPacket
++// also writes, so both must share dispatchMu.
++func TestFastForwardResetDispatchRace(t *testing.T) {
++	p := &Producer{}
++	pkt := &Packet{CodecID: codecH264, Payload: []byte{0, 0, 0, 1, 0x65, 0x88}}
++
++	var wg sync.WaitGroup
++	wg.Add(2)
++	go func() {
++		defer wg.Done()
++		for i := 0; i < 500; i++ {
++			p.resetFastForwardCache()
++		}
++	}()
++	go func() {
++		defer wg.Done()
++		for i := 0; i < 500; i++ {
++			p.dispatchPacket(pkt, nil)
++		}
++	}()
++	wg.Wait()
 +}

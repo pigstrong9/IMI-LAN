@@ -561,10 +561,9 @@ index 34ad340..326c705 100644
  
  	if len(buf) > totalLen {
 diff --git a/pkg/xiaomi/miss/producer.go b/pkg/xiaomi/miss/producer.go
-index 8c87742..376491a 100644
 --- a/pkg/xiaomi/miss/producer.go
 +++ b/pkg/xiaomi/miss/producer.go
-@@ -273,6 +273,16 @@ func (p *Producer) GetSDTimeline() ([]SDRecordSegment, error) {
+@@ -273,6 +273,16 @@
  	return segs, err
  }
  
@@ -581,3 +580,17 @@ index 8c87742..376491a 100644
  func (p *Producer) PlaybackPos() PlaybackPos {
  	isPB := p.isPlayback.Load()
  	ts := p.currentTS.Load()
+@@ -379,7 +389,13 @@
+ 	return nil
+ }
+ 
++// resetFastForwardCache is called while ctrlMu is held (seek/live switch).
++// The PLL fields it clears are also written by dispatchPacket under dispatchMu,
++// so take dispatchMu here too. Lock order is always ctrlMu -> dispatchMu.
+ func (p *Producer) resetFastForwardCache() {
++	p.dispatchMu.Lock()
++	defer p.dispatchMu.Unlock()
++
+ 	p.hasRawVTS = false
+ 	p.lastRawVTS = 0
+ 	p.ffSmoothStepMS = 0
