@@ -523,9 +523,27 @@
 .timeline-day-trigger:hover { background: var(--surface-3); }
 .timeline-day-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .timeline-day-trigger svg { width: 13px; height: 13px; color: var(--muted); }
-.timeline-date-popover { z-index: 1100 !important; }
+.timeline-date-popover {
+  z-index: 1100 !important;
+  /* React Aria clamps the popover to the space above the dock trigger; on
+     short/zoomed screens the calendar can be taller than that box. Scroll
+     instead of clipping the bottom rows away. */
+  max-height: calc(100dvh - 12px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .timeline-date-dialog { padding: 10px 12px; }
 .timeline-date-popover [data-slot="calendar"] { width: 292px; max-width: calc(100vw - 24px); }
+@media (max-height: 560px) {
+  .timeline-date-dialog { padding: 6px 8px; }
+  .timeline-date-popover [data-slot="calendar"] { width: 252px; }
+  /* There is no room above the dock trigger on a landscape phone, so let the
+     calendar overlay the dock instead of being clamped to a few rows. */
+  .timeline-date-popover {
+    bottom: 48px !important;
+    max-height: calc(100dvh - 60px) !important;
+  }
+}
 .timeline-clock {
   flex: none;
   font-family: var(--font-mono);

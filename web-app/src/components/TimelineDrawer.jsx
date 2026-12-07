@@ -73,6 +73,17 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
   const [nowTick, setNowTick] = useState(Date.now());
   const [calendarOpen, setCalendarOpen] = useState(false);
 
+  // Tablet UI uses body{zoom}; CSS zoom breaks React Aria's anchored popover
+  // math, which can push the calendar above the viewport. Unzoom only while
+  // the picker is open and restore whatever was there afterwards.
+  useEffect(() => {
+    if (!calendarOpen) return undefined;
+    const body = document.body;
+    const prev = body.style.zoom;
+    body.style.zoom = '1';
+    return () => { body.style.zoom = prev; };
+  }, [calendarOpen]);
+
   // Refs keep async callbacks from depending on stale props/state.
   const nameRef = useRef(name);
   nameRef.current = name;
