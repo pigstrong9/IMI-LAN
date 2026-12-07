@@ -1,3 +1,240 @@
+diff --git a/pkg/xiaomi/miss/client.go b/pkg/xiaomi/miss/client.go
+index 18e898e..66f075c 100644
+--- a/pkg/xiaomi/miss/client.go
++++ b/pkg/xiaomi/miss/client.go
+@@ -8,6 +8,8 @@ import (
+ 	"fmt"
+ 	"net"
+ 	"net/url"
++	"strconv"
++	"sync"
+ 	"time"
+ 
+ 	"github.com/AlexxIT/go2rtc/pkg/tutk"
+@@ -80,6 +82,7 @@ type Client struct {
+ 	key    []byte
+ 	model  string
+ 	subdid string // camera DID behind a hub (mxiang.camera.mwc10)
++	rdtMu  sync.Mutex
+ }
+ 
+ const (
+@@ -234,6 +237,215 @@ func (c *Client) StartMedia(channel, quality, audio string) error {
+ 	return c.WriteCommand(data)
+ }
+ 
++type RDTConn interface {
++	ReadRDT() ([]byte, error)
++	WriteRDT(data []byte) error
++}
++
++type RDTTimeoutConn interface {
++	ReadRDTTimeout(timeout time.Duration) ([]byte, error)
++}
++
++type RDTDrainConn interface {
++	DrainRDT() int
++}
++
++type SDRecordSegment struct {
++	Start    uint32 `json:"start"`
++	Duration uint32 `json:"duration"`
++	Type     uint8  `json:"type"` // 0=normal, 1=motion, 2=alarm/person
++}
++
++func (c *Client) WriteRDT(data []byte) error {
++	rdt, ok := c.Conn.(RDTConn)
++	if !ok {
++		return fmt.Errorf("miss: RDT not supported on %s", c.Conn.Protocol())
++	}
++	enc, err := crypto.Encode(data, c.key)
++	if err != nil {
++		return err
++	}
++	return rdt.WriteRDT(enc)
++}
++
++func (c *Client) ReadRDT() ([]byte, error) {
++	rdt, ok := c.Conn.(RDTConn)
++	if !ok {
++		return nil, fmt.Errorf("miss: RDT not supported on %s", c.Conn.Protocol())
++	}
++	raw, err := rdt.ReadRDT()
++	if err != nil {
++		return nil, err
++	}
++	return crypto.Decode(raw, c.key)
++}
++
++func (c *Client) ReadRDTTimeout(timeout time.Duration) ([]byte, error) {
++	if rdt, ok := c.Conn.(RDTTimeoutConn); ok {
++		raw, err := rdt.ReadRDTTimeout(timeout)
++		if err != nil {
++			return nil, err
++		}
++		return crypto.Decode(raw, c.key)
++	}
++	return c.ReadRDT()
++}
++
++// sdStorageChannel maps a go2rtc stream channel parameter (e.g. "2" for a dual-lens
++// camera's fixed lens) to Xiaomi's MISS SD recording storage channel ID (0 = main/PTZ,
++// 10 = secondary/fixed lens on CW500/C500/C300/Cam4 dual-lens models).
++func sdStorageChannel(channel string) uint32 {
++	switch channel {
++	case "", "0", "1":
++		return 0
++	case "2", "10":
++		return 10
++	default:
++		if n, err := strconv.Atoi(channel); err == nil && n > 0 {
++			return uint32(n)
++		}
++		return 0
++	}
++}
++
++func buildSDTimelineRequest(storageCh uint32, totalLen int) []byte {
++	if storageCh == 0 {
++		req := make([]byte, 4)
++		binary.LittleEndian.PutUint32(req, 6) // RDT_CMD_GET_TIMELINE = 6
++		return req
++	}
++	if totalLen < 24 {
++		totalLen = 24
++	}
++	req := make([]byte, totalLen)
++	binary.LittleEndian.PutUint32(req[0:4], 6)           // RDT_CMD_GET_TIMELINE = 6
++	binary.LittleEndian.PutUint32(req[4:8], 0)           // declared length word = 0 (official SDK form)
++	binary.LittleEndian.PutUint32(req[16:20], storageCh) // storage channel at payload[8..11]
++	return req
++}
++
++func prefers24ByteSDIndex(model string) bool {
++	switch model {
++	case "xiaomi.camera.082ac1", "xiaomi.camera.082ae2", "xiaomi.camera.odc302", "xiaomi.camera.odg301":
++		return true
++	}
++	return false
++}
++
++// GetSDTimeline requests the camera's MicroSD recording index over CS2 RDT (Channel 1).
++// Safe to call even while Channel 2 is actively streaming live video (never mutates socket deadlines).
++func (c *Client) GetSDTimeline(channel ...string) ([]SDRecordSegment, error) {
++	ch := uint32(0)
++	if len(channel) > 0 {
++		ch = sdStorageChannel(channel[0])
++	}
++	if ch == 0 {
++		return c.getSDTimelineWithReq(buildSDTimelineRequest(0, 4))
++	}
++	primaryLen, fallbackLen := 32, 24
++	if prefers24ByteSDIndex(c.model) {
++		primaryLen, fallbackLen = 24, 32
++	}
++	segs, err := c.getSDTimelineWithReq(buildSDTimelineRequest(ch, primaryLen))
++	if err == nil && len(segs) > 0 {
++		return segs, nil
++	}
++	altSegs, altErr := c.getSDTimelineWithReq(buildSDTimelineRequest(ch, fallbackLen))
++	if altErr == nil && (len(altSegs) > 0 || err != nil) {
++		return altSegs, nil
++	}
++	return segs, err
++}
++
++func (c *Client) getSDTimelineWithReq(req []byte) ([]SDRecordSegment, error) {
++	c.rdtMu.Lock()
++	defer c.rdtMu.Unlock()
++
++	// Discard any leftover RDT chunks from a previously timed-out timeline request.
++	if drainer, ok := c.Conn.(RDTDrainConn); ok {
++		drainer.DrainRDT()
++	}
++
++	if err := c.WriteRDT(req); err != nil {
++		return nil, fmt.Errorf("miss: timeline send: %w", err)
++	}
++
++	var totalLen int
++	var buf []byte
++	gotHeader := false
++	totalDeadline := time.Now().Add(20 * time.Second)
++
++	for !gotHeader || len(buf) < totalLen {
++		rem := time.Until(totalDeadline)
++		if rem <= 0 {
++			return nil, fmt.Errorf("miss: timeline overall timeout (%d/%d)", len(buf), totalLen)
++		}
++		if rem > 15*time.Second {
++			rem = 15 * time.Second
++		}
++		chunk, err := c.ReadRDTTimeout(rem)
++		if err != nil {
++			return nil, fmt.Errorf("miss: timeline recv (%d/%d): %w", len(buf), totalLen, err)
++		}
++		if !gotHeader {
++			if len(chunk) < 12 {
++				continue
++			}
++			totalLen = int(binary.LittleEndian.Uint32(chunk[4:8]))
++			gotHeader = true
++			if totalLen == 0 {
++				return nil, nil
++			}
++			if totalLen > 16*1024*1024 {
++				return nil, fmt.Errorf("miss: timeline too large: %d", totalLen)
++			}
++			buf = make([]byte, 0, totalLen)
++			if len(chunk) > 12 {
++				buf = append(buf, chunk[12:]...)
++			}
++		} else {
++			buf = append(buf, chunk...)
++		}
++	}
++
++	if len(buf) > totalLen {
++		buf = buf[:totalLen]
++	}
++
++	count := len(buf) / 8
++	out := make([]SDRecordSegment, 0, count)
++	for i := 0; i < count; i++ {
++		e := buf[i*8 : i*8+8]
++		if e[7] == 1 {
++			continue // deleted / invalid record
++		}
++		start := binary.LittleEndian.Uint32(e[0:4])
++		dur := uint32(e[4])
++		if start < 1577836800 || start > 2524608000 {
++			continue
++		}
++		if dur == 0 {
++			if e[5] == 1 || e[6] == 1 {
++				dur = 60
++			} else {
++				continue
++			}
++		}
++		var typ uint8
++		if e[6] == 1 {
++			typ = 2
++		} else if e[5] == 1 {
++			typ = 1
++		}
++		out = append(out, SDRecordSegment{
++			Start:    start,
++			Duration: dur,
++			Type:     typ,
++		})
++	}
++	return out, nil
++}
++
+ func (c *Client) StopMedia() error {
+ 	data := binary.BigEndian.AppendUint32(nil, cmdVideoStop)
+ 	if c.subdid != "" {
 diff --git a/pkg/xiaomi/miss/cs2/conn.go b/pkg/xiaomi/miss/cs2/conn.go
 index adcab65..56be006 100644
 --- a/pkg/xiaomi/miss/cs2/conn.go
@@ -412,3 +649,60 @@ index 85254de..45da315 100644
  func TestWorkerUnknownChannelUDP(t *testing.T) {
  	_, conn := newTestConn(t, false)
  
+diff --git a/pkg/xiaomi/miss/producer_test.go b/pkg/xiaomi/miss/producer_test.go
+new file mode 100644
+index 0000000..6294b8e
+--- /dev/null
++++ b/pkg/xiaomi/miss/producer_test.go
+@@ -0,0 +1,51 @@
++package miss
++
++import (
++	"encoding/binary"
++	"testing"
++)
++
++func TestSDStorageChannel(t *testing.T) {
++	for in, want := range map[string]uint32{"": 0, "0": 0, "1": 0, "2": 10, "10": 10} {
++		if got := sdStorageChannel(in); got != want {
++			t.Fatalf("sdStorageChannel(%q)=%d want %d", in, got, want)
++		}
++	}
++}
++
++func TestBuildSDTimelineRequestDual(t *testing.T) {
++	req0 := buildSDTimelineRequest(0, 4)
++	if len(req0) != 4 || binary.LittleEndian.Uint32(req0[:4]) != 6 {
++		t.Fatalf("unexpected ch0 RDT-6 request: %x", req0)
++	}
++
++	req32 := buildSDTimelineRequest(10, 32)
++	if len(req32) != 32 ||
++		binary.LittleEndian.Uint32(req32[0:4]) != 6 ||
++		binary.LittleEndian.Uint32(req32[4:8]) != 0 ||
++		binary.LittleEndian.Uint32(req32[16:20]) != 10 {
++		t.Fatalf("unexpected ch10 32B RDT-6 request: %x", req32)
++	}
++
++	req24 := buildSDTimelineRequest(10, 24)
++	if len(req24) != 24 ||
++		binary.LittleEndian.Uint32(req24[0:4]) != 6 ||
++		binary.LittleEndian.Uint32(req24[4:8]) != 0 ||
++		binary.LittleEndian.Uint32(req24[16:20]) != 10 {
++		t.Fatalf("unexpected ch10 24B RDT-6 request: %x", req24)
++	}
++}
++
++func TestPrefers24ByteSDIndex(t *testing.T) {
++	for _, model := range []string{
++		"xiaomi.camera.082ac1", "xiaomi.camera.082ae2",
++		"xiaomi.camera.odc302", "xiaomi.camera.odg301",
++	} {
++		if !prefers24ByteSDIndex(model) {
++			t.Fatalf("%s should prefer 24-byte index", model)
++		}
++	}
++	if prefers24ByteSDIndex("isa.camera.hlmax") {
++		t.Fatal("isa.camera.hlmax should prefer 32-byte index")
++	}
++}
