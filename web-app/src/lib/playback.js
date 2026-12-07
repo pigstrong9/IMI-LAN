@@ -244,9 +244,10 @@ function nameQuery(name) {
   return `name=${encodeURIComponent(name)}`;
 }
 
-/** GET /api/xiaomi/timeline?name=... */
+/** GET /api/xiaomi/timeline?name=... (refresh=1 forces a camera re-index) */
 export async function fetchTimeline(name, options = {}) {
-  return request(`${API_BASE}/timeline?${nameQuery(name)}`, {}, options.fetchImpl);
+  const suffix = options.refresh ? '&refresh=1' : '';
+  return request(`${API_BASE}/timeline?${nameQuery(name)}${suffix}`, {}, options.fetchImpl);
 }
 
 /** GET /api/xiaomi/playback?name=... */

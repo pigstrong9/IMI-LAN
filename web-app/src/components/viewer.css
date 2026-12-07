@@ -409,6 +409,15 @@
   outline-offset: 2px;
 }
 
+/* Timeline loading/refresh progress (cached data stays visible). */
+.timeline-progress {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 0;
+}
+.timeline-progress [role="progressbar"] { flex: 1; }
+
 /* The drawer itself is HeroUI; only the 24h overlay needs app styling. */
 .timeline-slider .slider__track {
   background: color-mix(in oklab, var(--foreground) 10%, transparent);

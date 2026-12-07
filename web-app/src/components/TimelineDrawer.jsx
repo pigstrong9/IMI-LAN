@@ -4,11 +4,14 @@ import {
   Button,
   Chip,
   Drawer,
+  ProgressBar,
   Slider,
   Spinner,
+  Switch,
   ToggleButton,
   ToggleButtonGroup,
 } from '@heroui/react';
+import { useApp } from '../state/AppContext.jsx';
 import {
   clampSeek,
   dayOf,
@@ -55,9 +58,12 @@ function segmentBox(seg, base) {
  * disabled, and the 1s position poll pauses so it cannot fight the seek.
  */
 export default function TimelineDrawer({ isOpen = false, onClose, name, displayName, onPlaybackChange }) {
+  const { state, dispatch } = useApp();
+  const autoRefresh = !!state.settings.timelineAutoRefresh;
   const [load, setLoad] = useState('idle'); // idle | loading | ready | error
   const [timeline, setTimeline] = useState(null);
   const [error, setError] = useState(null);
+  const [refreshError, setRefreshError] = useState(null);
   const [reloadSeq, setReloadSeq] = useState(0);
   const [day, setDay] = useState('');
   const [speed, setSpeed] = useState(1);
@@ -66,6 +72,11 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
   const [seekBusy, setSeekBusy] = useState(false);
   const [seekError, setSeekError] = useState(null);
   const [hint, setHint] = useState('');
+  const [progress, setProgress] = useState({ received: 0, total: 0 });
+  const [refreshing, setRefreshing] = useState(false);
+  const [fetchingTimeline, setFetchingTimeline] = useState(false);
+  const [cooldownUntil, setCooldownUntil] = useState(0);
+  const [nowTick, setNowTick] = useState(Date.now());
 
   // Refs keep async callbacks from depending on stale props/state.
   const nameRef = useRef(name);
@@ -73,21 +84,134 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
   const openRef = useRef(isOpen);
   openRef.current = isOpen;
   const busyRef = useRef(false);
+  const timelineRef = useRef(timeline);
+  timelineRef.current = timeline;
+  const refreshingRef = useRef(refreshing);
+  refreshingRef.current = refreshing;
+  const cooldownRef = useRef(cooldownUntil);
+  cooldownRef.current = cooldownUntil;
+  const pollRef = useRef(0);
+  const reqIdRef = useRef(0);
+  const fetchingRef = useRef(false);
 
   const isPlayback = !!position?.is_playback;
+  const progressPct = progress.total > 0
+    ? Math.min(100, Math.round((progress.received / progress.total) * 100))
+    : null;
+  const cooldownLeft = Math.max(0, cooldownUntil - nowTick);
+  const canRefresh = !fetchingTimeline && !refreshing && cooldownLeft <= 0;
 
   useEffect(() => {
     onPlaybackChange?.(isPlayback);
   }, [isPlayback, onPlaybackChange]);
 
+  const stopTimelinePoll = useCallback(() => {
+    if (pollRef.current) {
+      clearInterval(pollRef.current);
+      pollRef.current = 0;
+    }
+  }, []);
+
+  const applyTimelineResponse = useCallback((res) => {
+    const data = res || {};
+    setProgress({
+      received: Number(data.progress?.received) || 0,
+      total: Number(data.progress?.total) || 0,
+    });
+    setRefreshing(!!data.refreshing);
+    if (data.cooldown_ms) setCooldownUntil(Date.now() + Number(data.cooldown_ms));
+    setRefreshError(data.last_error ? new Error(data.last_error) : null);
+
+    if (data.cached || !data.refreshing) {
+      const segments = Array.isArray(data.segments) ? data.segments : [];
+      const days = Array.isArray(data.days) ? data.days : [];
+      setTimeline({ segments, days });
+      setDay((prev) => (days.includes(prev) ? prev : (days[days.length - 1] || '')));
+      setLoad('ready');
+    } else {
+      // First index fetch: keep the progress bar, do not flash an empty card.
+      setLoad('loading');
+    }
+    return data;
+  }, []);
+
+  const startTimelinePoll = useCallback(() => {
+    if (pollRef.current) return;
+    pollRef.current = setInterval(async () => {
+      if (!openRef.current || !nameRef.current) {
+        stopTimelinePoll();
+        return;
+      }
+      try {
+        const res = await fetchTimeline(nameRef.current);
+        if (!openRef.current) return;
+        const data = applyTimelineResponse(res);
+        if (!data.refreshing) stopTimelinePoll();
+      } catch (err) {
+        stopTimelinePoll();
+        if (!openRef.current) return;
+        if (timelineRef.current) {
+          setRefreshError(err);
+          setLoad('ready');
+        } else {
+          setError(err);
+          setLoad('error');
+        }
+      }
+    }, 700);
+  }, [applyTimelineResponse, stopTimelinePoll]);
+
+  const loadTimeline = useCallback(async ({ refresh = false } = {}) => {
+    const target = nameRef.current;
+    if (!target || fetchingRef.current) return;
+    if (refresh && cooldownRef.current > Date.now()) return;
+
+    const reqId = ++reqIdRef.current;
+    fetchingRef.current = true;
+    setFetchingTimeline(true);
+    if (refresh) setRefreshError(null);
+    if (!timelineRef.current) setLoad('loading');
+
+    try {
+      const res = await fetchTimeline(target, { refresh });
+      if (reqId !== reqIdRef.current || !openRef.current) return;
+      const data = applyTimelineResponse(res);
+      if (data.refreshing) startTimelinePoll();
+    } catch (err) {
+      if (reqId !== reqIdRef.current || !openRef.current) return;
+      if (timelineRef.current) {
+        setRefreshError(err);
+        setLoad('ready');
+      } else {
+        setError(err);
+        setLoad('error');
+      }
+      setCooldownUntil(Date.now() + 10000);
+    } finally {
+      if (reqId === reqIdRef.current) {
+        fetchingRef.current = false;
+        setFetchingTimeline(false);
+      }
+    }
+  }, [applyTimelineResponse, startTimelinePoll]);
+
   // Load timeline + current position whenever the drawer opens (or the stream
-  // name changes while it is open).
+  // name changes while it is open). The API serves the persistent cache first;
+  // only a missing/forced refresh touches the camera.
   useEffect(() => {
-    if (!isOpen || !name) return undefined;
+    if (!isOpen || !name) {
+      stopTimelinePoll();
+      return undefined;
+    }
+
     let alive = true;
+    reqIdRef.current++;
+    stopTimelinePoll();
     setLoad('loading');
     setTimeline(null);
+    timelineRef.current = null;
     setError(null);
+    setRefreshError(null);
     setSeekError(null);
     setSeekBusy(false);
     setDraft(null);
@@ -95,39 +219,56 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
     setDay('');
     setPosition(null);
     setSpeed(1);
+    setProgress({ received: 0, total: 0 });
+    setRefreshing(false);
+    setFetchingTimeline(false);
+    setCooldownUntil(0);
+    fetchingRef.current = false;
 
-    (async () => {
-      const [tl, pos] = await Promise.allSettled([
-        fetchTimeline(name),
-        fetchPlaybackPos(name),
-      ]);
-      if (!alive) return;
+    loadTimeline({ refresh: false });
+    fetchPlaybackPos(name)
+      .then((pos) => {
+        if (!alive || !pos) return;
+        setPosition(pos);
+        setSpeed(normalizeSpeed(pos.speed));
+        if (pos.is_playback && pos.ts) {
+          const posDay = dayOf(pos.ts);
+          setDay((prev) => prev || posDay);
+        }
+      })
+      .catch((err) => {
+        if (alive && err?.status === 409) setHint(err.message);
+      });
 
-      let current = null;
-      if (pos.status === 'fulfilled') {
-        current = pos.value || null;
-        setPosition(current);
-      } else if (pos.reason?.status === 409) {
-        setHint(pos.reason.message);
-      }
+    return () => {
+      alive = false;
+      reqIdRef.current++;
+      stopTimelinePoll();
+    };
+  }, [isOpen, name, reloadSeq, loadTimeline, stopTimelinePoll]);
 
-      if (tl.status === 'rejected') {
-        setError(tl.reason);
-        setLoad('error');
-        return;
-      }
-      const res = tl.value || {};
-      const segments = Array.isArray(res.segments) ? res.segments : [];
-      const days = Array.isArray(res.days) ? res.days : [];
-      setTimeline({ segments, days });
-      const posDay = current?.is_playback && current?.ts ? dayOf(current.ts) : '';
-      setDay(days.includes(posDay) ? posDay : (days[days.length - 1] || ''));
-      setSpeed(normalizeSpeed(current?.speed));
-      setLoad('ready');
-    })();
+  // Keep the cooldown text/disable state ticking without re-rendering constantly.
+  useEffect(() => {
+    if (!cooldownUntil || cooldownUntil <= Date.now()) return undefined;
+    const timer = setInterval(() => {
+      const now = Date.now();
+      setNowTick(now);
+      if (now >= cooldownUntil) clearInterval(timer);
+    }, 500);
+    return () => clearInterval(timer);
+  }, [cooldownUntil]);
 
-    return () => { alive = false; };
-  }, [isOpen, name, reloadSeq]);
+  // Optional low-frequency refresh. Off by default; when on, only while the
+  // drawer is open. The engine still enforces single-flight + cooldown.
+  useEffect(() => {
+    if (!isOpen || !name || !autoRefresh) return undefined;
+    const timer = setInterval(() => {
+      if (!openRef.current || fetchingRef.current || refreshingRef.current) return;
+      if (cooldownRef.current > Date.now()) return;
+      loadTimeline({ refresh: true });
+    }, 5 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [isOpen, name, autoRefresh, loadTimeline]);
 
   // Poll the playhead only while open *and* the camera is in playback.
   useEffect(() => {
@@ -250,10 +391,23 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
           </Drawer.Header>
 
           <Drawer.Body className="flex flex-col gap-3">
-            {load === 'loading' && (
-              <div className="grid place-items-center gap-3 py-10 text-sm text-muted" data-testid="timeline-loading">
-                <Spinner color="accent" />
-                <span>正在读取 SD 卡时间轴…</span>
+            {(load === 'loading' || refreshing) && (
+              <div className="timeline-progress" data-testid="timeline-progress">
+                <ProgressBar.Root
+                  aria-label="时间轴加载进度"
+                  isIndeterminate={progressPct == null}
+                  value={progressPct ?? undefined}
+                  maxValue={100}
+                  color="accent"
+                  size="sm"
+                >
+                  <ProgressBar.Track>
+                    <ProgressBar.Fill />
+                  </ProgressBar.Track>
+                </ProgressBar.Root>
+                <span className="text-xs text-muted" data-testid="timeline-progress-text">
+                  {progressPct != null ? `读取中 ${progressPct}%` : '正在读取 SD 卡时间轴…'}
+                </span>
               </div>
             )}
 
@@ -268,7 +422,7 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
               </Alert>
             )}
 
-            {load === 'ready' && !hasDays && (
+            {load === 'ready' && !hasDays && !refreshing && (
               <Alert status="warning" data-testid="timeline-empty">
                 <Alert.Indicator />
                 <Alert.Content>
@@ -308,6 +462,32 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
                   >
                     实时
                   </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    className="min-h-11"
+                    isDisabled={!canRefresh}
+                    onPress={() => loadTimeline({ refresh: true })}
+                    data-testid="timeline-refresh"
+                  >
+                    {fetchingTimeline || refreshing
+                      ? '刷新中…'
+                      : cooldownLeft > 0
+                        ? `${Math.ceil(cooldownLeft / 1000)}s`
+                        : '刷新'}
+                  </Button>
+                  <Switch.Root
+                    size="sm"
+                    isSelected={autoRefresh}
+                    onChange={(selected) => dispatch({ type: 'settings', patch: { timelineAutoRefresh: !!selected } })}
+                    aria-label="自动刷新时间轴"
+                    data-testid="timeline-auto-refresh"
+                  >
+                    <Switch.Control>
+                      <Switch.Thumb />
+                    </Switch.Control>
+                    <Switch.Content>自动刷新</Switch.Content>
+                  </Switch.Root>
                 </div>
 
                 <div>
@@ -428,6 +608,16 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
                     <Alert.Content>
                       <Alert.Title>定位失败</Alert.Title>
                       <Alert.Description>{seekError.message}</Alert.Description>
+                    </Alert.Content>
+                  </Alert>
+                )}
+
+                {refreshError && (
+                  <Alert status="warning" data-testid="timeline-refresh-error">
+                    <Alert.Indicator />
+                    <Alert.Content>
+                      <Alert.Title>时间轴刷新失败</Alert.Title>
+                      <Alert.Description>{refreshError.message}（正在显示上次缓存）</Alert.Description>
                     </Alert.Content>
                   </Alert>
                 )}

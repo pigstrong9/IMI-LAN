@@ -35,6 +35,7 @@ export const DEFAULT_SETTINGS = {
   ptzFlip: 'none',
   ptzStep: 1,
   setTab: 'display',
+  timelineAutoRefresh: false,
 };
 
 export function initialSettings() {

@@ -212,6 +212,9 @@ test('fetchTimeline parses the timeline payload and URL-encodes the name', async
 
   await fetchTimeline('cam 1/2', { fetchImpl });
   assert.equal(calls[1].url, '/api/xiaomi/timeline?name=cam%201%2F2');
+
+  await fetchTimeline('cam_1', { refresh: true, fetchImpl });
+  assert.equal(calls[2].url, '/api/xiaomi/timeline?name=cam_1&refresh=1');
 });
 
 test('fetchPlaybackPos reads the position payload', async () => {
