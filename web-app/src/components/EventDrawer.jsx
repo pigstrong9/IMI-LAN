@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, Chip, Drawer, Spinner, ToggleButton, ToggleButtonGroup } from '@heroui/react';
+import { Alert, Button, Spinner } from '@heroui/react';
 import {
   clipSegmentUrls,
   eventClock,
@@ -32,11 +32,21 @@ function EventThumb({ url }) {
   return src ? <img src={src} alt="" /> : <span className="event-thumb-empty" />;
 }
 
+function dayShort(value) {
+  return String(value || '').slice(5).replace('-', '/');
+}
+
+function fmtTime(value) {
+  const n = Math.max(0, Number(value) || 0);
+  const m = Math.floor(n / 60);
+  const s = Math.floor(n % 60);
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+}
+
 /**
- * Xiaomi cloud event drawer: event list/grid, thumbnails and clip playback.
- * Clips come from the engine as short MP4 segments. Browsers without HEVC
- * (Edge/Chrome on Windows) request `codec=h264`; the engine transcodes each
- * segment server-side.
+ * Xiaomi cloud event screen: CamDeck-style player on the left and recording
+ * list on the right. Clips are short MP4 segments; browsers without HEVC
+ * request `codec=h264` and the engine transcodes each segment.
  */
 export default function EventDrawer({ isOpen = false, onClose, name, displayName, userID, region, meta }) {
   const did = String(meta?.did || '');
@@ -44,7 +54,7 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
   const [load, setLoad] = useState('idle'); // idle|loading|ready|error
   const [events, setEvents] = useState([]);
   const [days, setDays] = useState([]);
-  const [day, setDay] = useState('');
+  const [day, setDay] = useState(''); // '' = all
   const [error, setError] = useState(null);
   const [reloadSeq, setReloadSeq] = useState(0);
 
@@ -54,11 +64,23 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
   const [clipBusy, setClipBusy] = useState(false);
   const [segmentLoading, setSegmentLoading] = useState(false);
   const [playerError, setPlayerError] = useState('');
+
+  const [playing, setPlaying] = useState(false);
+  const [finished, setFinished] = useState(false);
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [rate, setRate] = useState(1);
+  const [muted, setMuted] = useState(true);
+  const [volume, setVolume] = useState(0);
+
   const videoRef = useRef(null);
   const blobUrlRef = useRef('');
   const loadSeqRef = useRef(0);
   const segCacheRef = useRef(new Map());
   const segFetchesRef = useRef(new Map());
+  const rateRef = useRef(1);
+  const mutedRef = useRef(true);
+  const volumeRef = useRef(0);
 
   const hevc = useMemo(() => supportsHevc(), []);
 
@@ -75,12 +97,31 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
       URL.revokeObjectURL(blobUrlRef.current);
       blobUrlRef.current = '';
     }
+    setPlaying(false);
+    setFinished(false);
+    setCurrentTime(0);
+    setDuration(0);
     const v = videoRef.current;
     if (!v) return;
     try { v.pause(); } catch { /* noop */ }
     v.removeAttribute('src');
     try { v.load(); } catch { /* noop */ }
   }, []);
+
+  useEffect(() => {
+    rateRef.current = rate;
+    if (videoRef.current) videoRef.current.playbackRate = rate;
+  }, [rate]);
+
+  useEffect(() => {
+    mutedRef.current = muted;
+    volumeRef.current = volume;
+    const v = videoRef.current;
+    if (v) {
+      v.muted = muted;
+      v.volume = volume;
+    }
+  }, [muted, volume]);
 
   useEffect(() => {
     if (!isOpen || !userID || !did) return undefined;
@@ -95,17 +136,18 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
     setSegIndex(0);
     setClipBusy(false);
     setPlayerError('');
+    setRate(1);
+    rateRef.current = 1;
     stopVideo();
     clearSegmentCache();
 
-    fetchEvents({ id: userID, region, did, model, days: 7 })
+    fetchEvents({ id: userID, region, did, model, days: 7 }, { force: reloadSeq > 0 })
       .then((data) => {
         if (!alive) return;
         const list = Array.isArray(data?.events) ? data.events : [];
         const dayList = eventDayList(list).length ? eventDayList(list) : (Array.isArray(data?.days) ? data.days : []);
         setEvents(list);
         setDays(dayList);
-        setDay(dayList[0] || '');
         setLoad('ready');
       })
       .catch((err) => {
@@ -129,6 +171,17 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
       setClip(null);
     };
   }, [isOpen, stopVideo, clearSegmentCache]);
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const onKey = (ev) => {
+      if (ev.key !== 'Escape') return;
+      ev.stopPropagation();
+      onClose?.();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [isOpen, onClose]);
 
   const segments = useMemo(
     () => (clip ? clipSegmentUrls(clip, hevc ? '' : 'h264') : []),
@@ -177,6 +230,7 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
     const current = segIndex;
     setSegmentLoading(!segCacheRef.current.has(current));
     setPlayerError('');
+    setFinished(false);
 
     // Prefetch the current and next two segments so short clips advance without
     // a spinner between every segment.
@@ -192,6 +246,9 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
         if (!v) return;
         v.src = url;
         v.load();
+        v.playbackRate = rateRef.current;
+        v.muted = mutedRef.current;
+        v.volume = volumeRef.current;
         v.play().catch(() => {});
         setSegmentLoading(false);
       })
@@ -206,15 +263,18 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
 
   const openEvent = useCallback(async (ev) => {
     if (!ev?.clip_url) return;
-    // Unmounting the grid aborts queued thumbnail fetches (see EventThumb), so
-    // the clip segment can use the freed browser connections.
+    // Unmounting the list rows aborts queued thumbnail fetches, freeing browser
+    // connections for the segment requests.
     stopVideo();
     clearSegmentCache();
     setSelected(ev);
     setClip(null);
     setSegIndex(0);
     setPlayerError('');
+    setFinished(false);
     setClipBusy(true);
+    setRate(1);
+    rateRef.current = 1;
     try {
       const res = await fetch(ev.clip_url, { credentials: 'same-origin', cache: 'no-store' });
       const data = await res.json().catch(() => null);
@@ -228,49 +288,228 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
     }
   }, [stopVideo, clearSegmentCache]);
 
-  const backToList = useCallback(() => {
-    stopVideo();
-    clearSegmentCache();
-    setSelected(null);
-    setClip(null);
-    setSegIndex(0);
-    setPlayerError('');
-  }, [stopVideo, clearSegmentCache]);
+  useEffect(() => {
+    if (!isOpen || load !== 'ready' || !events.length || selected) return;
+    openEvent(events[0]);
+  }, [isOpen, load, events, selected, openEvent]);
+
+  const selectTab = useCallback((nextDay) => {
+    setDay(nextDay);
+    const list = nextDay ? events.filter((ev) => ev.day === nextDay) : events;
+    if (list.length) openEvent(list[0]);
+  }, [events, openEvent]);
 
   const onSegmentEnded = useCallback(() => {
     setSegIndex((i) => {
       if (i + 1 < segments.length) return i + 1;
+      setFinished(true);
       const v = videoRef.current;
-      if (v) { try { v.pause(); } catch { /* noop */ } }
+      if (v) {
+        try {
+          v.loop = false;
+          v.pause();
+        } catch { /* noop */ }
+      }
       return i;
     });
   }, [segments.length]);
 
-  const dayEvents = useMemo(
-    () => events.filter((ev) => ev.day === day),
+  const listEvents = useMemo(
+    () => (day ? events.filter((ev) => ev.day === day) : events),
     [events, day],
   );
 
-  const handleOpenChange = (open) => {
-    if (!open) onClose?.();
-  };
+  const togglePlay = useCallback(() => {
+    if (finished) {
+      setFinished(false);
+      setSegIndex(0);
+      return;
+    }
+    const v = videoRef.current;
+    if (!v) return;
+    if (v.paused) v.play().catch(() => {});
+    else v.pause();
+  }, [finished]);
+
+  const toggleMute = useCallback(() => {
+    const next = !muted;
+    setMuted(next);
+    if (!next && volume === 0) setVolume(0.6);
+  }, [muted, volume]);
+
+  const changeVolume = useCallback((next) => {
+    const value = Math.max(0, Math.min(1, Number(next) || 0));
+    setVolume(value);
+    setMuted(value === 0);
+  }, []);
+
+  const changeRate = useCallback((next) => {
+    setRate(next);
+    rateRef.current = next;
+    if (videoRef.current) videoRef.current.playbackRate = next;
+  }, []);
+
+  const seekTo = useCallback((next) => {
+    const v = videoRef.current;
+    if (!v || !Number.isFinite(v.duration)) return;
+    const value = Math.max(0, Math.min(v.duration, Number(next) || 0));
+    try { v.currentTime = value; } catch { /* noop */ }
+    setCurrentTime(value);
+  }, []);
+
+  if (!isOpen) return null;
+
+  const selectedTitle = selected
+    ? `${eventLabel(selected)} · ${selected.day} ${eventClock(selected)}`
+    : '选择右侧事件开始播放';
+  const volumePct = Math.round((muted ? 0 : volume) * 100);
 
   return (
-    <Drawer.Backdrop isOpen={isOpen} onOpenChange={handleOpenChange}>
-      <Drawer.Content placement="bottom">
-        <Drawer.Dialog className="event-dialog" aria-label={`云端事件 ${displayName || name || ''}`}>
-          <Drawer.Handle />
-          <Drawer.CloseTrigger className="min-h-11 min-w-11" />
-          <Drawer.Header>
-            <Drawer.Heading className="flex items-center gap-2 pr-10">
-              <span>云端事件</span>
-              {displayName && <span className="truncate text-sm font-normal text-muted">{displayName}</span>}
-            </Drawer.Heading>
-          </Drawer.Header>
+    <div className="event-page" role="dialog" aria-modal="true" aria-label={`云端事件 ${displayName || name || ''}`}>
+      <header className="event-page-head">
+        <div className="event-page-title">
+          <span>云端事件</span>
+          {displayName && <b>{displayName}</b>}
+        </div>
+        <div className="event-page-head-actions">
+          {load === 'ready' && events.length > 0 && <span className="event-page-count">{events.length} 条</span>}
+          <button type="button" className="event-page-close" aria-label="关闭云端事件" title="关闭" onClick={onClose}>×</button>
+        </div>
+      </header>
 
-          <Drawer.Body className="flex flex-col gap-3 overflow-y-auto">
+      <div className="event-page-body">
+        <section className="event-player-pane">
+          <div className="event-stage">
+            {selected ? (
+              <video
+                ref={videoRef}
+                playsInline
+                muted={muted}
+                loop={false}
+                poster={selected.img_url || undefined}
+                onTimeUpdate={(ev) => {
+                  const v = ev.currentTarget;
+                  setCurrentTime(Number(v.currentTime) || 0);
+                  if (Number.isFinite(v.duration)) setDuration(v.duration);
+                }}
+                onLoadedMetadata={(ev) => {
+                  const v = ev.currentTarget;
+                  if (Number.isFinite(v.duration)) setDuration(v.duration);
+                  setCurrentTime(Number(v.currentTime) || 0);
+                }}
+                onPlay={() => setPlaying(true)}
+                onPause={() => setPlaying(false)}
+                onEnded={onSegmentEnded}
+                onClick={togglePlay}
+                onError={() => setPlayerError(hevc ? '片段加载失败' : '当前设备不支持 HEVC，且服务端转码不可用')}
+              />
+            ) : (
+              <div className="event-stage-empty">
+                <span className="event-stage-empty-icon" aria-hidden="true">▷</span>
+                <span>{load === 'loading' ? '正在读取云端事件…' : '选择右侧事件开始播放'}</span>
+              </div>
+            )}
+
+            {(clipBusy || segmentLoading) && (
+              <div className="event-stage-hint" data-testid="event-segment-loading">
+                <Spinner size="sm" color="accent" />
+                {segmentLoading ? '正在从云端加载片段…' : '正在读取片段…'}
+              </div>
+            )}
+
+            {playerError && (
+              <div className="event-stage-alert">
+                <Alert status="warning">
+                  <Alert.Indicator />
+                  <Alert.Content>
+                    <Alert.Title>无法播放</Alert.Title>
+                    <Alert.Description>{playerError}</Alert.Description>
+                  </Alert.Content>
+                </Alert>
+              </div>
+            )}
+          </div>
+
+          <div className="event-progress">
+            <input
+              type="range"
+              min="0"
+              max={duration || 0}
+              step="0.01"
+              value={Math.min(currentTime, duration || 0)}
+              onChange={(ev) => seekTo(ev.currentTarget.value)}
+              disabled={!selected || !duration}
+              aria-label="事件播放进度"
+            />
+          </div>
+
+          <div className="event-controls">
+            <button type="button" className="event-control-btn" aria-label={playing ? '暂停' : '播放'} title={playing ? '暂停' : '播放'} onClick={togglePlay} disabled={!selected}>
+              {playing ? (
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1" /><rect x="14" y="4" width="4" height="16" rx="1" /></svg>
+              ) : (
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M8 4.5v15l12-7.5Z" /></svg>
+              )}
+            </button>
+            <span className="event-control-time">{fmtTime(currentTime)} / {fmtTime(duration)}</span>
+            <span className="event-control-title" title={selectedTitle}>{selectedTitle}</span>
+            <div className="event-rate" role="group" aria-label="播放倍速">
+              {[1, 2].map((sp) => (
+                <button key={sp} type="button" className={rate === sp ? 'on' : ''} onClick={() => changeRate(sp)} disabled={!selected}>
+                  {sp}×
+                </button>
+              ))}
+            </div>
+            <button type="button" className="event-control-btn" aria-label={muted ? '开启声音' : '静音'} title={muted ? '开启声音' : '静音'} onClick={toggleMute}>
+              {muted || volume === 0 ? (
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Z" strokeLinejoin="round" /><path d="M17 9l4 6M21 9l-4 6" strokeLinecap="round" /></svg>
+              ) : (
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M4 9v6h4l5 4V5L8 9H4Z" strokeLinejoin="round" /><path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" strokeLinecap="round" /></svg>
+              )}
+            </button>
+            <input
+              type="range"
+              className="event-volume"
+              min="0"
+              max="1"
+              step="0.01"
+              value={muted ? 0 : volume}
+              onChange={(ev) => changeVolume(ev.currentTarget.value)}
+              aria-label="音量"
+            />
+            <span className="event-volume-pct">{volumePct}%</span>
+            <button type="button" className="event-control-close" onClick={onClose}>关闭</button>
+          </div>
+        </section>
+
+        <aside className="event-side">
+          <div className="event-side-head">
+            <b>录制记录</b>
+            <button
+              type="button"
+              className="event-refresh"
+              onClick={() => setReloadSeq((n) => n + 1)}
+              disabled={load === 'loading'}
+            >
+              刷新
+            </button>
+          </div>
+
+          <div className="event-tabs">
+            <button type="button" className={!day ? 'on' : ''} onClick={() => selectTab('')}>全部</button>
+            {days.map((d) => (
+              <button key={d} type="button" className={day === d ? 'on' : ''} onClick={() => selectTab(d)}>
+                {dayShort(d)}
+              </button>
+            ))}
+          </div>
+
+          <div className="event-list">
             {load === 'loading' && (
-              <div className="event-loading"><Spinner color="accent" /><span>正在读取云端事件…</span></div>
+              <div className="event-list-state">
+                <Spinner size="sm" color="accent" />
+                <span>正在读取云端事件…</span>
+              </div>
             )}
 
             {load === 'error' && (
@@ -284,104 +523,38 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
               </Alert>
             )}
 
-            {load === 'ready' && !events.length && (
+            {load === 'ready' && !listEvents.length && (
               <Alert status="warning">
                 <Alert.Indicator />
                 <Alert.Content>
-                  <Alert.Title>最近没有云端事件</Alert.Title>
+                  <Alert.Title>{day ? '这一天没有事件' : '最近没有云端事件'}</Alert.Title>
                   <Alert.Description>可尝试在米家中开启事件录像/消息提醒。</Alert.Description>
                 </Alert.Content>
               </Alert>
             )}
 
-            {load === 'ready' && events.length > 0 && (
-              <>
-                {selected ? (
-                  <div className="event-player">
-                    <video
-                      ref={videoRef}
-                      controls
-                      autoPlay
-                      playsInline
-                      muted
-                      poster={selected.img_url || undefined}
-                      onEnded={onSegmentEnded}
-                      onError={() => setPlayerError(hevc ? '片段加载失败' : '当前设备不支持 HEVC，且服务端转码不可用')}
-                    />
-                    {segmentLoading && (
-                      <div className="event-poster-hint" data-testid="event-segment-loading">
-                        <Spinner size="sm" color="accent" />
-                        正在从云端加载片段…
-                      </div>
-                    )}
-                    <div className="event-player-bar">
-                      <div className="event-player-meta">
-                        <b>{eventLabel(selected)}</b>
-                        <span>
-                          {selected.day} {eventClock(selected)} · {eventDuration(selected)}
-                          {segments.length > 0 ? ` · 片段 ${segIndex + 1}/${segments.length}` : ''}
-                        </span>
-                      </div>
-                      <Button size="sm" variant="secondary" className="min-h-10" onPress={backToList}>返回列表</Button>
-                    </div>
-                    {clipBusy && <div className="event-loading small"><Spinner size="sm" color="accent" />正在解密片段…</div>}
-                    {playerError && (
-                      <Alert status="warning" className="mt-2">
-                        <Alert.Indicator />
-                        <Alert.Content>
-                          <Alert.Title>无法播放</Alert.Title>
-                          <Alert.Description>{playerError}</Alert.Description>
-                        </Alert.Content>
-                      </Alert>
-                    )}
-                  </div>
-                ) : (
-                  <>
-                    {days.length > 0 && (
-                      <ToggleButtonGroup
-                        selectionMode="single"
-                        disallowEmptySelection
-                        selectedKeys={[day]}
-                        onSelectionChange={(keys) => {
-                          const next = [...keys][0];
-                          if (next) setDay(String(next));
-                        }}
-                        aria-label="事件日期"
-                        className="flex-wrap"
-                      >
-                        {days.map((d) => (
-                          <ToggleButton key={d} id={d} className="min-h-9">
-                            {d.slice(5).replace('-', '/')}
-                          </ToggleButton>
-                        ))}
-                      </ToggleButtonGroup>
-                    )}
-
-                    <div className="event-grid">
-                      {dayEvents.map((ev) => (
-                        <button key={ev.file_id} type="button" className="event-card" onClick={() => openEvent(ev)}>
-                          <span className="event-thumb">
-                            <EventThumb url={ev.img_url} />
-                          </span>
-                          <span className="event-card-row">
-                            <span className="event-card-time">{eventClock(ev)}</span>
-                            {ev.is_alarm && <Chip size="sm" color="danger" variant="soft">告警</Chip>}
-                          </span>
-                          <span className="event-card-label">{eventLabel(ev)}</span>
-                          <span className="event-card-duration">{eventDuration(ev)}</span>
-                        </button>
-                      ))}
-                    </div>
-                    {!dayEvents.length && (
-                      <p className="set-hint">这一天没有事件，切到其他日期看看。</p>
-                    )}
-                  </>
-                )}
-              </>
-            )}
-          </Drawer.Body>
-        </Drawer.Dialog>
-      </Drawer.Content>
-    </Drawer.Backdrop>
+            {load === 'ready' && listEvents.map((ev) => (
+              <button
+                key={ev.file_id}
+                type="button"
+                className={`event-row${selected?.file_id === ev.file_id ? ' on' : ''}`}
+                onClick={() => openEvent(ev)}
+              >
+                <span className="event-row-thumb">
+                  <EventThumb url={ev.img_url} />
+                </span>
+                <span className="event-row-body">
+                  <span className="event-row-title">{eventLabel(ev)}</span>
+                  <span className="event-row-meta">
+                    {dayShort(ev.day)} {eventClock(ev)} · {eventDuration(ev)}
+                  </span>
+                </span>
+                {ev.is_alarm && <span className="event-row-alarm" title="告警" aria-label="告警" />}
+              </button>
+            ))}
+          </div>
+        </aside>
+      </div>
+    </div>
   );
 }

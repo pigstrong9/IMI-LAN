@@ -48,7 +48,6 @@ function ScenePlaceholder({ variant, name }) {
       <div className="scene-glow" />
       <div className="scene-obj" />
       <div className="scene-noise" />
-      <div className="scene-vignette" />
       <div className="scene-empty"><IconCamera size={26} /><span>{name}</span></div>
     </div>
   );

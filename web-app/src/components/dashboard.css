@@ -190,6 +190,9 @@ body.is-electron .viewer { -webkit-app-region: no-drag; }
 .stage-body { flex: 1; min-height: 0; min-width: 0; display: flex; overflow: hidden; }
 .camera-grid {
   flex: 1; min-height: 0; width: 100%;
+  box-sizing: border-box;
+  /* Room for the card's hover shadow; the grid clips at its padding edge. */
+  padding: 12px;
   /* The one place allowed to scroll: too many cameras for the window height. */
   overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain;
   display: grid; gap: 14px;
@@ -209,13 +212,10 @@ body.is-electron .viewer { -webkit-app-region: no-drag; }
   display: flex; flex-direction: column;
   border-radius: var(--r-xl); overflow: hidden;
   background: var(--surface); border: 1px solid var(--border);
-  box-shadow: var(--surface-shadow, 0 1px 2px rgba(0,0,0,.05));
-  transition: border-color .2s, box-shadow .2s, transform .2s;
+  transition: border-color .2s;
 }
 .camera-card:hover {
   border-color: var(--accent);
-  box-shadow: var(--shadow-lg);
-  transform: translateY(-2px);
 }
 .card-media { position: relative; flex: 1; min-height: 0; background: #05080b; overflow: hidden; touch-action: manipulation; }
 .card-zoom-surface { position: absolute; inset: 0; }
@@ -324,10 +324,6 @@ body.is-electron .viewer { -webkit-app-region: no-drag; }
   position: absolute; inset: 0; opacity: .16;
   background-image: radial-gradient(rgba(255,255,255,.5) .5px, transparent .6px);
   background-size: 3px 3px;
-}
-.scene-vignette {
-  position: absolute; inset: 0;
-  background: linear-gradient(180deg, rgba(0,0,0,.34) 0%, transparent 26%, transparent 58%, rgba(0,0,0,.66) 100%);
 }
 .scene-empty {
   position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 8px;
