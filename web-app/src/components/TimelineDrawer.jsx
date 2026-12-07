@@ -337,7 +337,18 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
                       className="timeline-track h-11"
                       style={{ borderInlineStartColor: 'transparent', borderInlineEndColor: 'transparent' }}
                     >
-                      <div className="timeline-segments" aria-hidden="true">
+                      <div
+                        className="timeline-segments"
+                        aria-hidden="true"
+                        onClick={(ev) => {
+                          if (base == null) return;
+                          const rect = ev.currentTarget.getBoundingClientRect();
+                          if (!rect.width) return;
+                          const pct = Math.min(1, Math.max(0, (ev.clientX - rect.left) / rect.width));
+                          ev.stopPropagation();
+                          submitSlider(pct * DAY_SECONDS);
+                        }}
+                      >
                         {base != null && daySegments.map((seg) => {
                           const box = segmentBox(seg, base);
                           return box ? (
