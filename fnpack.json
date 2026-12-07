@@ -116,8 +116,8 @@
           "packages": {
             "x86": {
               "download_url": "https://github.com/pigstrong9/IMI-LAN/releases/download/v2.1.5/imi-lan_2.1.5_x86.fpk",
-              "sha256": "PENDING_CI_BUILD",
-              "size": 0
+              "sha256": "91b4027bc396c461d22655df2314c8064cca72a8d4bd62526c49e15c60698116",
+              "size": 11597055
             }
           }
         }
