@@ -2,6 +2,9 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Dropdown } from '@heroui/react';
 import VideoStreamElement, { pickPlayerMode } from '../player/VideoStreamElement.jsx';
+import TimelineDrawer from './TimelineDrawer.jsx';
+import EventDrawer from './EventDrawer.jsx';
+import { goLive, isPlaybackCapable } from '../lib/playback.js';
 import { IS_TAURI, HAS_SHELL, IS_TV } from '../lib/platform.js';
 import { IconMute, IconVolume, IconShot, IconExpand, IconCamera, IconPause, IconPlay, IconTrash, IconZoom, IconPtz, IconMore } from './Icons.jsx';
 import { snapshot } from '../lib/utils.js';
@@ -90,6 +93,12 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
   const ptzOk = !!ptzSpec?.spec?.supported && Array.isArray(ptzSpec.spec.dirs) && ptzSpec.spec.dirs.length > 0;
 
   const [zoomOn, setZoomOn] = useState(false);
+  const [timelineOpen, setTimelineOpen] = useState(false);
+  const [timelinePlayback, setTimelinePlayback] = useState(false);
+  const [eventsOpen, setEventsOpen] = useState(false);
+  const timelineNameRef = useRef('');
+  const timelinePlaybackRef = useRef(false);
+  timelinePlaybackRef.current = timelinePlayback;
   const {
     surfaceRef: zoomSurfaceRef,
     targetRef: zoomTargetRef,
@@ -110,7 +119,64 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
 
   const variant = camera.variant || 'living';
   const displayName = state.meta[camera.name]?.name || camera.name;
+  const cardMeta = state.meta[camera.name];
   const togglePause = () => dispatch({ type: 'paused', name: camera.name, add: !paused });
+
+  // 1-window card entries: SD playback and cloud events without opening the
+  // full-screen Viewer first. Hidden in compact grids / wall mode.
+  const timelineCapable = !demo && !compact && !wall && isPlaybackCapable(camera, cardMeta);
+  const eventCapable = !demo && !compact && !wall && !!state.user && !!state.region && !!cardMeta?.did;
+
+  const returnCardToLive = useCallback(() => {
+    const target = timelineNameRef.current;
+    if (!timelinePlaybackRef.current || !target) return;
+    timelinePlaybackRef.current = false;
+    setTimelinePlayback(false);
+    goLive(target).catch(() => {});
+  }, []);
+  const closeCardTimeline = useCallback(() => {
+    returnCardToLive();
+    setTimelineOpen(false);
+  }, [returnCardToLive]);
+  const openCardTimeline = useCallback(() => {
+    setEventsOpen(false);
+    timelineNameRef.current = camera.name;
+    setTimelineOpen(true);
+  }, [camera.name]);
+  const closeCardEvents = useCallback(() => setEventsOpen(false), []);
+  const openCardEvents = useCallback(() => {
+    closeCardTimeline();
+    setEventsOpen(true);
+  }, [closeCardTimeline]);
+  const openFullscreen = useCallback((...args) => {
+    closeCardTimeline();
+    setEventsOpen(false);
+    onOpen?.(...args);
+  }, [closeCardTimeline, onOpen]);
+
+  useEffect(() => () => {
+    const target = timelineNameRef.current;
+    if (timelinePlaybackRef.current && target) {
+      timelinePlaybackRef.current = false;
+      goLive(target).catch(() => {});
+    }
+  }, []);
+
+  const cardNameRef = useRef(camera.name);
+  useEffect(() => {
+    if (cardNameRef.current !== camera.name) {
+      closeCardTimeline();
+      setEventsOpen(false);
+      cardNameRef.current = camera.name;
+    }
+  }, [camera.name, closeCardTimeline]);
+
+  useEffect(() => {
+    if (compact || wall) {
+      closeCardTimeline();
+      setEventsOpen(false);
+    }
+  }, [compact, wall, closeCardTimeline]);
 
   // 进入大屏统一要求双击：桌面用 dblclick，触屏「快速点两下」。
   // 原先触屏单击即打开，滚动列表时手指一滑就跳进全屏查看器；README 与落地页
@@ -129,7 +195,7 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
     // 触屏双击已经打开过：忽略浏览器随后补发的 dblclick，避免重复进入。
     if (Date.now() - openedAtRef.current < 500) return;
     openedAtRef.current = Date.now();
-    onOpen?.(camera, 'surface');
+    openFullscreen(camera, 'surface');
   };
   const touchStartRef = useRef(null);
   const handleTouchStart = (e) => {
@@ -362,7 +428,7 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
       if (e.target !== e.currentTarget) return;
       if (e.key !== 'Enter' && e.key !== ' ') return;
       e.preventDefault();
-      onOpen?.(camera, 'surface');
+      openFullscreen(camera, 'surface');
     },
   } : {};
 
@@ -455,9 +521,21 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
               {ptzOk && (
                 <button type="button" title="云台控制" aria-label="云台控制" onClick={() => onOpenPtz?.(camera)}><IconPtz size={14} /></button>
               )}
+              {timelineCapable && (
+                <button type="button" title="回看 SD 卡录像" aria-label="回看 SD 卡录像" aria-pressed={timelineOpen}
+                  className={timelineOpen ? 'on' : ''} onClick={openCardTimeline}>
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8"><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" strokeLinecap="round" /></svg>
+                </button>
+              )}
+              {eventCapable && (
+                <button type="button" title="云端事件" aria-label="云端事件" aria-pressed={eventsOpen}
+                  className={eventsOpen ? 'on' : ''} onClick={openCardEvents}>
+                  <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M6 9a6 6 0 0 1 12 0c0 4 1.4 5.4 2 6H4c.6-.6 2-2 2-6Z" strokeLinejoin="round" /><path d="M9.5 19a2.5 2.5 0 0 0 5 0" strokeLinecap="round" /></svg>
+                </button>
+              )}
             </>
           )}
-          <button type="button" title="全屏查看" aria-label="全屏查看" onClick={() => onOpen?.(camera, 'button')}><IconExpand size={14} /></button>
+          <button type="button" title="全屏查看" aria-label="全屏查看" onClick={() => openFullscreen(camera, 'button')}><IconExpand size={14} /></button>
           {compact ? (
             <Dropdown>
               <Dropdown.Trigger className="card-more-btn" aria-label="更多操作" title="更多操作">
@@ -506,6 +584,28 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
             await copyDiagnostic(state, toast);
             setDiagnosing(false);
           }}
+        />,
+        document.body,
+      )}
+      {timelineCapable && createPortal(
+        <TimelineDrawer
+          isOpen={timelineOpen}
+          onClose={closeCardTimeline}
+          name={camera.name}
+          displayName={displayName}
+          onPlaybackChange={setTimelinePlayback}
+        />,
+        document.body,
+      )}
+      {eventCapable && createPortal(
+        <EventDrawer
+          isOpen={eventsOpen}
+          onClose={closeCardEvents}
+          name={camera.name}
+          displayName={displayName}
+          userID={state.user}
+          region={state.region}
+          meta={cardMeta}
         />,
         document.body,
       )}
