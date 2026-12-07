@@ -1,0 +1,414 @@
+diff --git a/pkg/xiaomi/miss/cs2/conn.go b/pkg/xiaomi/miss/cs2/conn.go
+index adcab65..56be006 100644
+--- a/pkg/xiaomi/miss/cs2/conn.go
++++ b/pkg/xiaomi/miss/cs2/conn.go
+@@ -8,7 +8,6 @@ import (
+ 	"io"
+ 	"net"
+ 	"sync"
+-	"sync/atomic"
+ 	"time"
+ )
+ 
+@@ -20,8 +19,10 @@ func Dial(host, transport string) (*Conn, error) {
+ 
+ 	_, isTCP := conn.(*tcpConn)
+ 
+-	// Channel 2 - media. Some devices (hub mxiang.camera.mwc10) send audio
+-	// on channel 3, so it shares the output queue with channel 2.
++	// Channel 1 - RDT (SD timeline / metadata), Channel 2 - media.
++	// Some devices (hub mxiang.camera.mwc10) send audio on channel 3,
++	// so it shares the output queue with channel 2.
++	rdt := newDataChannel(512, 2048)
+ 	media := newDataChannel(250, 100)
+ 	audio := newDataChannel(250, -1)
+ 	audio.popBuf = media.popBuf
+@@ -30,8 +31,9 @@ func Dial(host, transport string) (*Conn, error) {
+ 		Conn:  conn,
+ 		isTCP: isTCP,
+ 		channels: [4]*dataChannel{
+-			newDataChannel(0, 10), nil, media, audio,
++			newDataChannel(0, 10), rdt, media, audio,
+ 		},
++		ackCh: make(chan struct{}, 1),
+ 	}
+ 	go c.worker()
+ 	return c, nil
+@@ -45,12 +47,13 @@ type Conn struct {
+ 
+ 	err    error
+ 	seqCh0 uint16
++	seqCh1 uint16
+ 	seqCh3 uint16
+ 
+ 	channels [dataChannels]*dataChannel
+ 
+-	cmdMu  sync.Mutex
+-	cmdAck func()
++	cmdMu sync.Mutex
++	ackCh chan struct{}
+ }
+ 
+ const (
+@@ -116,20 +119,54 @@ func handshake(host, transport string) (net.Conn, error) {
+ 
+ func (c *Conn) worker() {
+ 	defer func() {
+-		c.channels[0].Close()
+-		c.channels[2].Close()
++		// Channel 3 shares channel 2's output queue; close each owned queue once.
++		for _, channel := range c.channels[:3] {
++			if channel != nil {
++				channel.Close()
++			}
++		}
+ 	}()
+ 
+ 	var keepaliveTS time.Time
+ 
+-	buf := make([]byte, 1200)
++	const maxAckBatch = 8
++	buf := make([]byte, 1500)
++	var batchAck [8 + 2*maxAckBatch]byte
++	batchAck[0] = magic
++	batchAck[1] = msgDrwAck
++	batchAck[4] = magicDrw
++	var ackCount int
++	var ackChannel byte
++	var ackDeadline time.Time
++
++	flushBatchAck := func() {
++		if ackCount == 0 {
++			return
++		}
++		payloadLen := uint16(4 + ackCount*2)
++		batchAck[2] = byte(payloadLen >> 8)
++		batchAck[3] = byte(payloadLen)
++		batchAck[5] = ackChannel
++		batchAck[6] = byte(ackCount >> 8)
++		batchAck[7] = byte(ackCount)
++		_, _ = c.Conn.Write(batchAck[:8+ackCount*2])
++		ackCount = 0
++	}
++
++	ackBuf := [10]byte{magic, msgDrwAck, 0, 6, magicDrw, 0, 0, 1, 0, 0}
++	pingBuf := [4]byte{magic, msgPing, 0, 0}
++	pongBuf := [4]byte{magic, msgPong, 0, 0}
+ 
+ 	for {
+ 		n, err := c.Conn.Read(buf)
+ 		if err != nil {
++			flushBatchAck()
+ 			c.err = fmt.Errorf("%s: %w", "cs2", err)
+ 			return
+ 		}
++		if n < 4 || buf[0] != magic {
++			continue
++		}
+ 
+ 		// 0  f1d0  magic
+ 		// 2  005d  size = total size + 4
+@@ -147,8 +184,10 @@ func (c *Conn) worker() {
+ 
+ 			// Send ping every second to keep connection alive (both TCP and UDP).
+ 			// Based on PCAP analysis: official Mi Home app sends PING every ~1s.
+-			if now := time.Now(); now.After(keepaliveTS) {
+-				_, _ = c.Conn.Write([]byte{magic, msgPing, 0, 0})
++			now := time.Now()
++			if now.After(keepaliveTS) {
++				flushBatchAck()
++				_, _ = c.Conn.Write(pingBuf[:])
+ 				keepaliveTS = now.Add(time.Second)
+ 			}
+ 
+@@ -166,23 +205,48 @@ func (c *Conn) worker() {
+ 				}
+ 
+ 				if pushed >= 0 || channel == nil {
+-					// For UDP we should send ACK. Even for an unknown channel.
+-					ack := []byte{magic, msgDrwAck, 0, 6, magicDrw, ch, 0, 1, seqHI, seqLO}
+-					_, _ = c.Conn.Write(ack)
++					// Control/RDT channels (0, 1) and unknown channels ACK
++					// immediately. Media channels (2, 3) batch up to 8 ACKs per
++					// UDP packet to cut TX bursts without adding frame latency.
++					if channel == nil || ch < 2 {
++						flushBatchAck()
++						ackBuf[5] = ch
++						ackBuf[8] = seqHI
++						ackBuf[9] = seqLO
++						_, _ = c.Conn.Write(ackBuf[:])
++					} else {
++						if ackCount > 0 && ackChannel != ch {
++							flushBatchAck()
++						}
++						if ackCount == 0 {
++							ackChannel = ch
++							ackDeadline = now.Add(15 * time.Millisecond)
++						}
++						off := 8 + ackCount*2
++						batchAck[off] = seqHI
++						batchAck[off+1] = seqLO
++						ackCount++
++						if ackCount >= maxAckBatch || pushed == 0 || channel.waitSize == 0 || now.After(ackDeadline) {
++							flushBatchAck()
++						}
++					}
+ 				}
+ 			}
+ 
+ 			if err != nil {
++				flushBatchAck()
+ 				c.err = fmt.Errorf("%s: ch%d (queue %d/%d): %w", "cs2", ch, len(channel.popBuf), cap(channel.popBuf), err)
+ 				return
+ 			}
+ 
+ 		case msgPing:
+-			_, _ = c.Conn.Write([]byte{magic, msgPong, 0, 0})
+-		case msgPong, msgP2PRdyUDP, msgP2PRdyTCP, msgClose, msgCloseAck: // skip it
++			flushBatchAck()
++			_, _ = c.Conn.Write(pongBuf[:])
++		case msgPong, msgPunchPkt, msgP2PRdyUDP, msgP2PRdyTCP, msgClose, msgCloseAck: // skip it
+ 		case msgDrwAck: // only for UDP
+-			if c.cmdAck != nil {
+-				c.cmdAck()
++			select {
++			case c.ackCh <- struct{}{}:
++			default:
+ 			}
+ 		default:
+ 			fmt.Printf("%s: unknown msg: %x\n", "cs2", buf[:n])
+@@ -252,37 +316,100 @@ func (c *Conn) WriteCommand(cmd uint32, data []byte) error {
+ 	req := marshalCmd(0, c.seqCh0, cmd, data)
+ 	c.seqCh0++
+ 
++	return c.writeReliable(req, fmt.Sprintf("command %d", cmd))
++}
++
++func (c *Conn) writeReliable(req []byte, desc string) error {
+ 	if c.isTCP {
+ 		_, err := c.Conn.Write(req)
+ 		return err
+ 	}
+ 
+-	var repeat atomic.Int32
+-	repeat.Store(5)
+-
+-	timeout := time.NewTicker(time.Second)
+-	defer timeout.Stop()
+-
+-	c.cmdAck = func() {
+-		repeat.Store(0)
+-		timeout.Reset(1)
++	// Drain any stale ACK from earlier frames.
++	select {
++	case <-c.ackCh:
++	default:
+ 	}
+ 
+-	for {
++	timer := time.NewTimer(time.Second)
++	defer timer.Stop()
++
++	for attempt := 0; attempt < 5; attempt++ {
+ 		if _, err := c.Conn.Write(req); err != nil {
+ 			return err
+ 		}
+-		<-timeout.C
+-		r := repeat.Add(-1)
+-		if r < 0 {
++		if attempt > 0 {
++			timer.Reset(time.Second)
++		}
++		select {
++		case <-c.ackCh:
+ 			return nil
++		case <-timer.C:
+ 		}
+-		if r == 0 {
+-			return fmt.Errorf("%s: can't send command %d", "cs2", cmd)
++	}
++	return fmt.Errorf("%s: can't send %s", "cs2", desc)
++}
++
++func (c *Conn) ReadRDT() ([]byte, error) {
++	data, ok := c.channels[1].Pop()
++	if !ok {
++		return nil, c.Error()
++	}
++	return data, nil
++}
++
++func (c *Conn) ReadRDTTimeout(timeout time.Duration) ([]byte, error) {
++	timer := time.NewTimer(timeout)
++	defer timer.Stop()
++	select {
++	case data, ok := <-c.channels[1].popBuf:
++		if !ok {
++			return nil, c.Error()
+ 		}
++		return data, nil
++	case <-timer.C:
++		return nil, fmt.Errorf("cs2: rdt timeout after %v", timeout)
+ 	}
+ }
+ 
++// DrainRDT non-blockingly discards any stale packets buffered on CS2 Channel 1 (RDT)
++// from an earlier timed-out request so the next request reads a fresh response header.
++func (c *Conn) DrainRDT() int {
++	drained := 0
++	for {
++		select {
++		case _, ok := <-c.channels[1].popBuf:
++			if !ok {
++				return drained
++			}
++			drained++
++		default:
++			return drained
++		}
++	}
++}
++
++func (c *Conn) WriteRDT(payload []byte) error {
++	c.cmdMu.Lock()
++	defer c.cmdMu.Unlock()
++
++	const offset = 12
++	n := uint32(len(payload))
++	req := make([]byte, n+offset)
++	req[0] = magic
++	req[1] = msgDrw
++	binary.BigEndian.PutUint16(req[2:], uint16(n+8))
++
++	req[4] = magicDrw
++	req[5] = 1 // channel 1 = RDT
++	binary.BigEndian.PutUint16(req[6:], c.seqCh1)
++	c.seqCh1++
++	binary.BigEndian.PutUint32(req[8:], n)
++	copy(req[offset:], payload)
++
++	return c.writeReliable(req, "rdt")
++}
++
+ const hdrSize = 32
+ 
+ func (c *Conn) ReadPacket() (hdr, payload []byte, err error) {
+@@ -435,25 +562,25 @@ func newTCPConn(addr string) (net.Conn, error) {
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	return &tcpConn{conn.(*net.TCPConn), bufio.NewReader(conn)}, nil
++	return &tcpConn{TCPConn: conn.(*net.TCPConn), rd: bufio.NewReaderSize(conn, 32*1024)}, nil
+ }
+ 
+ type tcpConn struct {
+ 	*net.TCPConn
+-	rd *bufio.Reader
++	rd      *bufio.Reader
++	readHdr [8]byte
+ }
+ 
+ func (c *tcpConn) Read(p []byte) (n int, err error) {
+-	tmp := make([]byte, 8)
+-	if _, err = io.ReadFull(c.rd, tmp); err != nil {
++	if _, err = io.ReadFull(c.rd, c.readHdr[:]); err != nil {
+ 		return
+ 	}
+-	n = int(binary.BigEndian.Uint16(tmp))
++	n = int(binary.BigEndian.Uint16(c.readHdr[:]))
+ 	if len(p) < n {
+ 		return 0, fmt.Errorf("tcp: buffer too small")
+ 	}
+ 	_, err = io.ReadFull(c.rd, p[:n])
+-	//log.Printf("<- %x%x", tmp, p[:n])
++	//log.Printf("<- %x%x", c.readHdr, p[:n])
+ 	return
+ }
+ 
+@@ -493,9 +620,12 @@ type dataChannel struct {
+ func (c *dataChannel) Push(b []byte) error {
+ 	c.waitData = append(c.waitData, b...)
+ 
+-	for len(c.waitData) > 4 {
++	for {
+ 		// Every new data starts with size. There can be several data inside one packet.
+ 		if c.waitSize == 0 {
++			if len(c.waitData) < 4 {
++				break
++			}
+ 			c.waitSize = int(binary.BigEndian.Uint32(c.waitData))
+ 			c.waitData = c.waitData[4:]
+ 		}
+@@ -503,13 +633,18 @@ func (c *dataChannel) Push(b []byte) error {
+ 			break
+ 		}
+ 
++		pkt := bytes.Clone(c.waitData[:c.waitSize])
+ 		select {
+-		case c.popBuf <- c.waitData[:c.waitSize]:
++		case c.popBuf <- pkt:
+ 		default:
+ 			//return fmt.Errorf("pop buffer is full")
+ 		}
+ 
+-		c.waitData = c.waitData[c.waitSize:]
++		rem := len(c.waitData) - c.waitSize
++		if rem > 0 {
++			copy(c.waitData, c.waitData[c.waitSize:])
++		}
++		c.waitData = c.waitData[:rem]
+ 		c.waitSize = 0
+ 	}
+ 	return nil
+diff --git a/pkg/xiaomi/miss/cs2/conn_test.go b/pkg/xiaomi/miss/cs2/conn_test.go
+index 85254de..45da315 100644
+--- a/pkg/xiaomi/miss/cs2/conn_test.go
++++ b/pkg/xiaomi/miss/cs2/conn_test.go
+@@ -21,8 +21,9 @@ func newTestConn(t *testing.T, isTCP bool) (*Conn, net.Conn) {
+ 		Conn:  workerEnd,
+ 		isTCP: isTCP,
+ 		channels: [4]*dataChannel{
+-			newDataChannel(0, 10), nil, newDataChannel(250, 100), nil,
++			newDataChannel(0, 10), newDataChannel(512, 2048), newDataChannel(250, 100), nil,
+ 		},
++		ackCh: make(chan struct{}, 1),
+ 	}
+ 
+ 	done := make(chan struct{})
+@@ -74,6 +75,36 @@ func drwFrame(ch byte, seq uint16, payload []byte) []byte {
+ 	return buf
+ }
+ 
++func TestWorkerSharedAudioQueueShutdown(t *testing.T) {
++	c, _ := newTestConn(t, true)
++	audio := newDataChannel(250, -1)
++	audio.popBuf = c.channels[2].popBuf
++	c.channels[3] = audio
++	// Cleanup closes the transport and waits for worker shutdown. Both channel
++	// objects reference one queue, which must be closed exactly once.
++}
++
++func TestWriteRDTFrame(t *testing.T) {
++	c, conn := newTestConn(t, true)
++	done := make(chan struct{})
++	go func() {
++		defer close(done)
++		buf := make([]byte, 64)
++		n, _ := conn.Read(buf)
++		if n < 14 || buf[0] != magic || buf[1] != msgDrw || buf[5] != 1 {
++			t.Errorf("bad RDT frame: %x", buf[:n])
++			return
++		}
++		if binary.BigEndian.Uint32(buf[8:12]) != 3 || string(buf[12:15]) != "abc" {
++			t.Errorf("bad RDT payload: %x", buf[:n])
++		}
++	}()
++	if err := c.WriteRDT([]byte("abc")); err != nil {
++		t.Fatal(err)
++	}
++	<-done
++}
++
+ func TestWorkerUnknownChannelUDP(t *testing.T) {
+ 	_, conn := newTestConn(t, false)
+ 
