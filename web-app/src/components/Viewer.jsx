@@ -5,6 +5,7 @@ import { IS_TAURI, IS_PHONE, IS_TV, HAS_SHELL, setNativeFullscreen, exitWebFulls
 import { snapshot, download, safeFile, stamp } from '../lib/utils.js';
 import { getStill, rememberStill } from '../lib/stills.js';
 import { getCardVideo } from '../lib/liveVideos.js';
+import { transcodeOn } from '../lib/transcode.js';
 import { useApp } from '../state/AppContext.jsx';
 import { usePtzProbe } from '../state/useAppEngine.js';
 import { useZoom } from '../state/useZoom.js';
@@ -44,6 +45,7 @@ function acquireCardStream(cardVideo, { muted, allowCapture }) {
  */
 export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = false, initialChromeHidden = false, onClose, onQuality, onActiveChange, demo = false }) {
   const { state, toast, dispatch } = useApp();
+  const forceH264 = transcodeOn(state.streams);
   const [index, setIndex] = useState(initialIndex);
   // Double-click entry starts immersive (hidden chrome); single taps toggle
   // chrome (2026-12-01 tablet feedback: 单击切换显隐). PTZ entry keeps chrome
@@ -431,6 +433,7 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
               name={camera.name}
               mode={playerMode}
               media="video,audio"
+              forceH264={forceH264}
               reloadKey={state.reloadEpoch || 0}
               muted={elementMuted}
               visibilityCheck={state.settings.keepAlive === false}

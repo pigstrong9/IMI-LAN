@@ -64,6 +64,7 @@ const VideoStreamElement = forwardRef(function VideoStreamElement(
     holdWhileViewer = false,
     viewerOpen = false,
     reloadKey = 0,
+    forceH264 = false,
     onConfigure,
     onReady,
     onError,
@@ -110,6 +111,7 @@ const VideoStreamElement = forwardRef(function VideoStreamElement(
   useEffect(() => {
     const host = hostRef.current;
     if (!host || !name || bgSleeping) return undefined;
+    if (media.includes('video')) window.IMI_FORCE_H264 = !!forceH264;
 
     let cancelled = false;
 
@@ -233,7 +235,7 @@ const VideoStreamElement = forwardRef(function VideoStreamElement(
     // Recreate the player when the stream identity, transport, media tracks,
     // background sleep state, or an explicit retry changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [name, mode, media, reloadKey, visibilityCheck, bgSleeping]);
+  }, [name, mode, media, reloadKey, visibilityCheck, bgSleeping, forceH264]);
 
   return <div ref={hostRef} className={className} style={{ width: '100%', height: '100%', ...style }} />;
 });

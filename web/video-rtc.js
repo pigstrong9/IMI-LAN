@@ -201,7 +201,13 @@ export class VideoRTC extends HTMLElement {
 
     /** @param {Function} isSupported */
     codecs(isSupported) {
-        return this.CODECS
+        // When the server-side transcode source is enabled, never advertise
+        // H.265: some browsers (Edge on Windows) claim MediaSource support but
+        // fail to decode it, which would keep the direct H.265 producer.
+        const codecs = (typeof window !== 'undefined' && window.IMI_FORCE_H264)
+            ? this.CODECS.filter(codec => !codec.startsWith('hvc1') && !codec.startsWith('hev1'))
+            : this.CODECS;
+        return codecs
             .filter(codec => this.media.includes(codec.includes('vc1') ? 'video' : 'audio'))
             .filter(codec => isSupported(`video/mp4; codecs="${codec}"`)).join();
     }
@@ -504,7 +510,16 @@ export class VideoRTC extends HTMLElement {
 
             const sb = ms.addSourceBuffer(msg.value);
             sb.mode = 'segments'; // segments or sequence
+            const mseActive = () => {
+                try {
+                    return ms.readyState === 'open'
+                        && Array.prototype.indexOf.call(ms.sourceBuffers, sb) !== -1;
+                } catch {
+                    return false;
+                }
+            };
             sb.addEventListener('updateend', () => {
+                if (!mseActive()) return;
                 if (!sb.updating && bufLen > 0) {
                     try {
                         const data = buf.slice(0, bufLen);
@@ -515,10 +530,18 @@ export class VideoRTC extends HTMLElement {
                     }
                 }
 
-                if (!sb.updating && sb.buffered && sb.buffered.length) {
-                    const end = sb.buffered.end(sb.buffered.length - 1);
+                if (sb.updating) return;
+                let buffered;
+                try {
+                    buffered = sb.buffered;
+                } catch {
+                    return;
+                }
+                if (!buffered.length) return;
+                try {
+                    const end = buffered.end(buffered.length - 1);
                     const start = end - 5;
-                    const start0 = sb.buffered.start(0);
+                    const start0 = buffered.start(0);
                     if (start > start0) {
                         sb.remove(start0, start);
                         ms.setLiveSeekableRange(start, end);
@@ -529,6 +552,8 @@ export class VideoRTC extends HTMLElement {
                     const gap = end - this.video.currentTime;
                     this.video.playbackRate = gap > 0.1 ? gap : 0.1;
                     // console.debug('VideoRTC.buffered', gap, this.video.playbackRate, this.video.readyState);
+                } catch {
+                    // MediaSource/SourceBuffer may be torn down during reconnect.
                 }
             });
 
@@ -536,6 +561,7 @@ export class VideoRTC extends HTMLElement {
             let bufLen = 0;
 
             this.ondata = data => {
+                if (!mseActive()) return;
                 if (sb.updating || bufLen > 0) {
                     const b = new Uint8Array(data);
                     buf.set(b, bufLen);
