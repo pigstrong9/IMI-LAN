@@ -1,9 +1,9 @@
 diff --git a/internal/xiaomi/events.go b/internal/xiaomi/events.go
 new file mode 100644
-index 0000000..3bd438a
+index 0000000..3b67a04
 --- /dev/null
 +++ b/internal/xiaomi/events.go
-@@ -0,0 +1,935 @@
+@@ -0,0 +1,989 @@
 +package xiaomi
 +
 +import (
@@ -19,6 +19,8 @@ index 0000000..3bd438a
 +	"io"
 +	"net/http"
 +	"net/url"
++	"os"
++	"os/exec"
 +	"regexp"
 +	"sort"
 +	"strconv"
@@ -52,6 +54,8 @@ index 0000000..3bd438a
 +	UserID    string
 +	CreatedAt time.Time
 +	Decrypted []byte
++	H264      []byte
++	transMu   sync.Mutex
 +}
 +
 +var (
@@ -850,12 +854,46 @@ index 0000000..3bd438a
 +	_, _ = w.Write([]byte(out.String()))
 +}
 +
++// transcodeEventSegH264 converts one decrypted HEVC MP4 event segment to H.264
++// for browsers without HEVC support (Edge/Chrome on Windows).
++func transcodeEventSegH264(data []byte) ([]byte, error) {
++	in, err := os.CreateTemp("", "imi-event-in-*.mp4")
++	if err != nil {
++		return nil, err
++	}
++	defer os.Remove(in.Name())
++	if _, err = in.Write(data); err != nil {
++		in.Close()
++		return nil, err
++	}
++	_ = in.Close()
++
++	out, err := os.CreateTemp("", "imi-event-out-*.mp4")
++	if err != nil {
++		return nil, err
++	}
++	outName := out.Name()
++	_ = out.Close()
++	defer os.Remove(outName)
++
++	cmd := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
++		"-i", in.Name(),
++		"-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
++		"-c:a", "aac", "-movflags", "+faststart",
++		outName)
++	if err = cmd.Run(); err != nil {
++		return nil, fmt.Errorf("ffmpeg: %w", err)
++	}
++	return os.ReadFile(outName)
++}
++
 +func apiCloudEventSeg(w http.ResponseWriter, r *http.Request) {
 +	tok := strings.TrimSpace(r.URL.Query().Get("tok"))
 +	if tok == "" {
 +		http.Error(w, "missing tok", http.StatusBadRequest)
 +		return
 +	}
++	codec := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("codec")))
 +
 +	eventSegMu.Lock()
 +	entry, ok := eventSegMap[tok]
@@ -924,6 +962,7 @@ index 0000000..3bd438a
 +			for _, k := range eventSegKeys {
 +				if e := eventSegMap[k]; e != nil && len(e.Decrypted) > 0 {
 +					e.Decrypted = nil
++					e.H264 = nil
 +					decCount--
 +					if decCount < maxCachedDecs {
 +						break
@@ -934,6 +973,21 @@ index 0000000..3bd438a
 +		entry.Decrypted = data
 +		cached = data
 +		eventSegMu.Unlock()
++	}
++
++	if codec == "h264" {
++		entry.transMu.Lock()
++		if len(entry.H264) == 0 {
++			h264, terr := transcodeEventSegH264(cached)
++			if terr != nil {
++				entry.transMu.Unlock()
++				http.Error(w, "h264 transcode unavailable: "+terr.Error(), http.StatusBadGateway)
++				return
++			}
++			entry.H264 = h264
++		}
++		cached = entry.H264
++		entry.transMu.Unlock()
 +	}
 +
 +	w.Header().Set("Content-Type", "video/mp4")
