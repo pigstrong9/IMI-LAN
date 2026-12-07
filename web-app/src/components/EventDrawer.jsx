@@ -31,12 +31,20 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
   const [clip, setClip] = useState(null);
   const [segIndex, setSegIndex] = useState(0);
   const [clipBusy, setClipBusy] = useState(false);
+  const [segmentLoading, setSegmentLoading] = useState(false);
   const [playerError, setPlayerError] = useState('');
   const videoRef = useRef(null);
+  const blobUrlRef = useRef('');
+  const loadSeqRef = useRef(0);
 
   const hevc = useMemo(() => supportsHevc(), []);
 
   const stopVideo = useCallback(() => {
+    loadSeqRef.current++;
+    if (blobUrlRef.current) {
+      URL.revokeObjectURL(blobUrlRef.current);
+      blobUrlRef.current = '';
+    }
     const v = videoRef.current;
     if (!v) return;
     try { v.pause(); } catch { /* noop */ }
@@ -96,11 +104,42 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
   );
 
   useEffect(() => {
-    const v = videoRef.current;
-    if (!v || !selected || !segments.length) return;
-    v.src = segments[segIndex] || '';
-    v.load();
-    v.play().catch(() => {});
+    if (!selected || !segments.length) return undefined;
+    const gen = ++loadSeqRef.current;
+    const controller = new AbortController();
+    setSegmentLoading(true);
+    setPlayerError('');
+
+    (async () => {
+      try {
+        // Fetch to a blob instead of pointing <video src> at the API: Chromium
+        // can stall forever on Range responses from the reverse-proxied segment
+        // endpoint even though the MP4 itself is valid.
+        const res = await fetch(segments[segIndex], {
+          credentials: 'same-origin',
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const blob = await res.blob();
+        if (gen !== loadSeqRef.current) return;
+        if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
+        const url = URL.createObjectURL(blob);
+        blobUrlRef.current = url;
+        const v = videoRef.current;
+        if (!v) return;
+        v.src = url;
+        v.load();
+        v.play().catch(() => {});
+        setSegmentLoading(false);
+      } catch (err) {
+        if (controller.signal.aborted || gen !== loadSeqRef.current) return;
+        setSegmentLoading(false);
+        setPlayerError(err.message || '片段加载失败');
+      }
+    })();
+
+    return () => controller.abort();
   }, [selected, segments, segIndex]);
 
   const openEvent = useCallback(async (ev) => {
@@ -134,6 +173,8 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
   const onSegmentEnded = useCallback(() => {
     setSegIndex((i) => {
       if (i + 1 < segments.length) return i + 1;
+      const v = videoRef.current;
+      if (v) { try { v.pause(); } catch { /* noop */ } }
       return i;
     });
   }, [segments.length]);
@@ -210,6 +251,7 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
                       <Button size="sm" variant="secondary" className="min-h-10" onPress={backToList}>返回列表</Button>
                     </div>
                     {clipBusy && <div className="event-loading small"><Spinner size="sm" color="accent" />正在解密片段…</div>}
+                    {segmentLoading && <div className="event-loading small" data-testid="event-segment-loading"><Spinner size="sm" color="accent" />正在加载片段…</div>}
                     {playerError && (
                       <Alert status="warning" className="mt-2">
                         <Alert.Indicator />

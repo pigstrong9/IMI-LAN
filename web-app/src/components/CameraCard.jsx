@@ -594,6 +594,7 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
           name={camera.name}
           displayName={displayName}
           onPlaybackChange={setTimelinePlayback}
+          showPreview
         />,
         document.body,
       )}

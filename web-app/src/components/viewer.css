@@ -428,6 +428,32 @@
 }
 .timeline-progress [role="progressbar"] { flex: 1; }
 
+/* 1-window card: mirrored live/playback preview inside the drawer. */
+.timeline-preview-wrap { position: relative; align-self: flex-start; }
+.timeline-preview {
+  display: block;
+  width: 220px;
+  max-width: 40vw;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  background: #000;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, .12);
+}
+.timeline-preview-label {
+  position: absolute;
+  left: 6px;
+  bottom: 6px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, .62);
+  color: #fff;
+  font-size: 10px;
+}
+@media (max-width: 640px) {
+  .timeline-preview { width: 160px; }
+}
+
 /* The drawer itself is HeroUI; only the 24h overlay needs app styling. */
 .timeline-slider .slider__track {
   height: 28px !important;

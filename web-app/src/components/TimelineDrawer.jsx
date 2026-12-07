@@ -11,6 +11,7 @@ import {
   ToggleButtonGroup,
 } from '@heroui/react';
 import { useApp } from '../state/AppContext.jsx';
+import { getCardVideo } from '../lib/liveVideos.js';
 import {
   clampSeek,
   dayOf,
@@ -56,7 +57,7 @@ function segmentBox(seg, base) {
  * onChangeEnd). While a seek is in flight the slider and speed chips are
  * disabled, and the 1s position poll pauses so it cannot fight the seek.
  */
-export default function TimelineDrawer({ isOpen = false, onClose, name, displayName, onPlaybackChange }) {
+export default function TimelineDrawer({ isOpen = false, onClose, name, displayName, onPlaybackChange, showPreview = false }) {
   const { state } = useApp();
   const autoRefresh = !!state.settings.timelineAutoRefresh;
   const [load, setLoad] = useState('idle'); // idle | loading | ready | error
@@ -92,6 +93,34 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
   const pollRef = useRef(0);
   const reqIdRef = useRef(0);
   const fetchingRef = useRef(false);
+  const previewRef = useRef(null);
+
+  // 1-window card: mirror the live card video so the picture stays visible
+  // while the drawer covers the lower half of the card.
+  useEffect(() => {
+    if (!isOpen || !showPreview || !name) return undefined;
+    const el = previewRef.current;
+    if (!el) return undefined;
+    let stream = null;
+    const timer = setTimeout(() => {
+      const card = getCardVideo(name);
+      if (!card) return;
+      try {
+        if (typeof card.captureStream === 'function') {
+          stream = card.captureStream();
+          el.srcObject = stream;
+          el.play?.().catch(() => {});
+        } else if (typeof MediaStream !== 'undefined' && card.srcObject instanceof MediaStream) {
+          el.srcObject = card.srcObject;
+        }
+      } catch { /* preview is best effort */ }
+    }, 300);
+    return () => {
+      clearTimeout(timer);
+      if (stream) stream.getTracks().forEach((t) => t.stop());
+      if (el) el.srcObject = null;
+    };
+  }, [isOpen, showPreview, name]);
 
   const isPlayback = !!position?.is_playback;
   const progressPct = progress.total > 0
@@ -390,6 +419,12 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
           </Drawer.Header>
 
           <Drawer.Body className="flex flex-col gap-3 overflow-y-auto">
+            {showPreview && (
+              <div className="timeline-preview-wrap">
+                <video ref={previewRef} className="timeline-preview" muted autoPlay playsInline />
+                <span className="timeline-preview-label">{isPlayback ? '回放预览' : '实时预览'}</span>
+              </div>
+            )}
             {(load === 'loading' || refreshing) && (
               <div className="timeline-progress" data-testid="timeline-progress">
                 <ProgressBar.Root
