@@ -75,7 +75,20 @@ def download_source() -> Path:
 def extract_source(src_tar: Path) -> Path:
     dest = BUILD / f"go2rtc-{GO2RTC_VERSION}"
     if dest.exists():
-        shutil.rmtree(dest)
+        # Windows file watchers (and the IDE indexer) keep a handle on the old
+        # tree; rmtree then fails with WinError 32. Move it aside first so a
+        # fresh tree can be extracted, and best-effort clean stale trees.
+        stale = dest.with_name(f"{dest.name}.stale-{os.getpid()}")
+        i = 0
+        while stale.exists():
+            i += 1
+            stale = dest.with_name(f"{dest.name}.stale-{os.getpid()}-{i}")
+        try:
+            dest.rename(stale)
+        except OSError:
+            shutil.rmtree(dest)
+        for old in BUILD.glob(f"{dest.name}.stale-*"):
+            shutil.rmtree(old, ignore_errors=True)
     dest.mkdir(parents=True)
     with tarfile.open(src_tar, "r:gz") as tf:
         members = []
