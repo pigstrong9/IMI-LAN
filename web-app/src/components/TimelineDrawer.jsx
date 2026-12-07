@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   Button,
+  Dropdown,
   ProgressBar,
   Slider,
   Spinner,
@@ -89,6 +90,7 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
     if (!isOpen) return undefined;
     const onKey = (ev) => {
       if (ev.key !== 'Escape') return;
+      if (ev.target?.closest?.('[data-slot="dropdown-popover"], [role="menu"]')) return;
       ev.stopPropagation();
       onClose?.();
     };
@@ -408,7 +410,36 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
             >
               ‹
             </button>
-            <span className="timeline-day-value" data-testid="timeline-day">{day ? formatClock(day) : '--'}</span>
+            <Dropdown>
+              <Dropdown.Trigger
+                className="timeline-day-trigger"
+                aria-label="选择日期"
+                title="选择日期"
+                data-testid="timeline-day"
+              >
+                <span>{day ? formatClock(day) : '--'}</span>
+                <span className="timeline-day-caret" aria-hidden="true">▾</span>
+              </Dropdown.Trigger>
+              <Dropdown.Popover placement="top start" className="timeline-day-popover">
+                <Dropdown.Menu
+                  aria-label="选择日期"
+                  className="timeline-day-menu"
+                  onAction={(key) => {
+                    setDay(String(key));
+                    setDraft(null);
+                  }}
+                >
+                  {timeline.days.map((d) => (
+                    <Dropdown.Item key={d} id={d} textValue={formatClock(d)}>
+                      <span className="timeline-day-option">
+                        <span>{formatClock(d)}</span>
+                        {d === day && <span className="timeline-day-check" aria-hidden="true">✓</span>}
+                      </span>
+                    </Dropdown.Item>
+                  ))}
+                </Dropdown.Menu>
+              </Dropdown.Popover>
+            </Dropdown>
             <button
               type="button"
               className="timeline-day-step"
