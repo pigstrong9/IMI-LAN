@@ -1,13 +1,14 @@
 diff --git a/internal/xiaomi/events.go b/internal/xiaomi/events.go
 new file mode 100644
-index 0000000..3b67a04
+index 0000000..e95d134
 --- /dev/null
 +++ b/internal/xiaomi/events.go
-@@ -0,0 +1,989 @@
+@@ -0,0 +1,990 @@
 +package xiaomi
 +
 +import (
 +	"bytes"
++	"context"
 +	"crypto/aes"
 +	"crypto/cipher"
 +	"crypto/rand"
@@ -510,7 +511,7 @@ index 0000000..3b67a04
 +		return
 +	}
 +
-+	req, err := http.NewRequest("GET", signedURL, nil)
++	req, err := http.NewRequestWithContext(r.Context(), "GET", signedURL, nil)
 +	if err != nil {
 +		http.Error(w, err.Error(), http.StatusInternalServerError)
 +		return
@@ -620,7 +621,7 @@ index 0000000..3b67a04
 +		return
 +	}
 +
-+	req, err := http.NewRequest("GET", signedURL, nil)
++	req, err := http.NewRequestWithContext(r.Context(), "GET", signedURL, nil)
 +	if err != nil {
 +		http.Error(w, err.Error(), http.StatusInternalServerError)
 +		return
@@ -672,7 +673,7 @@ index 0000000..3b67a04
 +				if kb, ok := keyCache[keyURI]; ok {
 +					curKey = kb
 +				} else {
-+					kr, _ := http.NewRequest("GET", keyURI, nil)
++					kr, _ := http.NewRequestWithContext(r.Context(), "GET", keyURI, nil)
 +					kr.Header.Set("Cookie", cloud.Cookies())
 +					if kres, kerr := cloud.HTTPClient().Do(kr); kerr == nil {
 +						kb, _ := io.ReadAll(kres.Body)
@@ -759,7 +760,7 @@ index 0000000..3b67a04
 +		return
 +	}
 +
-+	req, err := http.NewRequest("GET", signedURL, nil)
++	req, err := http.NewRequestWithContext(r.Context(), "GET", signedURL, nil)
 +	if err != nil {
 +		http.Error(w, err.Error(), http.StatusInternalServerError)
 +		return
@@ -809,7 +810,7 @@ index 0000000..3b67a04
 +				if kb, ok := keyCache[keyURI]; ok {
 +					curKey = kb
 +				} else {
-+					kr, _ := http.NewRequest("GET", keyURI, nil)
++					kr, _ := http.NewRequestWithContext(r.Context(), "GET", keyURI, nil)
 +					kr.Header.Set("Cookie", cloud.Cookies())
 +					if kres, kerr := cloud.HTTPClient().Do(kr); kerr == nil {
 +						kb, _ := io.ReadAll(kres.Body)
@@ -856,7 +857,7 @@ index 0000000..3b67a04
 +
 +// transcodeEventSegH264 converts one decrypted HEVC MP4 event segment to H.264
 +// for browsers without HEVC support (Edge/Chrome on Windows).
-+func transcodeEventSegH264(data []byte) ([]byte, error) {
++func transcodeEventSegH264(ctx context.Context, data []byte) ([]byte, error) {
 +	in, err := os.CreateTemp("", "imi-event-in-*.mp4")
 +	if err != nil {
 +		return nil, err
@@ -876,9 +877,9 @@ index 0000000..3b67a04
 +	_ = out.Close()
 +	defer os.Remove(outName)
 +
-+	cmd := exec.Command("ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
++	cmd := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
 +		"-i", in.Name(),
-+		"-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
++		"-vf", "scale=1280:-2", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
 +		"-c:a", "aac", "-movflags", "+faststart",
 +		outName)
 +	if err = cmd.Run(); err != nil {
@@ -978,7 +979,7 @@ index 0000000..3b67a04
 +	if codec == "h264" {
 +		entry.transMu.Lock()
 +		if len(entry.H264) == 0 {
-+			h264, terr := transcodeEventSegH264(cached)
++			h264, terr := transcodeEventSegH264(r.Context(), cached)
 +			if terr != nil {
 +				entry.transMu.Unlock()
 +				http.Error(w, "h264 transcode unavailable: "+terr.Error(), http.StatusBadGateway)

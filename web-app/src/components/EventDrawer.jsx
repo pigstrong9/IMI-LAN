@@ -57,8 +57,17 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
   const videoRef = useRef(null);
   const blobUrlRef = useRef('');
   const loadSeqRef = useRef(0);
+  const segCacheRef = useRef(new Map());
+  const segFetchesRef = useRef(new Map());
 
   const hevc = useMemo(() => supportsHevc(), []);
+
+  const clearSegmentCache = useCallback(() => {
+    for (const { controller } of segFetchesRef.current.values()) controller.abort();
+    segFetchesRef.current.clear();
+    for (const url of segCacheRef.current.values()) URL.revokeObjectURL(url);
+    segCacheRef.current.clear();
+  }, []);
 
   const stopVideo = useCallback(() => {
     loadSeqRef.current++;
@@ -87,6 +96,7 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
     setClipBusy(false);
     setPlayerError('');
     stopVideo();
+    clearSegmentCache();
 
     fetchEvents({ id: userID, region, did, model, days: 7 })
       .then((data) => {
@@ -108,44 +118,75 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
       alive = false;
       stopVideo();
     };
-  }, [isOpen, userID, region, did, model, reloadSeq, stopVideo]);
+  }, [isOpen, userID, region, did, model, reloadSeq, stopVideo, clearSegmentCache]);
 
   useEffect(() => {
     if (!isOpen) return undefined;
     return () => {
       stopVideo();
+      clearSegmentCache();
       setSelected(null);
       setClip(null);
     };
-  }, [isOpen, stopVideo]);
+  }, [isOpen, stopVideo, clearSegmentCache]);
 
   const segments = useMemo(
     () => (clip ? clipSegmentUrls(clip, hevc ? '' : 'h264') : []),
     [clip, hevc],
   );
 
+  const loadSegment = useCallback((index) => {
+    const cached = segCacheRef.current.get(index);
+    if (cached) return Promise.resolve(cached);
+    const pending = segFetchesRef.current.get(index);
+    if (pending) return pending.promise;
+    const url = segments[index];
+    if (!url) return Promise.reject(new Error('没有可播放的片段'));
+
+    const controller = new AbortController();
+    const entry = { controller, promise: null };
+    const promise = (async () => {
+      // Fetch to a blob instead of pointing <video src> at the API: Chromium
+      // can stall forever on Range responses from the reverse-proxied segment
+      // endpoint even though the MP4 itself is valid.
+      const res = await fetch(url, {
+        credentials: 'same-origin',
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      if (controller.signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      const objectUrl = URL.createObjectURL(blob);
+      segCacheRef.current.set(index, objectUrl);
+      return objectUrl;
+    })();
+    entry.promise = promise;
+    segFetchesRef.current.set(index, entry);
+    promise
+      .catch(() => {})
+      .finally(() => {
+        if (segFetchesRef.current.get(index) === entry) segFetchesRef.current.delete(index);
+      });
+    return promise;
+  }, [segments]);
+
   useEffect(() => {
     if (!selected || !segments.length) return undefined;
     const gen = ++loadSeqRef.current;
-    const controller = new AbortController();
-    setSegmentLoading(true);
+    const current = segIndex;
+    setSegmentLoading(!segCacheRef.current.has(current));
     setPlayerError('');
 
-    (async () => {
-      try {
-        // Fetch to a blob instead of pointing <video src> at the API: Chromium
-        // can stall forever on Range responses from the reverse-proxied segment
-        // endpoint even though the MP4 itself is valid.
-        const res = await fetch(segments[segIndex], {
-          credentials: 'same-origin',
-          cache: 'no-store',
-          signal: controller.signal,
-        });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const blob = await res.blob();
+    // Prefetch the current and next two segments so short clips advance without
+    // a spinner between every segment.
+    for (let i = current; i < Math.min(current + 3, segments.length); i++) {
+      loadSegment(i).catch(() => {});
+    }
+
+    loadSegment(current)
+      .then((url) => {
         if (gen !== loadSeqRef.current) return;
-        if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current);
-        const url = URL.createObjectURL(blob);
         blobUrlRef.current = url;
         const v = videoRef.current;
         if (!v) return;
@@ -153,20 +194,22 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
         v.load();
         v.play().catch(() => {});
         setSegmentLoading(false);
-      } catch (err) {
-        if (controller.signal.aborted || gen !== loadSeqRef.current) return;
+      })
+      .catch((err) => {
+        if (gen !== loadSeqRef.current || err.name === 'AbortError') return;
         setSegmentLoading(false);
         setPlayerError(err.message || '片段加载失败');
-      }
-    })();
+      });
 
-    return () => controller.abort();
-  }, [selected, segments, segIndex]);
+    return undefined;
+  }, [selected, segments, segIndex, loadSegment]);
 
   const openEvent = useCallback(async (ev) => {
     if (!ev?.clip_url) return;
     // Unmounting the grid aborts queued thumbnail fetches (see EventThumb), so
     // the clip segment can use the freed browser connections.
+    stopVideo();
+    clearSegmentCache();
     setSelected(ev);
     setClip(null);
     setSegIndex(0);
@@ -183,15 +226,16 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
     } finally {
       setClipBusy(false);
     }
-  }, []);
+  }, [stopVideo, clearSegmentCache]);
 
   const backToList = useCallback(() => {
     stopVideo();
+    clearSegmentCache();
     setSelected(null);
     setClip(null);
     setSegIndex(0);
     setPlayerError('');
-  }, [stopVideo]);
+  }, [stopVideo, clearSegmentCache]);
 
   const onSegmentEnded = useCallback(() => {
     setSegIndex((i) => {
@@ -260,9 +304,16 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
                       autoPlay
                       playsInline
                       muted
+                      poster={selected.img_url || undefined}
                       onEnded={onSegmentEnded}
                       onError={() => setPlayerError(hevc ? '片段加载失败' : '当前设备不支持 HEVC，且服务端转码不可用')}
                     />
+                    {segmentLoading && (
+                      <div className="event-poster-hint" data-testid="event-segment-loading">
+                        <Spinner size="sm" color="accent" />
+                        正在从云端加载片段…
+                      </div>
+                    )}
                     <div className="event-player-bar">
                       <div className="event-player-meta">
                         <b>{eventLabel(selected)}</b>
@@ -274,7 +325,6 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
                       <Button size="sm" variant="secondary" className="min-h-10" onPress={backToList}>返回列表</Button>
                     </div>
                     {clipBusy && <div className="event-loading small"><Spinner size="sm" color="accent" />正在解密片段…</div>}
-                    {segmentLoading && <div className="event-loading small" data-testid="event-segment-loading"><Spinner size="sm" color="accent" />正在加载片段…</div>}
                     {playerError && (
                       <Alert status="warning" className="mt-2">
                         <Alert.Indicator />
