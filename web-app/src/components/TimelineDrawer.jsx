@@ -389,7 +389,7 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
             </Drawer.Heading>
           </Drawer.Header>
 
-          <Drawer.Body className="flex flex-col gap-3">
+          <Drawer.Body className="flex flex-col gap-3 overflow-y-auto">
             {(load === 'loading' || refreshing) && (
               <div className="timeline-progress" data-testid="timeline-progress">
                 <ProgressBar.Root
