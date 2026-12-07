@@ -517,22 +517,10 @@
 }
 .timeline-day-trigger:hover { background: var(--surface-3); }
 .timeline-day-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.timeline-day-caret { font-size: 9px; line-height: 1; color: var(--muted); }
-.timeline-day-popover { z-index: 1100 !important; }
-.timeline-day-menu {
-  min-width: 132px;
-  max-height: min(320px, 50vh);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-.timeline-day-option {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  min-width: 96px;
-}
-.timeline-day-check { color: var(--accent); font-weight: 700; }
+.timeline-day-trigger svg { width: 13px; height: 13px; color: var(--muted); }
+.timeline-date-popover { z-index: 1100 !important; }
+.timeline-date-dialog { padding: 10px 12px; }
+.timeline-date-popover [data-slot="calendar"] { width: 292px; max-width: calc(100vw - 24px); }
 .timeline-clock {
   flex: none;
   font-family: var(--font-mono);

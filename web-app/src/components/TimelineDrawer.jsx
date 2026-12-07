@@ -2,13 +2,15 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   Button,
-  Dropdown,
+  Calendar,
+  Popover,
   ProgressBar,
   Slider,
   Spinner,
   ToggleButton,
   ToggleButtonGroup,
 } from '@heroui/react';
+import { parseDate } from '@internationalized/date';
 import { useApp } from '../state/AppContext.jsx';
 import {
   clampSeek,
@@ -69,6 +71,7 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
   const [fetchingTimeline, setFetchingTimeline] = useState(false);
   const [cooldownUntil, setCooldownUntil] = useState(0);
   const [nowTick, setNowTick] = useState(Date.now());
+  const [calendarOpen, setCalendarOpen] = useState(false);
 
   // Refs keep async callbacks from depending on stale props/state.
   const nameRef = useRef(name);
@@ -90,7 +93,7 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
     if (!isOpen) return undefined;
     const onKey = (ev) => {
       if (ev.key !== 'Escape') return;
-      if (ev.target?.closest?.('[data-slot="dropdown-popover"], [role="menu"]')) return;
+      if (ev.target?.closest?.('.timeline-date-popover, [data-slot="dropdown-popover"], [data-slot="date-picker-popover"], [role="menu"]')) return;
       ev.stopPropagation();
       onClose?.();
     };
@@ -384,6 +387,20 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
       setDraft(null);
     }
   };
+  const daySet = useMemo(() => new Set(timeline?.days || []), [timeline?.days]);
+  const dateValue = useMemo(() => {
+    if (!day) return null;
+    try { return parseDate(day); } catch { return null; }
+  }, [day]);
+  const minDate = useMemo(() => {
+    const list = timeline?.days || [];
+    return list.length ? parseDate(list[0]) : null;
+  }, [timeline?.days]);
+  const maxDate = useMemo(() => {
+    const list = timeline?.days || [];
+    return list.length ? parseDate(list[list.length - 1]) : null;
+  }, [timeline?.days]);
+  const isDateUnavailable = useCallback((date) => !daySet.has(date.toString()), [daySet]);
 
   if (!isOpen) return null;
 
@@ -410,36 +427,53 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
             >
               ‹
             </button>
-            <Dropdown>
-              <Dropdown.Trigger
+            <Popover isOpen={calendarOpen} onOpenChange={setCalendarOpen}>
+              <Popover.Trigger
                 className="timeline-day-trigger"
                 aria-label="选择日期"
                 title="选择日期"
                 data-testid="timeline-day"
               >
                 <span>{day ? formatClock(day) : '--'}</span>
-                <span className="timeline-day-caret" aria-hidden="true">▾</span>
-              </Dropdown.Trigger>
-              <Dropdown.Popover placement="top start" className="timeline-day-popover">
-                <Dropdown.Menu
-                  aria-label="选择日期"
-                  className="timeline-day-menu"
-                  onAction={(key) => {
-                    setDay(String(key));
-                    setDraft(null);
-                  }}
-                >
-                  {timeline.days.map((d) => (
-                    <Dropdown.Item key={d} id={d} textValue={formatClock(d)}>
-                      <span className="timeline-day-option">
-                        <span>{formatClock(d)}</span>
-                        {d === day && <span className="timeline-day-check" aria-hidden="true">✓</span>}
-                      </span>
-                    </Dropdown.Item>
-                  ))}
-                </Dropdown.Menu>
-              </Dropdown.Popover>
-            </Dropdown>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
+                  <rect x="3" y="5" width="18" height="16" rx="2" />
+                  <path d="M8 3v4M16 3v4M3 10h18" strokeLinecap="round" />
+                </svg>
+              </Popover.Trigger>
+              <Popover.Content placement="top start" className="timeline-date-popover">
+                <Popover.Dialog aria-label="选择日期" className="timeline-date-dialog">
+                  <Calendar
+                    aria-label="选择日期"
+                    value={dateValue}
+                    minValue={minDate}
+                    maxValue={maxDate}
+                    isDateUnavailable={isDateUnavailable}
+                    onChange={(value) => {
+                      if (!value) return;
+                      const next = value.toString();
+                      if (!daySet.has(next)) return;
+                      setDay(next);
+                      setDraft(null);
+                      setCalendarOpen(false);
+                    }}
+                  >
+                    <Calendar.Header>
+                      <Calendar.Heading />
+                      <Calendar.NavButton slot="previous" />
+                      <Calendar.NavButton slot="next" />
+                    </Calendar.Header>
+                    <Calendar.Grid>
+                      <Calendar.GridHeader>
+                        {(weekday) => <Calendar.HeaderCell>{weekday}</Calendar.HeaderCell>}
+                      </Calendar.GridHeader>
+                      <Calendar.GridBody>
+                        {(date) => <Calendar.Cell date={date} />}
+                      </Calendar.GridBody>
+                    </Calendar.Grid>
+                  </Calendar>
+                </Popover.Dialog>
+              </Popover.Content>
+            </Popover>
             <button
               type="button"
               className="timeline-day-step"
