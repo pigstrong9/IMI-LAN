@@ -109,6 +109,17 @@
               "size": 11595751
             }
           }
+        },
+        "2.1.5": {
+          "updated_at": "2026-12-07T14:45:00+08:00",
+          "changelog": "修复开启服务端转码后仍报 E-200 的问题：转码时播放器不再声明 H.265，绕开浏览器谎报支持导致的解码失败；解码错误现在归类 E-204 并引导开启转码；新增 E-206 摄像头 P2P 失效提示；修复账号密码登录验证码框在安卓上只能输数字；网关放行 PWA manifest 等静态资源，消除 401；macOS 应用图标改为符合系统规范的圆角透明图标。",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/pigstrong9/IMI-LAN/releases/download/v2.1.5/imi-lan_2.1.5_x86.fpk",
+              "sha256": "PENDING_CI_BUILD",
+              "size": 0
+            }
+          }
         }
       }
     }
