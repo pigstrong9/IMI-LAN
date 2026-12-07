@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   Button,
-  Chip,
   ProgressBar,
   Slider,
   Spinner,
@@ -26,12 +25,6 @@ import {
 } from '../lib/playback.js';
 
 const SPEEDS = [1, 4, 16];
-
-const LEGEND = [
-  { type: 0, label: '普通' },
-  { type: 1, label: '移动' },
-  { type: 2, label: '告警' },
-];
 
 const DAY_SECONDS = 86400;
 
@@ -378,6 +371,17 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
   const sliderTs = base != null ? base + Math.round(sliderValue) : null;
   const playheadPct = playheadTs ? positionToPercent(playheadTs, day) : null;
   const hasDays = !!timeline?.days?.length;
+  const dayIndex = timeline?.days ? timeline.days.indexOf(day) : -1;
+  const canPrevDay = dayIndex > 0;
+  const canNextDay = dayIndex >= 0 && dayIndex < (timeline?.days?.length || 0) - 1;
+  const stepDay = (delta) => {
+    const list = timeline?.days || [];
+    const next = list[dayIndex + delta];
+    if (next) {
+      setDay(next);
+      setDraft(null);
+    }
+  };
 
   if (!isOpen) return null;
 
@@ -392,7 +396,54 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
           <span>回看</span>
           {displayName && <b>{displayName}</b>}
         </div>
+        {hasDays && (
+          <div className="timeline-day-nav">
+            <button
+              type="button"
+              className="timeline-day-step"
+              aria-label="前一天"
+              title="前一天"
+              disabled={seekBusy || !canPrevDay}
+              onClick={() => stepDay(-1)}
+            >
+              ‹
+            </button>
+            <span className="timeline-day-value" data-testid="timeline-day">{day ? formatClock(day) : '--'}</span>
+            <button
+              type="button"
+              className="timeline-day-step"
+              aria-label="后一天"
+              title="后一天"
+              disabled={seekBusy || !canNextDay}
+              onClick={() => stepDay(1)}
+            >
+              ›
+            </button>
+          </div>
+        )}
+        <span className="timeline-clock" data-testid="timeline-clock">
+          {sliderTs != null ? formatClock(sliderTs) : '--:--:--'}
+        </span>
+        <span className={`timeline-status${isPlayback ? ' on' : ''}`}>
+          {isPlayback ? '回放中' : '实时画面'}
+        </span>
         <div className="timeline-panel-actions">
+          {seekBusy && <Spinner size="sm" color="accent" />}
+          <ToggleButtonGroup
+            selectionMode="single"
+            disallowEmptySelection
+            selectedKeys={[String(speed)]}
+            onSelectionChange={changeSpeed}
+            isDisabled={seekBusy}
+            aria-label="回放倍速"
+            className="timeline-speed"
+          >
+            {SPEEDS.map((sp) => (
+              <ToggleButton key={sp} id={String(sp)}>
+                {sp}×
+              </ToggleButton>
+            ))}
+          </ToggleButtonGroup>
           <Button
             size="sm"
             variant={isPlayback ? 'primary' : 'secondary'}
@@ -401,7 +452,7 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
             onPress={backToLive}
             data-testid="timeline-live"
           >
-            实时
+            看实时
           </Button>
           <Button
             size="sm"
@@ -467,37 +518,7 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
 
             {load === 'ready' && hasDays && (
               <>
-                <div className="timeline-days-row">
-                  <ToggleButtonGroup
-                    selectionMode="single"
-                    disallowEmptySelection
-                    selectedKeys={[day]}
-                    onSelectionChange={(keys) => {
-                      const next = [...keys][0];
-                      if (next) { setDay(String(next)); setDraft(null); }
-                    }}
-                    isDisabled={seekBusy}
-                    className="timeline-days"
-                    aria-label="选择日期"
-                  >
-                    {timeline.days.map((d) => (
-                      <ToggleButton key={d} id={d} className="min-h-9">
-                        {formatClock(d)}
-                      </ToggleButton>
-                    ))}
-                  </ToggleButtonGroup>
-                </div>
-
-                <div>
-                  <div className="mb-1.5 flex items-center justify-between gap-2 text-xs text-muted">
-                    <span className="font-mono tabular-nums" data-testid="timeline-clock">
-                      {sliderTs != null ? formatClock(sliderTs) : '--:--:--'}
-                    </span>
-                    <Chip size="sm" variant="soft" color={isPlayback ? 'accent' : 'default'}>
-                      {isPlayback ? '回放中' : '实时画面'}
-                    </Chip>
-                  </div>
-                  <Slider
+                <Slider
                     aria-label="24 小时时间轴"
                     minValue={0}
                     maxValue={DAY_SECONDS}
@@ -556,40 +577,6 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
                       <Slider.Mark value={86400}>24:00</Slider.Mark>
                     </Slider.Marks>
                   </Slider>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                  <span className="text-xs text-muted">倍速</span>
-                  <ToggleButtonGroup
-                    selectionMode="single"
-                    disallowEmptySelection
-                    selectedKeys={[String(speed)]}
-                    onSelectionChange={changeSpeed}
-                    isDisabled={seekBusy}
-                    aria-label="回放倍速"
-                    className="timeline-speed"
-                  >
-                    {SPEEDS.map((sp) => (
-                      <ToggleButton key={sp} id={String(sp)} className="min-h-11 min-w-14">
-                        {sp}×
-                      </ToggleButton>
-                    ))}
-                  </ToggleButtonGroup>
-                  {seekBusy && (
-                    <span className="flex items-center gap-2 text-xs text-muted" data-testid="timeline-seeking">
-                      <Spinner size="sm" color="accent" />
-                      正在定位…
-                    </span>
-                  )}
-                  <span className="ms-auto flex items-center gap-3 text-xs text-muted">
-                    {LEGEND.map((item) => (
-                      <span key={item.type} className="flex items-center gap-1.5">
-                        <i className={`legend-dot type-${item.type}`} aria-hidden="true" />
-                        {item.label}
-                      </span>
-                    ))}
-                  </span>
-                </div>
 
                 {hint && (
                   <Alert status="warning" data-testid="timeline-hint">

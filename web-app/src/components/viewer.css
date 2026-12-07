@@ -452,13 +452,15 @@
   min-height: 38px;
   display: flex;
   align-items: center;
-  gap: 8px;
+  flex-wrap: wrap;
+  gap: 4px 8px;
   padding: 4px 10px 4px 12px;
   border-bottom: 1px solid var(--separator);
 }
 .timeline-panel-title {
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   min-width: 0;
+  max-width: 160px;
   display: flex;
   align-items: baseline;
   gap: 8px;
@@ -473,8 +475,65 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.timeline-panel-actions { flex: none; display: flex; align-items: center; gap: 6px; }
-.timeline-panel-actions button { min-height: 32px !important; font-size: 12px; }
+.timeline-day-nav {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  height: 28px;
+  padding: 0 2px;
+  border-radius: 8px;
+  background: var(--surface-2);
+}
+.timeline-day-step {
+  width: 22px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--foreground);
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.timeline-day-step:hover:not(:disabled) { background: var(--surface-3); }
+.timeline-day-step:disabled { opacity: .3; cursor: default; }
+.timeline-day-value {
+  min-width: 58px;
+  text-align: center;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.timeline-clock {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.timeline-status {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.timeline-status::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+.timeline-status.on { color: var(--foreground); }
+.timeline-status.on::before { background: var(--accent); box-shadow: 0 0 6px color-mix(in oklab, var(--accent) 55%, transparent); }
+.timeline-panel-actions { flex: none; margin-left: auto; display: flex; align-items: center; gap: 6px; }
+.timeline-panel-actions button { min-height: 30px !important; font-size: 12px; }
 .timeline-close {
   width: 30px;
   height: 30px;
@@ -496,28 +555,19 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 8px 12px 10px;
+  gap: 6px;
+  padding: 6px 12px 8px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-.timeline-days-row { min-width: 0; }
-.timeline-panel .timeline-days {
-  display: flex;
-  flex-wrap: nowrap !important;
-  gap: 6px;
-  overflow-x: auto;
-  padding-bottom: 2px;
-  scrollbar-width: thin;
-}
-.timeline-panel .timeline-days button { flex: 0 0 auto; }
-.timeline-speed button { min-height: 32px !important; min-width: 44px; font-size: 12px; }
+.timeline-speed button { min-height: 28px !important; min-width: 36px; padding: 0 7px; font-size: 11.5px; }
 
 /* Viewer: reserve the dock height so the live picture shrinks instead of
    being covered. */
-.viewer { --timeline-panel-h: 248px; }
+.viewer { --timeline-panel-h: 144px; }
 @media (max-width: 640px) {
-  .viewer { --timeline-panel-h: min(288px, 55dvh); }
+  .viewer { --timeline-panel-h: min(200px, 46dvh); }
+  .timeline-panel-title b { display: none; }
 }
 .viewer .timeline-panel {
   position: absolute;
@@ -600,26 +650,6 @@
   outline-offset: 3px;
 }
 
-/* Compact, less "pill-like" day selector on pointer devices. */
-.timeline-days button {
-  min-height: 36px !important;
-  padding: 0 12px;
-  font-size: 12.5px;
-  border-radius: 10px;
-}
-@media (pointer: coarse) {
-  .timeline-days button { min-height: 44px !important; }
-}
-
-.legend-dot {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: color-mix(in oklab, var(--muted) 62%, transparent);
-}
-.legend-dot.type-1 { background: var(--warning); }
-.legend-dot.type-2 { background: var(--danger); }
 /* In-app PiP fallback for iOS Home Screen web apps, where the system PiP API
    is unavailable (WebKit bug 303885). The viewer stays mounted so the stream
    keeps playing; only its chrome and geometry change. */
