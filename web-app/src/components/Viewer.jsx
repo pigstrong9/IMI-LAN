@@ -121,8 +121,10 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
     onActiveChange?.(camera?.name || '');
   }, [camera?.name, onActiveChange]);
   const displayName = state.meta[camera?.name]?.name || camera?.name || '摄像头';
-  const ptzSpec = usePtzProbe(camera?.name);
-  const ptzOk = !!ptzSpec?.spec?.supported && Array.isArray(ptzSpec.spec.dirs) && ptzSpec.spec.dirs.length > 0;
+  // Fixed second lens has no PTZ: keep the hook order stable and skip the probe.
+  const fixedLens = state.meta[camera?.name]?.lens_role === 'fixed';
+  const ptzSpec = usePtzProbe(camera?.name, { disabled: fixedLens });
+  const ptzOk = !fixedLens && !!ptzSpec?.spec?.supported && Array.isArray(ptzSpec.spec.dirs) && ptzSpec.spec.dirs.length > 0;
   const quality = state.meta[camera?.name]?.quality || state.settings.quality || 'sd';
   // Phones: the viewer exists to inspect one camera, so show the whole frame
   // (letterboxed) instead of cropping a 16:9 feed into a 2.2:1 screen.

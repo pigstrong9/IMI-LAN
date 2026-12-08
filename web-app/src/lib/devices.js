@@ -1,5 +1,6 @@
 // Device source parsing & addability filtering shared by Dashboard pre-check and AddCameraModal.
 import { isBatteryModel } from './utils.js';
+import { stripLensSuffix, lensDisplayName } from './dualLens.js';
 
 export function parseInfo(info) {
   const m = String(info || '').match(/ip:\s*([^,]+),\s*mac:\s*(.+)/i);
@@ -68,7 +69,19 @@ export function mergeDeviceMeta(sources, currentMeta = {}, streamNames = []) {
     if (!targetName) continue;
     const cur = next[targetName] || {};
     const updated = { ...cur };
-    if (source?.name && cur.name !== source.name) { updated.name = source.name; changed = true; }
+    if (source?.name) {
+      // Dual-lens entries keep their lens suffix: the cloud only knows the
+      // device name, so derive the display name from base_name + lens_role.
+      const baseName = stripLensSuffix(source.name);
+      const wantName = cur.lens_role === 'ptz' || cur.lens_role === 'fixed'
+        ? lensDisplayName(baseName, cur.lens_role)
+        : source.name;
+      if (cur.name !== wantName) { updated.name = wantName; changed = true; }
+      if ((cur.lens_role || cur.dual_lens) && baseName && cur.base_name !== baseName) {
+        updated.base_name = baseName;
+        changed = true;
+      }
+    }
     if (fields.did && cur.did !== fields.did) { updated.did = fields.did; changed = true; }
     if (fields.model && !cur.model) { updated.model = fields.model; changed = true; }
     if (fields.ip && cur.ip !== fields.ip) { updated.ip = fields.ip; changed = true; }

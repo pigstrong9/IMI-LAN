@@ -382,6 +382,76 @@ async function s_add_camera_retry() {
   record('不提示读取设备失败', !/读取设备失败/.test(toastText), toastText);
 }
 
+async function s_dual_lens() {
+  await resetMock(true);
+  await api('/__mock/streams/clear');
+  await api('/__mock/dual?enabled=1');
+  await seed();
+  await clickText('button', '添加摄像头');
+  const picker = await session.waitFor(`!!document.querySelector('.device-list .device[data-device="cam_3001"]')`, 12000);
+  record('双摄机型出现在设备选择列表', picker === true,
+    `devices=${await js(`document.querySelectorAll('.device-list .device').length`)}`);
+
+  await clickText('.pick-toolbar button', '全不选');
+  await js(`(() => { const el=document.querySelector('.device-list .device[data-device="cam_3001"] input'); if(!el) return false; el.click(); return true; })()`);
+  const seq = await maxSeq();
+  await clickText('.pick-actions button', '添加选中摄像头');
+  await sleep(2600);
+
+  const puts = (await logSince(seq)).filter((e) => e.method === 'PUT' && e.path === '/api/streams');
+  record('双摄添加写入主/副两条流', puts.length === 2, JSON.stringify(puts.map((p) => decodeURIComponent(p.query))));
+  const ch2 = puts.find((p) => decodeURIComponent(p.query).includes('name=cam_3001_ch2'));
+  record('副流 URL 带 channel=2', !!ch2 && decodeURIComponent(ch2.query).includes('channel=2'),
+    ch2 ? decodeURIComponent(ch2.query) : 'missing');
+
+  const meta = JSON.parse((await js(`localStorage.getItem('imi.meta') || '{}'`)));
+  record('meta 标记云台/固定镜头',
+    meta.cam_3001?.lens_role === 'ptz'
+      && meta.cam_3001?.name === '门口双摄 · 云台'
+      && meta.cam_3001_ch2?.lens_role === 'fixed'
+      && meta.cam_3001_ch2?.base_stream === 'cam_3001'
+      && meta.cam_3001_ch2?.name === '门口双摄 · 固定镜头',
+    JSON.stringify(meta));
+  record('主副镜头各一张卡片', (await cards()) === 2, `cards=${await cards()}`);
+
+  // Manual toggle: close the second lens, then enable it again.
+  const openMenu = async (name) => {
+    await js(`document.querySelector('.camera-card[data-name="${name}"] [aria-label="更多操作"]')?.click()`);
+    await session.waitFor(`document.querySelectorAll('[role="menuitem"]').length > 0`);
+  };
+  const offSeq = await maxSeq();
+  await openMenu('cam_3001');
+  await clickText('[role="menuitem"]', '关闭第 2 镜头');
+  await sleep(1400);
+  const offDels = (await logSince(offSeq)).filter((e) => e.method === 'DELETE' && e.path === '/api/streams');
+  record('关闭第 2 镜头只删副流',
+    offDels.length === 1 && decodeURIComponent(offDels[0].query).includes('src=cam_3001_ch2'),
+    JSON.stringify(offDels.map((d) => decodeURIComponent(d.query))));
+  record('关闭后只剩主镜头', (await cards()) === 1, `cards=${await cards()}`);
+
+  const onSeq = await maxSeq();
+  await openMenu('cam_3001');
+  await clickText('[role="menuitem"]', '启用第 2 镜头');
+  await sleep(1600);
+  const onPuts = (await logSince(onSeq)).filter((e) => e.method === 'PUT' && e.path === '/api/streams');
+  record('重新启用第 2 镜头写回 channel=2 副流',
+    onPuts.length === 1 && decodeURIComponent(onPuts[0].query).includes('channel=2'),
+    JSON.stringify(onPuts.map((p) => decodeURIComponent(p.query))));
+  record('重新启用后恢复两张卡片', (await cards()) === 2, `cards=${await cards()}`);
+
+  const delSeq = await maxSeq();
+  await js(`document.querySelector('.camera-card[data-name="cam_3001"] [aria-label="更多操作"]')?.click()`);
+  await session.waitFor(`document.querySelectorAll('[role="menuitem"]').length > 0`);
+  await clickText('[role="menuitem"]', '删除摄像头');
+  await session.waitFor(`!!document.querySelector('[role="alertdialog"]')`);
+  await clickText('[role="alertdialog"] button', '确定');
+  await sleep(1400);
+  const dels = (await logSince(delSeq)).filter((e) => e.method === 'DELETE' && e.path === '/api/streams');
+  record('删除主镜头级联删除副镜头', dels.length === 2, JSON.stringify(dels.map((d) => decodeURIComponent(d.query))));
+  const metaLeft = JSON.parse((await js(`localStorage.getItem('imi.meta') || '{}'`)));
+  record('删除后主副 meta 均已清理', !metaLeft.cam_3001 && !metaLeft.cam_3001_ch2, JSON.stringify(Object.keys(metaLeft)));
+}
+
 async function s_error_guidance() {
   await resetMock(true);
   await api('/__mock/streams/clear');
@@ -1119,6 +1189,7 @@ const scenarios = [
   ['sort', s_sort],
   ['add camera', s_add_camera],
   ['add camera retry', s_add_camera_retry],
+  ['dual lens', s_dual_lens],
   ['error guidance', s_error_guidance],
   ['delete camera', s_delete_camera],
   ['pause camera', s_pause_camera],

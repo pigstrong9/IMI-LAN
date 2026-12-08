@@ -5,7 +5,10 @@ import { useFocusTrap } from '../state/useAppFeatures.js';
 import { QR_ORIGIN, wakeHelper, PREFER_SD } from '../lib/platform.js';
 import { prepareDeviceRows } from '../lib/devices.js';
 import { withSubtype } from '../lib/quality.js';
-import { putStream, streamSources, transcodeOn } from '../lib/transcode.js';
+import { putStream, deleteStream, streamSources, transcodeOn } from '../lib/transcode.js';
+import {
+  isDualLensModel, secondaryStreamName, withChannel, lensDisplayName, stripLensSuffix, LENS_ROLE,
+} from '../lib/dualLens.js';
 import { timeoutSignal } from '../lib/utils.js';
 import { explainAddError, explainDeviceError, copyDiagnostic, recordLoginMethod } from '../lib/diagnostics.js';
 import ErrorHelp from './ErrorHelp.jsx';
@@ -372,28 +375,70 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
     if (!picked.length) { toast('请先勾选设备', true); return; }
     setPickBusy(true);
     setPickStatus('正在写入配置…');
+    setPickError(null);
+    const uid = stateRef.current.user || (() => { try { return localStorage.getItem('imi.user') || ''; } catch { return ''; } })();
+    const activeRegion = regionRef.current || 'cn';
+    const transcode = transcodeOn(stateRef.current.streams);
+    const transcodeFull = stateRef.current.settings.layout === '1x1';
+    let added = 0;
+    const failures = [];
     try {
-      const metaPatch = {};
-      const uid = stateRef.current.user || (() => { try { return localStorage.getItem('imi.user') || ''; } catch { return ''; } })();
-      const activeRegion = regionRef.current || 'cn';
-      const transcode = transcodeOn(stateRef.current.streams);
-      const transcodeFull = stateRef.current.settings.layout === '1x1';
+      // One transaction per device: write every stream first, persist meta only
+      // after both writes succeed, and roll back this device on any failure.
       for (const d of picked) {
+        const dual = isDualLensModel(d.model, stateRef.current.meta[d.streamName]);
+        const baseName = dual ? stripLensSuffix(d.title) : d.title;
         const src = PREFER_SD ? withSubtype(d.url, 'sd', d.model) : d.url;
-        await putStream(d.streamName, streamSources(d.streamName, src, transcode, transcodeFull));
-        metaPatch[d.streamName] = {
-          name: d.title, model: d.model, ip: d.ip, mac: d.mac, did: d.did,
+        const ch2Name = dual ? secondaryStreamName(d.streamName) : '';
+        const primaryMeta = {
+          name: dual ? lensDisplayName(baseName, LENS_ROLE.PTZ) : d.title,
+          base_name: baseName,
+          model: d.model, ip: d.ip, mac: d.mac, did: d.did,
+          dual_lens: dual, lens_role: dual ? LENS_ROLE.PTZ : '',
           src, user: uid, region: activeRegion, addedAt: Date.now(),
           ...(PREFER_SD ? { quality: 'sd' } : {}),
         };
+        let primaryWritten = false;
+        let secondaryWritten = false;
+        try {
+          await putStream(d.streamName, streamSources(d.streamName, src, transcode, transcodeFull));
+          primaryWritten = true;
+          const patch = { [d.streamName]: primaryMeta };
+          if (dual) {
+            const ch2Src = withChannel(src, '2');
+            await putStream(ch2Name, streamSources(ch2Name, ch2Src, transcode, transcodeFull));
+            secondaryWritten = true;
+            patch[ch2Name] = {
+              ...primaryMeta,
+              name: lensDisplayName(baseName, LENS_ROLE.FIXED),
+              lens_role: LENS_ROLE.FIXED,
+              channel: '2',
+              base_stream: d.streamName,
+              src: ch2Src,
+            };
+          }
+          dispatch({ type: 'meta', patch, persist: true });
+          added += 1;
+        } catch (error) {
+          if (secondaryWritten) await deleteStream(ch2Name).catch(() => {});
+          if (primaryWritten) await deleteStream(d.streamName).catch(() => {});
+          failures.push({ device: d, error });
+        }
       }
-      dispatch({ type: 'meta', patch: metaPatch, persist: true });
-      rememberRegion(activeRegion);
-      setPickStatus('已添加，正在连接…');
-      onDone?.();
-    } catch (e) {
-      const info = explainAddError(e);
-      setPickStatus(info.title);
+      if (added) {
+        rememberRegion(activeRegion);
+        window.dispatchEvent(new CustomEvent('imi-refresh', { detail: { force: true } }));
+      }
+      if (!failures.length) {
+        setPickStatus('已添加，正在连接…');
+        onDone?.();
+        return;
+      }
+      const info = explainAddError(failures[0].error);
+      const failedNames = new Set(failures.map((f) => f.device.streamName));
+      setDevices((prev) => prev.map((row) => (failedNames.has(row.streamName) ? row : { ...row, added: true })));
+      setSelected(new Set(failedNames));
+      setPickStatus(added ? `已添加 ${added} 台，${failures.length} 台失败，可重试` : info.title);
       setPickError(info);
     } finally {
       setPickBusy(false);

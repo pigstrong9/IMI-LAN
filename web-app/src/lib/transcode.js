@@ -28,3 +28,14 @@ export async function putStream(name, sources) {
   const res = await fetch(`/api/streams?name=${encodeURIComponent(name)}&${qs}`, { method: 'PUT' });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
 }
+
+/**
+ * DELETE /api/streams by stream name.
+ * Throws on non-2xx so callers can keep meta for streams that still exist —
+ * a swallowed failure used to leave invisible orphans behind.
+ */
+export async function deleteStream(name) {
+  if (!name) return;
+  const res = await fetch(`/api/streams?src=${encodeURIComponent(name)}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+}

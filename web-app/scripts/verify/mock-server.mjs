@@ -21,6 +21,7 @@ const MODELS = {
   cam_1001: 'chuangmi.camera.029a02',
   cam_1002: 'chuangmi.camera.061a01',
   cam_2001: 'chuangmi.cateye.1',
+  cam_3001: 'isa.camera.hlmax',
 };
 const ROOMS = {
   ok: true,
@@ -43,6 +44,7 @@ const state = {
   rooms: true,
   roomMode: 'default',
   gateway: false,
+  dual: false, // append the dual-lens fixture to /api/xiaomi sources
   user: true, // false: GET /api/xiaomi without id returns [] (reaches the login step)
   xiaomiFails: 0, // next N id-based /api/xiaomi GETs answer 500 (engine restart window)
   log: [],
@@ -54,6 +56,7 @@ function reset() {
   state.rooms = true;
   state.roomMode = 'default';
   state.gateway = false;
+  state.dual = false;
   state.user = true;
   state.xiaomiFails = 0;
   state.log = [];
@@ -78,6 +81,14 @@ const SOURCES = [
   { name: '主卧摄像头', info: 'ip: 192.0.2.11, mac: AA:BB:CC:DD:EE:02', url: 'xiaomi://verify-user:cn@192.0.2.11?did=1002&model=chuangmi.camera.061a01' },
   { name: '门铃', info: 'ip: 192.0.2.12, mac: AA:BB:CC:DD:EE:03', url: 'xiaomi://verify-user:cn@192.0.2.12?did=2001&model=chuangmi.cateye.1' },
 ];
+
+// Opt-in dual-lens device for the P2-1 scenario. Kept out of the default list
+// so the existing add/delete counts stay deterministic.
+const DUAL_SOURCE = {
+  name: '门口双摄',
+  info: 'ip: 192.0.2.30, mac: AA:BB:CC:DD:EE:30',
+  url: 'xiaomi://verify-user:cn@192.0.2.30?did=3001&model=isa.camera.hlmax',
+};
 
 function logRequest(source, req, url) {
   state.log.push({ seq: ++logSeq, t: Date.now(), source, method: req.method, path: url.pathname, query: url.search });
@@ -110,6 +121,7 @@ function startWeb() {
         }
         if (p === '/__mock/gateway') { state.gateway = url.searchParams.get('enabled') !== '0'; return send(res, 200, 'application/json', JSON.stringify({ gateway: state.gateway })); }
         if (p === '/__mock/user') { state.user = url.searchParams.get('enabled') !== '0'; return send(res, 200, 'application/json', JSON.stringify({ enabled: state.user })); }
+        if (p === '/__mock/dual') { state.dual = url.searchParams.get('enabled') !== '0'; return send(res, 200, 'application/json', JSON.stringify({ dual: state.dual })); }
         if (p === '/__mock/streams/clear') { state.streams = {}; return send(res, 200, 'application/json', '{"ok":true}'); }
         if (p === '/__mock/xiaomi-fail') { state.xiaomiFails = Number(url.searchParams.get('n') || 0); return send(res, 200, 'application/json', '{"ok":true}'); }
         if (p === '/__mock/log') return send(res, 200, 'application/json', JSON.stringify(state.log));
@@ -189,7 +201,8 @@ function startWeb() {
             state.xiaomiFails -= 1;
             return send(res, 500, 'text/plain', 'engine restarting');
           }
-          return send(res, 200, 'application/json', JSON.stringify({ sources: SOURCES }));
+          const sources = state.dual ? [...SOURCES, DUAL_SOURCE] : SOURCES;
+          return send(res, 200, 'application/json', JSON.stringify({ sources }));
         }
         let body = '';
         req.on('data', (c) => { body += c; });

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useApp } from './AppContext.jsx';
 import { QR_ORIGIN, wakeHelper } from '../lib/platform.js';
 import { mergeDeviceMeta } from '../lib/devices.js';
+import { stripLensSuffix, lensDisplayName, syncDualLensMeta } from '../lib/dualLens.js';
 import { saveMeta } from '../lib/storage.js';
 import { timeoutSignal } from '../lib/utils.js';
 
@@ -91,9 +92,10 @@ export function useAppEngine(onStreams) {
         const data = await res.json().catch(() => null);
         if (!alive || !Array.isArray(data?.sources)) return;
         const { changed, meta } = mergeDeviceMeta(data.sources, stateRef.current.meta, streamNames);
-        if (changed) {
-          saveMeta(meta);
-          dispatch({ type: 'meta', patch: meta, persist: false });
+        const synced = syncDualLensMeta(meta);
+        if (changed || synced.changed) {
+          saveMeta(synced.meta);
+          dispatch({ type: 'meta', patch: synced.meta, persist: false });
         }
       } catch { /* engine/cloud temporarily unavailable */ }
     };
@@ -174,13 +176,28 @@ export function useAppEngine(onStreams) {
         if (!dev) continue;
         const cur = meta[name] || {};
         const next = { ...cur };
-        if (dev.name && cur.name !== dev.name) { next.name = dev.name; changed = true; }
+        if (dev.name) {
+          // Never overwrite a lens display name with the bare cloud name.
+          const baseName = stripLensSuffix(dev.name);
+          const wantName = cur.lens_role === 'ptz' || cur.lens_role === 'fixed'
+            ? lensDisplayName(baseName, cur.lens_role)
+            : dev.name;
+          if (cur.name !== wantName) { next.name = wantName; changed = true; }
+          if ((cur.lens_role || cur.dual_lens) && baseName && cur.base_name !== baseName) {
+            next.base_name = baseName;
+            changed = true;
+          }
+        }
         if (dev.room && cur.room !== dev.room) { next.room = dev.room; changed = true; }
         if (dev.model && !cur.model) { next.model = dev.model; changed = true; }
         if (!cur.did) { next.did = String(dev.did); changed = true; }
         meta[name] = next;
       }
-      if (changed) { saveMeta(meta); dispatch({ type: 'meta', patch: meta, persist: false }); }
+      if (changed) {
+        const synced = syncDualLensMeta(meta);
+        saveMeta(synced.meta);
+        dispatch({ type: 'meta', patch: synced.meta, persist: false });
+      }
     };
 
     const refreshInner = async () => {
@@ -279,14 +296,14 @@ export function useAppEngine(onStreams) {
  * PTZ capability probe. Mirrors ptzProbe(): /ptz/spec, cached 2 min,
  * only shows the pad if the backend reports directions.
  */
-export function usePtzProbe(name) {
+export function usePtzProbe(name, { disabled = false } = {}) {
   const { stateRef } = useApp();
   const [spec, setSpec] = useState(null);
   const seq = useRef(0);
   useEffect(() => {
     const my = ++seq.current;
     setSpec(null);
-    if (!name) return;
+    if (disabled || !name) return;
     const q = new URLSearchParams({ name, region: stateRef.current.region || 'cn' });
     const did = streamDid(stateRef.current, name);
     if (did) q.set('did', did);
@@ -295,6 +312,6 @@ export function usePtzProbe(name) {
       .then((r) => r.json().catch(() => null))
       .then((data) => { if (my === seq.current && data?.ok) setSpec(data); })
       .catch(() => {});
-  }, [name, stateRef]);
-  return spec;
+  }, [name, disabled, stateRef]);
+  return disabled ? null : spec;
 }

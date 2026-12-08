@@ -13,7 +13,10 @@ import { useAppFeatures, useSwipeSwitch, useWallMode, usePhoneLayout } from '../
 import { useTvNav } from '../state/useTvNav.js';
 import { IS_TV } from '../lib/platform.js';
 import { applyQuality } from '../lib/quality.js';
-import { putStream, streamSources, transcodeOn } from '../lib/transcode.js';
+import { putStream, deleteStream, streamSources, transcodeOn } from '../lib/transcode.js';
+import {
+  secondaryStreamName, withChannel, stripLensSuffix, lensDisplayName, LENS_ROLE,
+} from '../lib/dualLens.js';
 import { checkUpdate, RELEASES_PAGE } from '../lib/update.js';
 import { HAS_NATIVE_UPDATE, nativeStatus } from '../lib/nativeUpdate.js';
 import { LAYOUT_LABELS, layoutSpec, pickVisibleCameras } from '../lib/layout.js';
@@ -529,17 +532,107 @@ export default function Dashboard() {
 
   const askConfirm = (message, action) => { setConfirm(message); setConfirmAction(() => action); };
 
+  // Enable/disable the second lens of an existing dual-lens camera. The entry
+  // is explicit (never a silent migration) because each lens occupies its own
+  // P2P slot and appears as a separate card.
+  const toggleSecondLens = useCallback(async (cam) => {
+    const cur = stateRef.current;
+    const meta = cur.meta[cam.name] || {};
+    const primaryName = meta.base_stream || cam.name;
+    const primary = cur.meta[primaryName] || {};
+    const ch2 = secondaryStreamName(primaryName);
+    const secondLive = !!cur.streams?.[ch2];
+    const baseName = stripLensSuffix(primary.base_name || primary.name || primaryName);
+
+    if (secondLive) {
+      try { await deleteStream(ch2); }
+      catch (e) { toast('关闭第 2 镜头失败：' + (e.message || '引擎无响应'), true); return; }
+      const next = { ...cur.meta };
+      delete next[ch2];
+      next[primaryName] = { ...primary, base_name: baseName, dual_lens: false, lens_role: '', name: baseName };
+      dispatch({ type: 'metaReplace', meta: next });
+      dispatch({ type: 'reload' });
+      toast('已关闭第 2 镜头');
+      return;
+    }
+
+    // Meta without a stream (interrupted enable): clean it up before retrying.
+    if (cur.meta[ch2] && !secondLive) {
+      const next = { ...cur.meta };
+      delete next[ch2];
+      dispatch({ type: 'metaReplace', meta: next });
+    }
+
+    const src = streamSource(cur, primaryName) || primary.src;
+    if (!primary.did || !primary.model || !src) {
+      toast('缺少设备信息，无法启用第 2 镜头', true);
+      return;
+    }
+    const src2 = withChannel(src, '2');
+    const full = transcodeFullFor(primaryName, cur.settings.layout, false, '');
+    try {
+      await putStream(ch2, streamSources(ch2, src2, transcodeOn(cur.streams), full));
+      dispatch({ type: 'meta', persist: true, patch: {
+        [primaryName]: { ...primary, base_name: baseName, dual_lens: true, lens_role: LENS_ROLE.PTZ, name: lensDisplayName(baseName, LENS_ROLE.PTZ) },
+        [ch2]: {
+          ...primary, base_name: baseName, dual_lens: true, lens_role: LENS_ROLE.FIXED,
+          channel: '2', base_stream: primaryName, src: src2,
+          name: lensDisplayName(baseName, LENS_ROLE.FIXED),
+        },
+      } });
+      dispatch({ type: 'reload' });
+      toast('已启用第 2 镜头，可独立直播与回放');
+    } catch (e) {
+      await deleteStream(ch2).catch(() => {});
+      toast('启用第 2 镜头失败：' + (e.message || '未知错误'), true);
+    }
+  }, [stateRef, dispatch, toast]);
+
   const doDeleteCamera = useCallback(async (cam) => {
     // Drop any in-flight poll result so it can't resurrect this stream's meta.
     window.dispatchEvent(new Event('imi-streams-cleared'));
-    try { await fetch(`/api/streams?src=${encodeURIComponent(cam.name)}`, { method: 'DELETE' }); } catch { /* engine down */ }
-    const meta = { ...state.meta };
-    delete meta[cam.name];
-    dispatch({ type: 'metaReplace', meta });
-    dispatch({ type: 'paused', name: cam.name, add: false });
-    window.dispatchEvent(new Event('imi-refresh'));
+    const cur = stateRef.current;
+    // Re-read meta after each await so a concurrent nickname sync is not clobbered.
+    const remove = (...names) => {
+      const meta = { ...stateRef.current.meta };
+      for (const name of names) {
+        delete meta[name];
+        dispatch({ type: 'paused', name, add: false });
+      }
+      dispatch({ type: 'metaReplace', meta });
+    };
+    const refresh = () => window.dispatchEvent(new Event('imi-refresh'));
+
+    // Fixed lens: only delete itself.
+    if (cam?.base_stream) {
+      try { await deleteStream(cam.name); }
+      catch (e) { toast('删除副镜头失败：' + (e.message || '引擎无响应'), true); return; }
+      remove(cam.name);
+      refresh();
+      toast('已删除副镜头');
+      return;
+    }
+
+    // Primary lens: cascade to the paired fixed lens first. Abort the primary
+    // delete if the fixed lens still exists, so no invisible orphan is left.
+    const ch2 = secondaryStreamName(cam.name);
+    const hasSecond = !!cur.meta[ch2]?.base_stream || !!cur.streams?.[ch2];
+    if (hasSecond) {
+      try { await deleteStream(ch2); }
+      catch (e) { toast('副镜头删除失败，已取消删除主镜头：' + (e.message || '引擎无响应'), true); return; }
+      remove(ch2);
+    }
+    try { await deleteStream(cam.name); }
+    catch (e) {
+      dispatch({ type: 'reload' });
+      refresh();
+      toast('主镜头删除失败，副镜头已关闭：' + (e.message || '引擎无响应'), true);
+      return;
+    }
+    remove(cam.name);
+    refresh();
     toast('已删除摄像头');
-  }, [state.meta, dispatch, toast]);
+  }, [stateRef, dispatch, toast]);
 
   const askDeleteCamera = (cam) => askConfirm(
     `确定删除「${state.meta[cam.name]?.name || cam.name}」？`,
@@ -684,6 +777,7 @@ export default function Dashboard() {
               onCardState={onCardState}
               onDelete={askDeleteCamera}
               onQuality={changeCameraQuality}
+              onToggleLens={toggleSecondLens}
             />
           </div>
           {!wall && <StatusBar onlineCount={onlineCount} totalCount={camerasWithState.length} streamCount={camerasWithState.length} />}
