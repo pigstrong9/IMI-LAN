@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  isDualLensModel, isDoorbellModel, secondaryStreamName, withChannel,
+  isDualLensModel, isKnownDualLensModel, isDoorbellModel, secondaryStreamName, withChannel,
   expandDualLensRow, stripLensSuffix, lensDisplayName, syncDualLensMeta,
 } from '../src/lib/dualLens.js';
 
@@ -32,6 +32,12 @@ test('explicit meta overrides the verified list in both directions', () => {
   assert.equal(isDualLensModel('unknown.model', { dual_lens: true }), true);
   assert.equal(isDualLensModel('unknown.model', { dual_lens: 'true' }), false);
   assert.equal(isDualLensModel('unknown.model'), false);
+});
+
+test('known-model check ignores the dual_lens override', () => {
+  assert.equal(isKnownDualLensModel('isa.camera.hlmax'), true);
+  assert.equal(isKnownDualLensModel('unknown.model'), false);
+  assert.equal(isKnownDualLensModel('madv.cateye.dlc5jz'), false);
 });
 
 test('display names never accumulate suffixes', () => {

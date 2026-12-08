@@ -58,6 +58,13 @@ export function isDualLensModel(model, meta = null) {
   return KNOWN_DUAL_LENS_MODELS.has(m);
 }
 
+/** Model-list membership only, ignoring a user's dual_lens override. */
+export function isKnownDualLensModel(model) {
+  const m = normalizeModel(model);
+  if (!m || m.includes('.cateye.') || m.includes('doorbell')) return false;
+  return KNOWN_DUAL_LENS_MODELS.has(m);
+}
+
 /** Remove a trailing lens suffix; idempotent for names without one. */
 export function stripLensSuffix(name) {
   const s = String(name || '');

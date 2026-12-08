@@ -452,6 +452,31 @@ async function s_dual_lens() {
   record('删除后主副 meta 均已清理', !metaLeft.cam_3001 && !metaLeft.cam_3001_ch2, JSON.stringify(Object.keys(metaLeft)));
 }
 
+async function s_dual_lens_guard() {
+  await resetMock(true);
+  await seed();
+  // Inject a complete meta row so the lens entry is deterministically visible.
+  await js(`localStorage.setItem('imi.meta', JSON.stringify({ cam_1001: {
+    name: '客厅摄像头', base_name: '客厅摄像头', model: 'chuangmi.camera.029a02',
+    did: '1001', src: 'xiaomi://u:cn@192.0.2.10?did=1001&model=chuangmi.camera.029a02',
+    dual_lens: false,
+  } }))`);
+  await session.reload();
+  await session.waitFor(`!!document.querySelector('.app-shell')`, 8000);
+  await sleep(2400);
+
+  await js(`document.querySelector('.camera-card[data-name="cam_1001"] [aria-label="更多操作"]')?.click()`);
+  await session.waitFor(`document.querySelectorAll('[role="menuitem"]').length > 0`);
+  await clickText('[role="menuitem"]', '启用第 2 镜头');
+  const shown = await session.waitFor(`!!document.querySelector('[role="alertdialog"]')`, 4000);
+  const text = await js(`document.querySelector('[role="alertdialog"]')?.textContent || ''`);
+  record('未验证机型启用第 2 镜头需确认', shown === true && /不在已验证/.test(text), text.slice(0, 80));
+  await clickText('[role="alertdialog"] button', '取消');
+  await sleep(300);
+  record('取消确认后不写副流', !(await js(`!!document.querySelector('[role="alertdialog"]')`))
+    && !(await js(`!!JSON.parse(localStorage.getItem('imi.meta')||'{}').cam_1001_ch2`)));
+}
+
 async function s_error_guidance() {
   await resetMock(true);
   await api('/__mock/streams/clear');
@@ -1190,6 +1215,7 @@ const scenarios = [
   ['add camera', s_add_camera],
   ['add camera retry', s_add_camera_retry],
   ['dual lens', s_dual_lens],
+  ['dual lens guard', s_dual_lens_guard],
   ['error guidance', s_error_guidance],
   ['delete camera', s_delete_camera],
   ['pause camera', s_pause_camera],

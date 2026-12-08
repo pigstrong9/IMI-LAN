@@ -15,7 +15,7 @@ import { IS_TV } from '../lib/platform.js';
 import { applyQuality } from '../lib/quality.js';
 import { putStream, deleteStream, streamSources, transcodeOn } from '../lib/transcode.js';
 import {
-  secondaryStreamName, withChannel, stripLensSuffix, lensDisplayName, LENS_ROLE,
+  isKnownDualLensModel, secondaryStreamName, withChannel, stripLensSuffix, lensDisplayName, LENS_ROLE,
 } from '../lib/dualLens.js';
 import { checkUpdate, RELEASES_PAGE } from '../lib/update.js';
 import { HAS_NATIVE_UPDATE, nativeStatus } from '../lib/nativeUpdate.js';
@@ -530,7 +530,10 @@ export default function Dashboard() {
     toast('已重新读取设备');
   }, [toast]);
 
-  const askConfirm = (message, action) => { setConfirm(message); setConfirmAction(() => action); };
+  const askConfirm = useCallback((message, action) => {
+    setConfirm(message);
+    setConfirmAction(() => action);
+  }, []);
 
   // Enable/disable the second lens of an existing dual-lens camera. The entry
   // is explicit (never a silent migration) because each lens occupies its own
@@ -587,6 +590,24 @@ export default function Dashboard() {
       toast('启用第 2 镜头失败：' + (e.message || '未知错误'), true);
     }
   }, [stateRef, dispatch, toast]);
+
+  // Unverified models: confirm before spending a second P2P slot on a lens that
+  // may not exist. Verified models (and already-live second lenses) act directly.
+  const requestToggleSecondLens = useCallback((cam) => {
+    const cur = stateRef.current;
+    const meta = cur.meta[cam.name] || {};
+    const primaryName = meta.base_stream || cam.name;
+    const primary = cur.meta[primaryName] || meta;
+    const secondLive = !!cur.streams?.[secondaryStreamName(primaryName)];
+    if (!secondLive && !isKnownDualLensModel(primary.model) && primary.dual_lens !== true) {
+      askConfirm(
+        `「${primary.name || cam.name}」不在已验证的双摄机型名单中，第 2 镜头可能无法使用。仍要尝试启用？`,
+        () => toggleSecondLens(cam),
+      );
+      return;
+    }
+    toggleSecondLens(cam);
+  }, [stateRef, askConfirm, toggleSecondLens]);
 
   const doDeleteCamera = useCallback(async (cam) => {
     // Drop any in-flight poll result so it can't resurrect this stream's meta.
@@ -777,7 +798,7 @@ export default function Dashboard() {
               onCardState={onCardState}
               onDelete={askDeleteCamera}
               onQuality={changeCameraQuality}
-              onToggleLens={toggleSecondLens}
+              onToggleLens={requestToggleSecondLens}
             />
           </div>
           {!wall && <StatusBar onlineCount={onlineCount} totalCount={camerasWithState.length} streamCount={camerasWithState.length} />}
