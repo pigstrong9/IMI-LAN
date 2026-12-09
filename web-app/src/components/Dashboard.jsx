@@ -11,10 +11,10 @@ import { useApp } from '../state/AppContext.jsx';
 import { useAppEngine } from '../state/useAppEngine.js';
 import { useAppFeatures, useSwipeSwitch, useWallMode, usePhoneLayout } from '../state/useAppFeatures.js';
 import { useTvNav } from '../state/useTvNav.js';
-import { IS_TV } from '../lib/platform.js';
+import { IS_TV, IMI_WIN } from '../lib/platform.js';
 import { applyQuality } from '../lib/quality.js';
 import { putStream, streamSources, transcodeOn } from '../lib/transcode.js';
-import { checkUpdate, RELEASES_PAGE } from '../lib/update.js';
+import { checkUpdate, mirrorUrl, openExternal, RELEASES_PAGE } from '../lib/update.js';
 import { HAS_NATIVE_UPDATE, nativeStatus } from '../lib/nativeUpdate.js';
 import { LAYOUT_LABELS, layoutSpec, pickVisibleCameras } from '../lib/layout.js';
 import { cameraOnline, groupCameras, roomLabel } from '../lib/rooms.js';
@@ -453,10 +453,19 @@ export default function Dashboard() {
   const doCheckUpdate = useCallback(async () => {
     toast('正在检查更新…');
     try {
-      const r = await checkUpdate();
+      const r = await checkUpdate({ manual: true });
       if (r.available) {
         setUpdateInfo(r);
-        toast(`发现新版本 ${r.tag}，可在 设置 → 检查更新 查看`);
+        // 桌面端一次点击到底：直接让系统浏览器下载本平台安装包
+        // （Windows .exe / macOS .dmg，走 gh-proxy 镜像）。Electron 的
+        // window.open 由主进程 setWindowOpenHandler 转给 shell.openExternal，
+        // 不受浏览器弹窗策略影响。
+        if (IMI_WIN && r.downloadUrl) {
+          openExternal(mirrorUrl(r.downloadUrl));
+          toast(`发现新版本 ${r.tag}，已在浏览器中开始下载`);
+        } else {
+          toast(`发现新版本 ${r.tag}，可在 设置 → 检查更新 查看`);
+        }
       } else if (r.reason === 'no-local-version') {
         setUpdateInfo({ available: false, fallback: true, url: r.url || RELEASES_PAGE });
         toast('当前环境无法自动比对版本，可点击前往发布页');

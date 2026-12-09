@@ -11,6 +11,7 @@ import android.provider.Settings
 import android.util.Log
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
@@ -43,13 +44,18 @@ internal object UpdateManager {
     private const val USER_AGENT =
         "IMI-LAN-Android/${BuildConfig.VERSION_NAME} (+https://github.com/pigstrong9/IMI-LAN)"
 
-    /** 取 releases/latest。空前缀 = 直连；与 web-app 侧保持同一份名单 */
+    /**
+     * 取 releases/latest。空前缀 = 直连。
+     * 网页侧对应 web-app/src/lib/update.js 的 API_SOURCES（4 项，多两个镜像）；
+     * 那边下载资产不走轮换，所以没有对应的 ASSET_SOURCES。扩充镜像时两处一起改。
+     */
     private val API_SOURCES = listOf("", "https://gh-proxy.com/")
 
     /**
      * 取 APK 资产。国内直连 github.com 成功率很低且失败要等满超时，
      * 所以镜像优先、直连垫底；gh-proxy.com 是首选镜像。
      * 名单会腐坏：全部失败时网页会引导用户打开 Release 页面手动下载。
+     * 网页侧没有对应列表（固定用 MIRROR_PREFIX 单镜像）。
      */
     private val ASSET_SOURCES = listOf(
         "https://gh-proxy.com/",
@@ -389,12 +395,21 @@ internal object UpdateManager {
                 prefs(ctx).edit().putString(KEY_ASSET, prefix).apply()
                 return target
             } catch (e: Exception) {
-                part.delete()
+                // 网络中断保留 .part，下一个源/下一次可续传；内容类失败
+                // （哈希、大小不符）必须丢掉，否则续传基底就是脏数据。
+                if (e is ContentMismatchException) part.delete()
                 lastError = e
             }
         }
         throw IOException("所有源都下载失败", lastError)
     }
+
+    /**
+     * 下载内容本身有问题（哈希或大小对不上）。与网络类失败区分开：
+     * 这类失败留下的 .part 是脏数据，续传只会一直失败，必须删掉重下。
+     * 用类型而非异常消息文案判定，改文案不会静默破坏这个行为。
+     */
+    private class ContentMismatchException(message: String) : IOException(message)
 
     private fun downloadOne(
         url: String,
@@ -403,16 +418,45 @@ internal object UpdateManager {
         expectedSha: String?,
         onProgress: (Float) -> Unit,
     ) {
+        // 断点续传：.part 里有半截数据就带 Range 续上，弱网下不用整包重来。
+        // 续传时 SHA-256 必须先吃掉已有字节，否则校验必然失败。
+        var existing = if (dest.isFile) dest.length() else 0L
         val conn = open(url)
         try {
+            if (existing > 0) conn.setRequestProperty("Range", "bytes=$existing-")
             val code = conn.responseCode
+            // 416 = Range Not Satisfiable（HttpURLConnection 没有对应常量）
+            if (code == 416) {
+                // 已有字节 ≥ 远端文件（上次下完但没 rename），丢掉重来
+                dest.delete()
+                existing = 0L
+                throw IOException("续传位置无效，已重置 - $url")
+            }
             if (code !in 200..299) throw IOException("HTTP $code - $url")
+            // 服务器不支持 Range 会返回 200（全量）：此时只能从头写
+            val resumed = existing > 0 && code == HttpURLConnection.HTTP_PARTIAL
+            if (existing > 0 && !resumed) existing = 0L
+
             // 优先用 API 报的大小做进度分母：镜像不给 content-length 也能显示进度
-            val total = if (info.apkSize > 0) info.apkSize else conn.contentLengthLong
+            val total = when {
+                info.apkSize > 0 -> info.apkSize
+                resumed -> existing + conn.contentLengthLong
+                else -> conn.contentLengthLong
+            }
             val digest = MessageDigest.getInstance("SHA-256")
-            var copied = 0L
+            if (existing > 0) {
+                dest.inputStream().use { input ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        digest.update(buffer, 0, n)
+                    }
+                }
+            }
+            var copied = existing
             conn.inputStream.use { input ->
-                dest.outputStream().use { output ->
+                FileOutputStream(dest, resumed).use { output ->
                     val buffer = ByteArray(64 * 1024)
                     while (true) {
                         val n = input.read(buffer)
@@ -427,12 +471,12 @@ internal object UpdateManager {
                 }
             }
             if (total > 0 && copied != total) {
-                throw IOException("大小不符：期望 $total 字节，实收 $copied 字节")
+                throw ContentMismatchException("大小不符：期望 $total 字节，实收 $copied 字节")
             }
             if (expectedSha != null) {
                 val actual = digest.digest().toHex()
                 if (!actual.equals(expectedSha, ignoreCase = true)) {
-                    throw IOException("哈希不符：期望 $expectedSha，实际 $actual")
+                    throw ContentMismatchException("哈希不符：期望 $expectedSha，实际 $actual")
                 }
             }
         } finally {

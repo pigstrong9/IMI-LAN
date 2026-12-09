@@ -1,14 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import { Button, Switch } from '@heroui/react';
 import { useApp } from '../state/AppContext.jsx';
-import { HAS_SHELL, PREFER_SD, IS_PHONE } from '../lib/platform.js';
+import { HAS_SHELL, PREFER_SD, IS_PHONE, IMI_WIN } from '../lib/platform.js';
 import { copyText, maskUser } from '../lib/utils.js';
-import { appVersion, ISSUES_PAGE, openExternal, openReleases, PROJECT_PAGE } from '../lib/update.js';
+import { appVersion, ISSUES_PAGE, mirrorUrl, openExternal, openReleases, PROJECT_PAGE } from '../lib/update.js';
 import {
   HAS_NATIVE_UPDATE, nativeCheck, nativeDownloadAndInstall,
   nativeInstallPending, nativeOpenUnknownSources, nativeStatus,
 } from '../lib/nativeUpdate.js';
 import { copyDiagnostic } from '../lib/diagnostics.js';
+import { formatBytes } from '../lib/storage.js';
 import { THEME_ORDER } from '../lib/theme.js';
 import { useFocusTrap } from '../state/useAppFeatures.js';
 import { LAYOUT_ICONS, IconRefresh } from './Icons.jsx';
@@ -275,6 +276,14 @@ export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, o
                 <span>检查更新</span>
                 {HAS_NATIVE_UPDATE ? (
                   <NativeUpdateControl st={nativeState} />
+                ) : updateInfo?.available && IMI_WIN && updateInfo.downloadUrl ? (
+                  // 桌面端：直接交给系统浏览器下载本平台安装包（Win .exe / mac .dmg，
+                  // 走 gh-proxy 镜像），省掉「打开 Release 页 → 再找资产」这一步。
+                  <button type="button" className="link-btn" data-external="1"
+                    title={`将在浏览器中下载 ${updateInfo.downloadName || '安装包'}（镜像加速）`}
+                    onClick={() => openExternal(mirrorUrl(updateInfo.downloadUrl))}>
+                    下载 {updateInfo.tag}{updateInfo.downloadSize > 0 ? ` · ${formatBytes(updateInfo.downloadSize)}` : ''}
+                  </button>
                 ) : updateInfo?.available ? (
                   <button type="button" className="link-btn" data-external="1" onClick={() => openReleases(updateInfo.url)}>
                     发现新版 {updateInfo.tag} · 查看

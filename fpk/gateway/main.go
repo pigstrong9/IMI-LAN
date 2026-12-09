@@ -32,6 +32,10 @@ var loginHTML []byte
 
 const cookieName = "imi_auth"
 
+// version 由 fpk/build.py 用 -ldflags "-X main.version=..." 注入（取自 manifest）。
+// 未注入时保持 "dev"：前端据此判断能否自动比对版本，见 web-app/src/lib/update.js。
+var version = "dev"
+
 const (
 	loginMaxFails = 5
 	loginBlockFor = 30 * time.Second
@@ -580,6 +584,8 @@ func main() {
 			"ok": true, "service": "imi-gateway", "instance": *instanceID,
 			// 前端据此区分「局域网带密码网关」与安卓壳的 no-auth 网关
 			"auth": !*noAuth,
+			// 应用版本：fnOS / 浏览器没有 ?appVer 和安卓 UA，靠这里自报才能比对更新
+			"version": version,
 		})
 	})
 	mux.HandleFunc("/__imi/logout", func(w http.ResponseWriter, r *http.Request) {
