@@ -61,6 +61,7 @@ function reset() {
   state.xiaomiFails = 0;
   state.log = [];
   logSeq = 0;
+  dualModel = 'hlmax';
 }
 
 function roomsPayload() {
@@ -89,6 +90,19 @@ const DUAL_SOURCE = {
   info: 'ip: 192.0.2.30, mac: AA:BB:CC:DD:EE:30',
   url: 'xiaomi://verify-user:cn@192.0.2.30?did=3001&model=isa.camera.hlmax',
 };
+
+// Models whose fixed lens has a different subtype table (issue #2). The verify
+// run swaps the dual fixture's model so the fixed-lens mapping is covered.
+const DUAL_MODELS = {
+  hlmax: 'isa.camera.hlmax',
+  c500ch: 'mxiang.camera.c500ch',
+};
+let dualModel = 'hlmax';
+
+function dualSource() {
+  const model = DUAL_MODELS[dualModel] || DUAL_MODELS.hlmax;
+  return { ...DUAL_SOURCE, url: DUAL_SOURCE.url.replace(/model=[^&]*/, `model=${model}`) };
+}
 
 function logRequest(source, req, url) {
   state.log.push({ seq: ++logSeq, t: Date.now(), source, method: req.method, path: url.pathname, query: url.search });
@@ -121,7 +135,12 @@ function startWeb() {
         }
         if (p === '/__mock/gateway') { state.gateway = url.searchParams.get('enabled') !== '0'; return send(res, 200, 'application/json', JSON.stringify({ gateway: state.gateway })); }
         if (p === '/__mock/user') { state.user = url.searchParams.get('enabled') !== '0'; return send(res, 200, 'application/json', JSON.stringify({ enabled: state.user })); }
-        if (p === '/__mock/dual') { state.dual = url.searchParams.get('enabled') !== '0'; return send(res, 200, 'application/json', JSON.stringify({ dual: state.dual })); }
+        if (p === '/__mock/dual') {
+          state.dual = url.searchParams.get('enabled') !== '0';
+          const model = url.searchParams.get('model');
+          if (model && DUAL_MODELS[model]) dualModel = model;
+          return send(res, 200, 'application/json', JSON.stringify({ dual: state.dual, model: dualModel }));
+        }
         if (p === '/__mock/streams/clear') { state.streams = {}; return send(res, 200, 'application/json', '{"ok":true}'); }
         if (p === '/__mock/xiaomi-fail') { state.xiaomiFails = Number(url.searchParams.get('n') || 0); return send(res, 200, 'application/json', '{"ok":true}'); }
         if (p === '/__mock/log') return send(res, 200, 'application/json', JSON.stringify(state.log));
@@ -201,7 +220,7 @@ function startWeb() {
             state.xiaomiFails -= 1;
             return send(res, 500, 'text/plain', 'engine restarting');
           }
-          const sources = state.dual ? [...SOURCES, DUAL_SOURCE] : SOURCES;
+          const sources = state.dual ? [...SOURCES, dualSource()] : SOURCES;
           return send(res, 200, 'application/json', JSON.stringify({ sources }));
         }
         let body = '';

@@ -1,5 +1,6 @@
 // API client — ported verbatim from web/app.js.
 import { timeoutSignal } from './utils.js';
+import { setGatewayVersion } from './runtimeVersion.js';
 
 /** Detect fnOS gateway mode (gateway sets service=imi-gateway & auth=true). */
 export async function detectGatewayMode() {
@@ -10,6 +11,9 @@ export async function detectGatewayMode() {
     });
     if (!res.ok) return false;
     const data = await res.json();
+    // Same response carries the app version; recording it here costs no extra
+    // request and lets fnOS update checks work (see lib/runtimeVersion.js).
+    setGatewayVersion(data?.version);
     return data?.service === 'imi-gateway' && data?.auth === true;
   } catch {
     return false;

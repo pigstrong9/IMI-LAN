@@ -218,9 +218,10 @@ def go_env(goos: str = "linux", goarch: str = "amd64") -> dict[str, str]:
 
 
 def build_go(go: str, cwd: Path, out: Path,
-             goos: str = "linux", goarch: str = "amd64") -> None:
+             goos: str = "linux", goarch: str = "amd64",
+             ldflags: str = "-s -w") -> None:
     info(f"building {out.name} ({goos}/{goarch})")
-    cmd = [go, "build", "-trimpath", "-ldflags", "-s -w", "-o", str(out), "."]
+    cmd = [go, "build", "-trimpath", "-ldflags", ldflags, "-o", str(out), "."]
     res = subprocess.run(cmd, cwd=cwd, env=go_env(goos, goarch))
     if res.returncode != 0:
         die(f"go build failed in {cwd}")
@@ -438,7 +439,9 @@ def main() -> None:
     engine = bin_dir / "go2rtc"
     gateway = bin_dir / "imi-gateway"
     build_go(go, src, engine)
-    build_go(go, FPK / "gateway", gateway)
+    # 网关自报版本：/__imi/health 的 version 字段，前端据此比对更新
+    build_go(go, FPK / "gateway", gateway,
+             ldflags=f"-s -w -X main.version={version}")
 
     if elf_machine(engine) != 62 or elf_machine(gateway) != 62:
         die("compiled binary is not x86_64")

@@ -11,13 +11,13 @@ import { useApp } from '../state/AppContext.jsx';
 import { useAppEngine } from '../state/useAppEngine.js';
 import { useAppFeatures, useSwipeSwitch, useWallMode, usePhoneLayout } from '../state/useAppFeatures.js';
 import { useTvNav } from '../state/useTvNav.js';
-import { IS_TV } from '../lib/platform.js';
-import { applyQuality } from '../lib/quality.js';
+import { IS_TV, IMI_WIN } from '../lib/platform.js';
+import { applyQuality, tierFor, withSubtype } from '../lib/quality.js';
 import { putStream, deleteStream, streamSources, transcodeOn } from '../lib/transcode.js';
 import {
   isKnownDualLensModel, secondaryStreamName, withChannel, stripLensSuffix, lensDisplayName, LENS_ROLE,
 } from '../lib/dualLens.js';
-import { checkUpdate, RELEASES_PAGE } from '../lib/update.js';
+import { checkUpdate, mirrorUrl, openExternal, RELEASES_PAGE } from '../lib/update.js';
 import { HAS_NATIVE_UPDATE, nativeStatus } from '../lib/nativeUpdate.js';
 import { LAYOUT_LABELS, layoutSpec, pickVisibleCameras } from '../lib/layout.js';
 import { cameraOnline, groupCameras, roomLabel } from '../lib/rooms.js';
@@ -354,9 +354,10 @@ export default function Dashboard() {
       const src = streamSource(state, cam.name);
       if (!src) continue;
       const full = transcodeFullFor(cam.name, state.settings.layout, viewerOpen, viewerCamera);
+      const meta = state.meta[cam.name] || {};
       try {
-        const r = await applyQuality(cam.name, q, cam.model || state.meta[cam.name]?.model, src, transcode, full);
-        dispatch({ type: 'meta', patch: { [cam.name]: { ...(state.meta[cam.name] || {}), src: r.src, quality: q, model: cam.model } }, persist: true });
+        const r = await applyQuality(cam.name, q, cam.model || meta.model, src, transcode, full, meta.lens_role || '');
+        dispatch({ type: 'meta', patch: { [cam.name]: { ...meta, src: r.src, quality: q, model: cam.model } }, persist: true });
       } catch { /* keep old quality for this camera */ }
     }
     dispatch({ type: 'reload' });
@@ -374,7 +375,7 @@ export default function Dashboard() {
     const { open: viewerOpen, name: viewerCamera } = viewerStateRef.current;
     const full = transcodeFullFor(cam.name, cur.settings.layout, viewerOpen, viewerCamera);
     try {
-      const r = await applyQuality(cam.name, q, cam.model || meta.model, src, transcodeOn(cur.streams), full);
+      const r = await applyQuality(cam.name, q, cam.model || meta.model, src, transcodeOn(cur.streams), full, meta.lens_role || '');
       dispatch({ type: 'meta', patch: { [cam.name]: { ...meta, src: r.src, quality: q, model: cam.model } }, persist: true });
       dispatch({ type: 'reload' });
       toast(q === 'hd' ? '已切换高清' : '已切换流畅');
@@ -456,10 +457,19 @@ export default function Dashboard() {
   const doCheckUpdate = useCallback(async () => {
     toast('正在检查更新…');
     try {
-      const r = await checkUpdate();
+      const r = await checkUpdate({ manual: true });
       if (r.available) {
         setUpdateInfo(r);
-        toast(`发现新版本 ${r.tag}，可在 设置 → 检查更新 查看`);
+        // 桌面端一次点击到底：直接让系统浏览器下载本平台安装包
+        // （Windows .exe / macOS .dmg，走 gh-proxy 镜像）。Electron 的
+        // window.open 由主进程 setWindowOpenHandler 转给 shell.openExternal，
+        // 不受浏览器弹窗策略影响。
+        if (IMI_WIN && r.downloadUrl) {
+          openExternal(mirrorUrl(r.downloadUrl));
+          toast(`发现新版本 ${r.tag}，已在浏览器中开始下载`);
+        } else {
+          toast(`发现新版本 ${r.tag}，可在 设置 → 检查更新 查看`);
+        }
       } else if (r.reason === 'no-local-version') {
         setUpdateInfo({ available: false, fallback: true, url: r.url || RELEASES_PAGE });
         toast('当前环境无法自动比对版本，可点击前往发布页');
@@ -571,7 +581,10 @@ export default function Dashboard() {
       toast('缺少设备信息，无法启用第 2 镜头', true);
       return;
     }
-    const src2 = withChannel(src, '2');
+    // The fixed lens may need a different subtype for the same tier
+    // (c500ch: HD is 3 on the fixed lens, 2 is rejected by the firmware).
+    const tier = tierFor(src, primary.quality, primary.model, LENS_ROLE.FIXED);
+    const src2 = withChannel(withSubtype(src, tier, primary.model, LENS_ROLE.FIXED), '2');
     const full = transcodeFullFor(primaryName, cur.settings.layout, false, '');
     try {
       await putStream(ch2, streamSources(ch2, src2, transcodeOn(cur.streams), full));

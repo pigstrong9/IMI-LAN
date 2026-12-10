@@ -48,21 +48,26 @@ export function useAppFeatures({ onBgSleep, onBgWake }) {
   // Silent update check on startup, once, no noise on failure.
   // Android goes through the native updater (it can do mirrors/download/install);
   // the web check stays for browsers, Electron and the fnOS gateway.
+  //
+  // The gateway probe runs first and on purpose: fnOS carries no ?appVer and no
+  // Android UA, so appVersion() only knows the version after /__imi/health
+  // answers. Checking earlier would degrade every fnOS install to a bare link.
   useEffect(() => {
     if (HAS_NATIVE_UPDATE) {
       nativeCheck(false);
-      return;
+      return undefined;
     }
-    checkUpdate().then((r) => {
-      if (r.available) window.dispatchEvent(new CustomEvent('imi-update', { detail: r }));
-    }).catch(() => {});
-  }, []);
-
-  // fnOS gateway serves the UI behind its own login; expose a logout action.
-  useEffect(() => {
-    detectGatewayMode().then((on) => {
-      if (on) dispatch({ type: 'patch', patch: { gateway: true } });
-    }).catch(() => {});
+    let cancelled = false;
+    detectGatewayMode()
+      .then((on) => { if (on && !cancelled) dispatch({ type: 'patch', patch: { gateway: true } }); })
+      .catch(() => {})
+      .finally(() => {
+        if (cancelled) return;
+        checkUpdate({ manual: false }).then((r) => {
+          if (r.available) window.dispatchEvent(new CustomEvent('imi-update', { detail: r }));
+        }).catch(() => {});
+      });
+    return () => { cancelled = true; };
   }, [dispatch]);
 }
 

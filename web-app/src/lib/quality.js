@@ -11,27 +11,76 @@ export const QUALITY_BY_MODEL = {
   _default: { hd: 2, sd: 1 },
 };
 
-export function qualityMap(model) {
-  return Object.prototype.hasOwnProperty.call(QUALITY_BY_MODEL, model)
-    ? QUALITY_BY_MODEL[model]
+/**
+ * Dual-lens firmware exposes a *different* quality table on the fixed lens.
+ * Verified on mxiang.camera.c500ch (issue #2): the fixed lens accepts 1 = SD
+ * and 3 = HD/2K, while subtype=2 is rejected outright — the firmware drops the
+ * cs2 command channel (`miss: read media: cs2: EOF`). The primary lens keeps
+ * the normal table (1 = SD, 2 = HD), so a single per-model map is not enough.
+ *
+ * Only add models here after a real device confirms the mapping; anything not
+ * listed falls back to QUALITY_BY_MODEL and may hit the same firmware reject.
+ */
+export const FIXED_LENS_QUALITY_BY_MODEL = {
+  'mxiang.camera.c500ch': { hd: 3, sd: 1 },
+  'mxiang.camera.c500os': { hd: 3, sd: 1 },
+};
+
+function normalizeModel(model) {
+  return String(model || '').trim().toLowerCase();
+}
+
+/**
+ * Quality table for one lens of a camera.
+ * `lensRole === 'fixed'` switches to the fixed-lens table when the model has
+ * a verified entry; every other case keeps the legacy per-model behaviour.
+ */
+export function qualityMap(model, lensRole = '') {
+  const key = normalizeModel(model);
+  if (lensRole === 'fixed' && Object.prototype.hasOwnProperty.call(FIXED_LENS_QUALITY_BY_MODEL, key)) {
+    return FIXED_LENS_QUALITY_BY_MODEL[key];
+  }
+  return Object.prototype.hasOwnProperty.call(QUALITY_BY_MODEL, key)
+    ? QUALITY_BY_MODEL[key]
     : QUALITY_BY_MODEL._default;
 }
 
+/** Resolve the subtype number for a quality tier on one lens. */
+export function subtypeFor(q, model, lensRole = '') {
+  const map = qualityMap(model, lensRole);
+  return map[q] ?? map.hd;
+}
+
 /** Return the same source URL with the subtype for a quality tier. */
-export function withSubtype(src, q, model) {
-  const map = qualityMap(model);
-  const subtype = map[q] ?? map.hd;
+export function withSubtype(src, q, model, lensRole = '') {
+  const subtype = subtypeFor(q, model, lensRole);
   const u = new URL(src);
   u.searchParams.set('subtype', String(subtype));
   return u.toString();
 }
 
 /** Apply a quality tier to a stream via go2rtc PUT /api/streams. */
-export async function applyQuality(name, q, model, src, transcode = false, full = false) {
+export async function applyQuality(name, q, model, src, transcode = false, full = false, lensRole = '') {
   if (!src) throw new Error('missing stream url');
-  const map = qualityMap(model);
-  const subtype = map[q] ?? map.hd;
-  const next = withSubtype(src, q, model);
+  const subtype = subtypeFor(q, model, lensRole);
+  const next = withSubtype(src, q, model, lensRole);
   await putStream(name, transcode ? [next, transcodeSrc(name, full)] : [next]);
   return { src: next, subtype };
+}
+
+/**
+ * Resolve which quality tier a stream is currently on, for cases where a
+ * second lens must be derived from an existing source URL. An explicit saved
+ * tier wins; otherwise invert the model's subtype table; a source without a
+ * subtype is HD, matching go2rtc's default in `StartMedia`.
+ */
+export function tierFor(src, savedQuality, model, lensRole = '') {
+  if (savedQuality === 'hd' || savedQuality === 'sd') return savedQuality;
+  const map = qualityMap(model, lensRole);
+  let sub = '';
+  try {
+    sub = new URL(src).searchParams.get('subtype') || '';
+  } catch { /* malformed url: fall through to the default tier */ }
+  if (sub && sub === String(map.sd) && sub !== String(map.hd)) return 'sd';
+  return 'hd';
 }

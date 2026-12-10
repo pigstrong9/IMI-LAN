@@ -5,7 +5,7 @@
 import { copyText, timeoutSignal } from './utils.js';
 import { loadJSON } from './storage.js';
 import { QR_ORIGIN } from './platform.js';
-import { appVersion } from './update.js';
+import { appVersion, updateDiagnostics } from './update.js';
 
 const ERROR_KEY = 'imi.errors';
 const LOGIN_KEY = 'imi.loginMethod';
@@ -318,6 +318,17 @@ function ipCompareLines(streams, rooms) {
   });
 }
 
+// 更新检查最近一次结果：失败时报告能说清是「被墙 / 限流 / 没版本号 / 真的最新」，
+// 否则「从没见过更新提示」的用户反馈无从下手。
+function updateSummary() {
+  const d = updateDiagnostics();
+  if (!d) return '未记录（本次启动未检查，或当前环境不支持）';
+  const when = d.at ? new Date(d.at).toLocaleString('zh-CN') : '时间未知';
+  if (!d.ok) return `失败 · ${d.reason || '未知原因'} · ${when}`;
+  const versions = d.current ? `${d.current} → ${d.tag}` : String(d.tag || '');
+  return `成功 · ${versions} · 源 ${d.source || '未知'} · ${when}`;
+}
+
 export async function buildDiagnosticReport(state) {
   const roomsQuery = new URLSearchParams({ region: state?.region || 'cn', id: state?.user || '' });
   const [apiInfo, logs, streams, health, rooms, gwLogs] = await Promise.all([
@@ -360,6 +371,7 @@ export async function buildDiagnosticReport(state) {
     '## 诊断信息（已自动脱敏）',
     `- 生成时间：${new Date().toLocaleString('zh-CN')}`,
     `- 应用版本：${sanitize(appVersion()) || '未知'}`,
+    `- 更新检查：${updateSummary()}`,
     `- 运行形态：${typeof window !== 'undefined' && window.IMIAndroid ? '安卓 APK' : '桌面 / 网页'}`,
     `- 引擎：GO2RTC ${sanitize(apiInfo?.version || state?.engine || '未知')}（${state?.engineOK ? '已连接' : '未连接'}）`,
     `- 账号区域：${sanitize(state?.region || '未知')}`,

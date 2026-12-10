@@ -388,6 +388,9 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
       for (const d of picked) {
         const dual = isDualLensModel(d.model, stateRef.current.meta[d.streamName]);
         const baseName = dual ? stripLensSuffix(d.title) : d.title;
+        // Desktop leaves the primary subtype unset, which go2rtc treats as HD;
+        // keep the tier explicit so the fixed lens can map it to its own table.
+        const tier = PREFER_SD ? 'sd' : 'hd';
         const src = PREFER_SD ? withSubtype(d.url, 'sd', d.model) : d.url;
         const ch2Name = dual ? secondaryStreamName(d.streamName) : '';
         const primaryMeta = {
@@ -405,7 +408,10 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
           primaryWritten = true;
           const patch = { [d.streamName]: primaryMeta };
           if (dual) {
-            const ch2Src = withChannel(src, '2');
+            // The fixed lens has its own subtype table on some firmware
+            // (c500ch: HD is 3, 2 is rejected), so derive its source from the
+            // raw device URL instead of inheriting the primary's subtype.
+            const ch2Src = withChannel(withSubtype(d.url, tier, d.model, LENS_ROLE.FIXED), '2');
             await putStream(ch2Name, streamSources(ch2Name, ch2Src, transcode, transcodeFull));
             secondaryWritten = true;
             patch[ch2Name] = {

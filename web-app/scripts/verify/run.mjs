@@ -403,6 +403,12 @@ async function s_dual_lens() {
   const ch2 = puts.find((p) => decodeURIComponent(p.query).includes('name=cam_3001_ch2'));
   record('副流 URL 带 channel=2', !!ch2 && decodeURIComponent(ch2.query).includes('channel=2'),
     ch2 ? decodeURIComponent(ch2.query) : 'missing');
+  // Desktop sends no subtype for the primary lens; the fixed lens must still get
+  // an explicit one so firmware with a separate table is not sent the wrong tier.
+  // Parse the raw query: decoding first would turn the encoded `&model=` inside
+  // `src` into a parameter separator.
+  const ch2Src = ch2 ? new URL('http://x/' + ch2.query).searchParams.get('src') || '' : '';
+  record('副流带显式 subtype', /[?&]subtype=\d/.test(ch2Src), ch2Src || 'missing');
 
   const meta = JSON.parse((await js(`localStorage.getItem('imi.meta') || '{}'`)));
   record('meta 标记云台/固定镜头',
@@ -475,6 +481,45 @@ async function s_dual_lens_guard() {
   await sleep(300);
   record('取消确认后不写副流', !(await js(`!!document.querySelector('[role="alertdialog"]')`))
     && !(await js(`!!JSON.parse(localStorage.getItem('imi.meta')||'{}').cam_1001_ch2`)));
+}
+
+async function s_dual_lens_c500ch() {
+  // Issue #2 regression: the C500 dual's fixed lens rejects subtype=2 and only
+  // accepts 3 (HD/2K), so the add flow must not copy the primary's subtype.
+  await resetMock(true);
+  await api('/__mock/streams/clear');
+  await api('/__mock/dual?enabled=1&model=c500ch');
+  await seed();
+  await clickText('button', '添加摄像头');
+  await session.waitFor(`!!document.querySelector('.device-list .device[data-device="cam_3001"]')`, 12000);
+  await clickText('.pick-toolbar button', '全不选');
+  await js(`(() => { const el=document.querySelector('.device-list .device[data-device="cam_3001"] input'); if(!el) return false; el.click(); return true; })()`);
+  const seq = await maxSeq();
+  await clickText('.pick-actions button', '添加选中摄像头');
+  await sleep(2600);
+
+  const puts = (await logSince(seq)).filter((e) => e.method === 'PUT' && e.path === '/api/streams');
+  // Parse raw queries: decoding first would split the encoded `&model=` inside
+  // `src` into separate parameters.
+  const pick = (name) => {
+    const hit = puts.find((p) => new URL('http://x/' + p.query).searchParams.get('name') === name);
+    if (!hit) return '';
+    return new URL('http://x/' + hit.query).searchParams.get('src') || '';
+  };
+  const primarySrc = pick('cam_3001');
+  const fixedSrc = pick('cam_3001_ch2');
+  record('c500ch 主镜头不写副镜头档位', !/subtype=3/.test(primarySrc), primarySrc || 'missing');
+  record('c500ch 副镜头使用 subtype=3', /[?&]subtype=3(&|$)/.test(fixedSrc) && /channel=2/.test(fixedSrc),
+    fixedSrc || 'missing');
+  record('c500ch 副镜头不出现 subtype=2', !/[?&]subtype=2(&|$)/.test(fixedSrc), fixedSrc || 'missing');
+
+  // Switching the primary lens to HD must not rewrite the fixed lens to subtype=2.
+  const qSeq = await maxSeq();
+  await js(`document.querySelector('.camera-card[data-name="cam_3001"] .quality-tool')?.click()`);
+  await sleep(1200);
+  const qPuts = (await logSince(qSeq)).filter((e) => e.method === 'PUT' && e.path === '/api/streams');
+  const qFixed = qPuts.map((p) => decodeURIComponent(p.query)).filter((q) => q.includes('name=cam_3001_ch2'));
+  record('c500ch 切画质不影响副镜头', qFixed.length === 0, JSON.stringify(qFixed));
 }
 
 async function s_error_guidance() {
@@ -1216,6 +1261,7 @@ const scenarios = [
   ['add camera retry', s_add_camera_retry],
   ['dual lens', s_dual_lens],
   ['dual lens guard', s_dual_lens_guard],
+  ['dual lens c500ch', s_dual_lens_c500ch],
   ['error guidance', s_error_guidance],
   ['delete camera', s_delete_camera],
   ['pause camera', s_pause_camera],
