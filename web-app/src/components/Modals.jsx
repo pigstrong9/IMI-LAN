@@ -386,40 +386,48 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
       // One transaction per device: write every stream first, persist meta only
       // after both writes succeed, and roll back this device on any failure.
       for (const d of picked) {
-        // Desktop leaves the primary subtype unset, which go2rtc treats as HD;
-        // keep the tier explicit so the fixed lens can map it to its own table.
-        const tier = PREFER_SD ? 'sd' : 'hd';
-        const src = PREFER_SD ? withSubtype(d.url, 'sd', d.model) : d.url;
-        // expandDualLensRow is the single source of truth for how one device row
-        // becomes [primary] or [primary, fixed]; the add flow and the manual
-        // toggle must not grow two divergent copies of that logic again.
-        const rows = expandDualLensRow(
-          { ...d, url: src, title: d.title },
-          stateRef.current.meta[d.streamName],
-        );
-        const primaryRow = rows[0];
-        const fixedRow = rows[1] || null;
-        const dual = !!fixedRow;
-        const baseName = primaryRow.baseName;
-        const primaryMeta = {
-          name: primaryRow.name,
-          base_name: baseName,
-          model: d.model, ip: d.ip, mac: d.mac, did: d.did,
-          dual_lens: dual, lens_role: dual ? LENS_ROLE.PTZ : '',
-          src, user: uid, region: activeRegion, addedAt: Date.now(),
-          ...(PREFER_SD ? { quality: 'sd' } : {}),
-        };
+        // Everything from URL building to the stream writes lives inside this
+        // try: withSubtype/withChannel/expandDualLensRow all throw on a malformed
+        // source, and the outer block only has a `finally` — an escaping error
+        // would surface as an unhandled rejection with no user feedback.
         let primaryWritten = false;
         let secondaryWritten = false;
-        const ch2Name = dual ? fixedRow.streamName : '';
+        let ch2Name = '';
         try {
+          // Desktop leaves the primary subtype unset, which go2rtc treats as HD;
+          // keep the tier explicit so the fixed lens can map it to its own table.
+          const tier = PREFER_SD ? 'sd' : 'hd';
+          const src = PREFER_SD ? withSubtype(d.url, 'sd', d.model) : d.url;
+          // expandDualLensRow is the single source of truth for how one device row
+          // becomes [primary] or [primary, fixed]; the add flow and the manual
+          // toggle must not grow two divergent copies of that logic again.
+          const rows = expandDualLensRow(
+            { ...d, url: src, title: d.title },
+            stateRef.current.meta[d.streamName],
+          );
+          const primaryRow = rows[0];
+          const fixedRow = rows[1] || null;
+          const dual = !!fixedRow;
+          const baseName = primaryRow.baseName;
+          const primaryMeta = {
+            name: primaryRow.name,
+            base_name: baseName,
+            model: d.model, ip: d.ip, mac: d.mac, did: d.did,
+            dual_lens: dual, lens_role: dual ? LENS_ROLE.PTZ : '',
+            src, user: uid, region: activeRegion, addedAt: Date.now(),
+            ...(PREFER_SD ? { quality: 'sd' } : {}),
+          };
+          ch2Name = dual ? fixedRow.streamName : '';
+
           await putStream(d.streamName, streamSources(d.streamName, src, transcode, transcodeFull));
           primaryWritten = true;
           const patch = { [d.streamName]: primaryMeta };
           if (dual) {
-            // The fixed lens has its own subtype table on some firmware
-            // (c500ch: HD is 3, 2 is rejected), so derive its source from the
-            // raw device URL instead of inheriting the primary's subtype.
+            // Fixed lens keeps its own source: derived from the RAW device URL
+            // with the `fixed` quality table (c500ch: HD is 3, 2 is rejected by
+            // the firmware). This is the one place allowed to build it — the
+            // fixedRow.url from expandDualLensRow is based on the already-tiered
+            // primary URL and must not be used here.
             const ch2Src = withChannel(withSubtype(d.url, tier, d.model, LENS_ROLE.FIXED), '2');
             await putStream(ch2Name, streamSources(ch2Name, ch2Src, transcode, transcodeFull));
             secondaryWritten = true;

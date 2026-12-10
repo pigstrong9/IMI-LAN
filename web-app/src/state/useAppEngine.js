@@ -73,43 +73,45 @@ export function useAppEngine(onStreams) {
     };
 
     // Sync device names/IP/model from go2rtc /api/xiaomi (legacy syncDeviceMeta).
+    // Returns the meta it computed so callers can chain further pure transforms
+    // (reconcileLensMeta) without reading a stateRef that React has not
+    // re-rendered yet — reading it here would hand back the PRE-merge table and
+    // silently discard the cloud names we just fetched.
     const syncDeviceMeta = async (streamNames, force = false) => {
-      if (!streamNames.length) return;
-      const missingName = streamNames.some((n) => !stateRef.current.meta[n]?.name);
+      if (!streamNames.length) return null;
+      // Judge "already synced" on real cloud identity, not on a display name:
+      // reconcileLensMeta synthesises `cam_x · 云台` when the cloud name is
+      // unknown, and treating that as "synced" would disable the 30s retry for
+      // good — a user who logs in later would never get names/did back.
+      const missingName = streamNames.some((n) => {
+        const m = stateRef.current.meta[n];
+        return !m?.name || !m?.did;
+      });
       const now = Date.now();
-      if (!force && !missingName) return;
-      if (!force && now - lastMetaSyncAt.current < 30000) return;
+      if (!force && !missingName) return null;
+      if (!force && now - lastMetaSyncAt.current < 30000) return null;
       lastMetaSyncAt.current = now;
       const uid = await restoreUser();
-      if (!uid || !alive) return;
+      if (!uid || !alive) return null;
       try {
         const region = stateRef.current.region || 'cn';
         const res = await fetch(
           `/api/xiaomi?id=${encodeURIComponent(uid)}&region=${encodeURIComponent(region)}`,
           { cache: 'no-store', signal: timeoutSignal(15000) },
         );
-        if (!res.ok || !alive) return;
+        if (!res.ok || !alive) return null;
         const data = await res.json().catch(() => null);
-        if (!alive || !Array.isArray(data?.sources)) return;
+        if (!alive || !Array.isArray(data?.sources)) return null;
         // Re-read meta AFTER the awaits above: rooms/cloud can take seconds and
         // a stale snapshot would roll back edits made meanwhile.
         const { changed, meta } = mergeDeviceMeta(data.sources, stateRef.current.meta, streamNames);
         const synced = syncDualLensMeta(meta);
-        if (changed || synced.changed) {
-          saveMeta(synced.meta);
-          // Only dispatch rows whose value actually changed. Passing the whole
-          // table as a patch turns the reducer's key-level merge into a
-          // snapshot replace, silently reverting concurrent writes.
-          const patch = {};
-          for (const [name, entry] of Object.entries(synced.meta)) {
-            const cur = stateRef.current.meta[name];
-            if (cur !== entry) patch[name] = entry;
-          }
-          if (Object.keys(patch).length) {
-            dispatch({ type: 'meta', patch, persist: false });
-          }
-        }
-      } catch { /* engine/cloud temporarily unavailable */ }
+        if (!changed && !synced.changed) return null;
+        // Persist here; the incremental dispatch is the caller's job so the two
+        // transforms can be coalesced into one patch.
+        saveMeta(synced.meta);
+        return synced.meta;
+      } catch { return null; }
     };
 
     // Engine identity + version
@@ -173,7 +175,9 @@ export function useAppEngine(onStreams) {
     // Cloud room data -> local nicknames. Mirrors legacy applyRoomNames but
     // also CREATES meta entries for streams not yet in meta (the legacy app
     // created them at add-camera time; this migration has no such step).
-    const syncNicknames = (streamNames, freshRooms) => {
+    // `baseMeta` lets the caller pass the table produced by the transforms above
+    // in this same tick (stateRef is only refreshed on render).
+    const syncNicknames = (streamNames, freshRooms, baseMeta = null) => {
       const devices = freshRooms?.devices || stateRef.current.roomData?.devices;
       const byDid = new Map();
       for (const d of Array.isArray(devices) ? devices : []) {
@@ -181,7 +185,7 @@ export function useAppEngine(onStreams) {
         if (did) byDid.set(did, d);
       }
       if (!byDid.size) return;
-      const meta = { ...stateRef.current.meta };
+      const meta = { ...(baseMeta || stateRef.current.meta) };
       let changed = false;
       for (const name of streamNames) {
         const dev = byDid.get(streamDid(stateRef.current, name));
@@ -231,15 +235,34 @@ export function useAppEngine(onStreams) {
       const names = Object.keys(data || {});
       const doForceMeta = forceMeta.current;
       forceMeta.current = false;
-      await syncDeviceMeta(names, doForceMeta);
+      // Chain the two pure transforms on the value syncDeviceMeta just computed.
+      // Reading stateRef.current here would hand back the pre-merge table: the
+      // dispatch above has not been rendered yet within this same async tick.
+      const mergedMeta = await syncDeviceMeta(names, doForceMeta);
+      const baseMeta = mergedMeta || stateRef.current.meta;
 
       // Lens identity must be rebuilt from the shared stream list: meta is
       // per-browser, streams are engine-wide. Without this a second client
       // offers "启用第 2 镜头" for a lens that is already live and deletes it.
-      const reconciled = reconcileLensMeta(names, stateRef.current.meta);
-      if (reconciled.changed) {
-        saveMeta(reconciled.meta);
-        dispatch({ type: 'metaReplace', meta: reconciled.meta, persist: false });
+      const reconciled = reconcileLensMeta(names, baseMeta);
+      const finalMeta = reconciled.meta;
+
+      // Dispatch whenever EITHER transform produced something - not only when
+      // reconcile did. reconcile is a no-op on single-lens installs, so gating
+      // the dispatch on it left cloud renames in localStorage but out of React
+      // state: a manual re-import silently did nothing until a page reload.
+      if (mergedMeta || reconciled.changed) {
+        if (reconciled.meta !== baseMeta) saveMeta(finalMeta);
+        // Incremental patch keyed against the CURRENT store value, so rows this
+        // pass did not touch (e.g. a concurrent edit) are not reverted.
+        const patch = {};
+        const curMeta = stateRef.current.meta;
+        for (const [name, entry] of Object.entries(finalMeta)) {
+          if (curMeta[name] !== entry) patch[name] = entry;
+        }
+        if (Object.keys(patch).length) {
+          dispatch({ type: 'meta', patch, persist: false });
+        }
       }
 
       // Rooms refresh at most once per minute (helper caches 10min anyway).
@@ -250,7 +273,7 @@ export function useAppEngine(onStreams) {
         freshRooms = await syncRooms();
         if (!freshRooms) lastRoomsAt.current = now0 - 45000; // retry sooner on failure
       }
-      syncNicknames(names, freshRooms);
+      syncNicknames(names, freshRooms, reconciled.meta);
       if (!alive || epoch0 !== clearEpoch) return;
       onStreams?.(data || {});
 

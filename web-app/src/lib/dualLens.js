@@ -219,6 +219,26 @@ export function reconcileLensMeta(streamNames = [], meta = {}) {
     }
   }
 
+  // Second pass: a primary whose fixed sibling is gone must stop claiming to be
+  // a dual-lens PTZ row. Without this the card keeps the "· 云台" suffix and
+  // dual_lens:true forever (another client may have deleted the fixed stream),
+  // which also silently skips the "unverified model" confirmation dialog.
+  for (const [name, entry] of Object.entries(meta || {})) {
+    if (!entry || entry.base_stream) continue;       // fixed-lens rows handled above
+    if (primaryStreamNameOf(name)) continue;          // defensive: skip _ch2 keys
+    if (names.has(secondaryStreamName(name))) continue; // sibling still exists
+    if (!entry.lens_role && entry.dual_lens !== true) continue; // already plain
+    const baseName = stripLensSuffix(entry.base_name || entry.name || name);
+    next[name] = {
+      ...entry,
+      lens_role: '',
+      dual_lens: false,
+      name: baseName || name,
+      ...(baseName ? { base_name: baseName } : {}),
+    };
+    changed = true;
+  }
+
   return { changed, meta: next };
 }
 

@@ -15,8 +15,11 @@ async function mutate(url, init, what) {
   try {
     res = await fetch(url, { ...init, cache: 'no-store', signal: timeoutSignal(STREAM_TIMEOUT_MS) });
   } catch (error) {
-    // AbortError means our own deadline fired; anything else is transport.
-    const timedOut = error?.name === 'AbortError';
+    // AbortSignal.timeout() rejects with a "TimeoutError" DOMException, while a
+    // manual AbortController.abort() gives "AbortError" (timeoutSignal's legacy
+    // fallback). Both mean our deadline fired; anything else is transport.
+    const name = error?.name;
+    const timedOut = name === 'TimeoutError' || name === 'AbortError';
     throw new Error(timedOut ? `${what}超时（引擎无响应）` : `${what}失败（网络错误）`);
   }
   if (!res.ok) throw new Error(`${what}失败（HTTP ${res.status}）`);

@@ -1067,6 +1067,35 @@ async function s_reimport() {
   await closeDialog();
 }
 
+async function s_reimport_applies_rename() {
+  // P1 regression: merge results were only dispatched when reconcileLensMeta
+  // reported a change. reconcile is a no-op on single-lens installs, so a cloud
+  // rename landed in localStorage but never in React state — "重新读取设备"
+  // looked like it did nothing until a full page reload.
+  //
+  // Rooms are DISABLED on purpose: syncNicknames would otherwise apply the new
+  // name itself and this scenario would pass for the wrong reason (verified by
+  // mutation testing — with rooms on, breaking the merge dispatch goes undetected).
+  await resetMock(false);
+  await seed();
+  await sleep(2600);
+  const before = await js(`document.querySelector('.camera-card[data-name="cam_1001"] .card-title b')?.textContent || ''`);
+  record('准备：首屏卡片有名字', !!before, before);
+
+  // Rename the device in the "cloud" (sources only; rooms stays disabled).
+  await api('/__mock/rename?from=客厅摄像头&to=花园摄像头&rooms=0');
+  await openSettings();
+  await clickTab('其他');
+  await sleep(300);
+  await clickText('[data-testid="settings-drawer"] button', '重新读取设备');
+  await sleep(2800);
+  await closeDialog();
+  await sleep(1400);
+
+  const after = await js(`document.querySelector('.camera-card[data-name="cam_1001"] .card-title b')?.textContent || ''`);
+  record('重新读取设备后卡片标题跟随云端改名', after.includes('花园'), `before=${before} after=${after}`);
+}
+
 async function s_update() {
   await resetMock(true);
   await seed();
@@ -1419,6 +1448,7 @@ const scenarios = [
   ['gateway', s_gateway],
   ['clear', s_clear],
   ['reimport', s_reimport],
+  ['reimport applies rename', s_reimport_applies_rename],
   ['update check', s_update],
   ['native update', s_native_update],
   ['cloud events', s_events],

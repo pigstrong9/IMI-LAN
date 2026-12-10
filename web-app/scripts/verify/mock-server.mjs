@@ -31,6 +31,8 @@ const ROOMS = {
   ],
 };
 
+const ROOMS_ORIGINAL_NAMES = ROOMS.devices.map((d) => d.name);
+
 function initialStreams() {
   return {
     cam_1001: { producers: [{ url: `xiaomi://u:cn@192.0.2.10?did=1001&model=${MODELS.cam_1001}&subtype=2`, protocol: 'xiaomi', bytes_recv: 0 }] },
@@ -62,6 +64,9 @@ function reset() {
   state.log = [];
   logSeq = 0;
   dualModel = 'hlmax';
+  // Undo any /__mock/rename so scenario order never matters.
+  SOURCES.forEach((s, i) => { s.name = SOURCES_ORIGINAL_NAMES[i]; });
+  ROOMS.devices.forEach((d, i) => { d.name = ROOMS_ORIGINAL_NAMES[i]; });
 }
 
 function roomsPayload() {
@@ -82,6 +87,10 @@ const SOURCES = [
   { name: '主卧摄像头', info: 'ip: 192.0.2.11, mac: AA:BB:CC:DD:EE:02', url: 'xiaomi://verify-user:cn@192.0.2.11?did=1002&model=chuangmi.camera.061a01' },
   { name: '门铃', info: 'ip: 192.0.2.12, mac: AA:BB:CC:DD:EE:03', url: 'xiaomi://verify-user:cn@192.0.2.12?did=2001&model=chuangmi.cateye.1' },
 ];
+// /__mock/rename mutates SOURCES to simulate a Mi Home rename; snapshot the
+// original names so reset() restores them (otherwise later scenarios see the
+// renamed device and their add-flow counts drift).
+const SOURCES_ORIGINAL_NAMES = SOURCES.map((s) => s.name);
 
 // Opt-in dual-lens device for the P2-1 scenario. Kept out of the default list
 // so the existing add/delete counts stay deterministic.
@@ -132,6 +141,21 @@ function startWeb() {
           state.rooms = url.searchParams.get('enabled') !== '0';
           if (url.searchParams.get('mode')) state.roomMode = url.searchParams.get('mode');
           return send(res, 200, 'application/json', JSON.stringify({ enabled: state.rooms, mode: state.roomMode }));
+        }
+        // Simulate a Mi Home rename: /api/xiaomi sources AND the rooms helper
+        // both report the new name (otherwise syncNicknames would restore the
+        // old one and mask what we are testing).
+        if (p === '/__mock/rename') {
+          const from = url.searchParams.get('from') || '';
+          const to = url.searchParams.get('to') || '';
+          let hit = 0;
+          for (const s of SOURCES) {
+            if (from && s.name === from) { s.name = to; hit += 1; }
+          }
+          for (const d of ROOMS.devices) {
+            if (from && d.name === from) d.name = to;
+          }
+          return send(res, 200, 'application/json', JSON.stringify({ renamed: hit, to }));
         }
         if (p === '/__mock/gateway') { state.gateway = url.searchParams.get('enabled') !== '0'; return send(res, 200, 'application/json', JSON.stringify({ gateway: state.gateway })); }
         if (p === '/__mock/user') { state.user = url.searchParams.get('enabled') !== '0'; return send(res, 200, 'application/json', JSON.stringify({ enabled: state.user })); }

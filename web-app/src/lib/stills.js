@@ -26,3 +26,13 @@ export function getStill(name) {
 export function clearStills() {
   store.clear();
 }
+
+/** Drop one camera's cached frame (used when a stream is removed). */
+export function forgetStill(name) {
+  store.delete(name);
+}
+
+/** Drop several cameras' cached frames at once. */
+export function forgetStills(names) {
+  for (const name of names || []) store.delete(name);
+}

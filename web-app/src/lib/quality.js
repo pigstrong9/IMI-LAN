@@ -34,6 +34,14 @@ export const FIXED_LENS_QUALITY_BY_MODEL = {
  * firmware family, so writing the front-end `_default` (2) here would send a
  * tier the engine deliberately avoids ("Some models have low quality in
  * quality 2"). Mirrors the engine list rather than inventing a new one.
+ *
+ * UNVERIFIED for the fixed lens: the engine list describes the PRIMARY lens;
+ * no hardware test has confirmed these models' second lens accepts 3. Kept
+ * because sending 2 (the branch's default) is the value the engine itself
+ * documents as degraded. Tracked in the release's real-device checklist.
+ *
+ * Only the fixed lens consults this — the primary keeps the legacy table so
+ * existing users' quality selection is unchanged.
  */
 export const ENGINE_HD3_MODELS = new Set([
   'chuangmi.camera.046c04', // ModelC200

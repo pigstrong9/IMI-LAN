@@ -23,7 +23,7 @@ import { HAS_NATIVE_UPDATE, nativeStatus } from '../lib/nativeUpdate.js';
 import { LAYOUT_LABELS, layoutSpec, pickVisibleCameras } from '../lib/layout.js';
 import { cameraOnline, groupCameras, roomLabel } from '../lib/rooms.js';
 import { hasAddableDevice, mergeDeviceMeta } from '../lib/devices.js';
-import { clearStills } from '../lib/stills.js';
+import { clearStills, forgetStills } from '../lib/stills.js';
 import { saveMeta } from '../lib/storage.js';
 import { isBatteryModel } from '../lib/utils.js';
 
@@ -461,14 +461,21 @@ export default function Dashboard() {
       catch { failed.push(cam.name); }
     }
     if (failed.length) {
+      // Keep meta for streams that are still there; drop it only for the ones we
+      // actually removed. (Deleting the failed entries instead would orphan a
+      // live stream with no identity — the exact failure this guard prevents.)
       const failedSet = new Set(failed);
+      const removed = new Set(cameras.filter((c) => !failedSet.has(c.name)).map((c) => c.name));
       const meta = { ...stateRef.current.meta };
-      for (const name of failed) delete meta[name];
+      for (const name of removed) delete meta[name];
       dispatch({ type: 'metaReplace', meta });
-      const paused = new Set([...stateRef.current.paused].filter((n) => !failedSet.has(n)));
+      const paused = new Set([...stateRef.current.paused].filter((n) => !removed.has(n)));
       dispatch({ type: 'pausedReplace', names: [...paused] });
+      // Only drop the cached frames of streams that really went away; the
+      // survivors still need theirs as a reconnect cover.
+      forgetStills([...removed]);
       window.dispatchEvent(new Event('imi-refresh'));
-      toast(`已清空 ${cameras.length - failed.length} 路，${failed.length} 路删除失败`, true);
+      toast(`已清空 ${removed.size} 路，${failed.length} 路删除失败`, true);
       return;
     }
     clearStills();
@@ -579,10 +586,17 @@ export default function Dashboard() {
   // from meta and the handler decided the action from streams, so a second
   // client — whose localStorage has no lens identity — showed "启用第 2 镜头"
   // and then deleted the live stream.
-  const toggleBusyRef = useRef(false);
+  // Per-camera lock keyed by the PRIMARY stream name: a global flag silently
+  // swallowed a click on camera B while camera A was still PUTting, with no
+  // feedback at all. Same camera twice is still rejected (that is the real race).
+  const toggleBusyRef = useRef(new Set());
   const toggleSecondLens = useCallback(async (cam) => {
-    if (toggleBusyRef.current) return; // re-entrancy: double click = double PUT/DELETE
-    toggleBusyRef.current = true;
+    const lockKey = (stateRef.current.meta[cam.name]?.base_stream) || cam.name;
+    if (toggleBusyRef.current.has(lockKey)) {
+      toast('正在切换第 2 镜头，请稍候', true);
+      return;
+    }
+    toggleBusyRef.current.add(lockKey);
     try {
       const cur = stateRef.current;
       const meta = cur.meta[cam.name] || {};
@@ -636,12 +650,16 @@ export default function Dashboard() {
       const full = transcodeFullFor(primaryName, cur.settings.layout, false, '');
       try {
         await putStream(ch2, streamSources(ch2, src2, transcodeOn(cur.streams), full));
+        // Re-read after the PUT: a nickname sync may have landed during it, and
+        // this dispatch rewrites the whole primary row (mirrors the close path).
+        const latest = stateRef.current.meta[primaryName] || primary;
+        const latestBase = stripLensSuffix(latest.base_name || latest.name || primaryName) || baseName;
         dispatch({ type: 'meta', persist: true, patch: {
-          [primaryName]: { ...primary, base_name: baseName, dual_lens: true, lens_role: LENS_ROLE.PTZ, name: lensDisplayName(baseName, LENS_ROLE.PTZ) },
+          [primaryName]: { ...latest, base_name: latestBase, dual_lens: true, lens_role: LENS_ROLE.PTZ, name: lensDisplayName(latestBase, LENS_ROLE.PTZ) },
           [ch2]: {
-            ...primary, base_name: baseName, dual_lens: true, lens_role: LENS_ROLE.FIXED,
+            ...latest, base_name: latestBase, dual_lens: true, lens_role: LENS_ROLE.FIXED,
             channel: '2', base_stream: primaryName, src: src2,
-            name: lensDisplayName(baseName, LENS_ROLE.FIXED),
+            name: lensDisplayName(latestBase, LENS_ROLE.FIXED),
           },
         } });
         dispatch({ type: 'reload' });
@@ -651,7 +669,7 @@ export default function Dashboard() {
         toast('启用第 2 镜头失败：' + (e.message || '未知错误'), true);
       }
     } finally {
-      toggleBusyRef.current = false;
+      toggleBusyRef.current.delete(lockKey);
     }
   }, [stateRef, dispatch, toast]);
 
@@ -706,6 +724,7 @@ export default function Dashboard() {
       }
       dispatch({ type: 'paused', name: cam.name, add: false });
       dispatch({ type: 'metaReplace', meta: nextMeta });
+      forgetStills([cam.name]);
       refresh();
       toast('已删除副镜头');
       return;
@@ -728,6 +747,7 @@ export default function Dashboard() {
       return;
     }
     remove(cam.name);
+    forgetStills([cam.name, ch2]);
     refresh();
     toast('已删除摄像头');
   }, [stateRef, dispatch, toast]);
