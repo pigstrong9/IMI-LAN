@@ -96,6 +96,14 @@ def latest_release(data: dict) -> tuple[str, str] | None:
 
 
 def main() -> int:
+    # Windows 控制台默认 GBK，下面用的 ✓/✗ 编码不了；不重配编码的话本脚本在
+    # Windows 上必崩、退出码 1，会被当成「版本不一致」的假失败。
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+
     ap = argparse.ArgumentParser(description="检查四处版本号是否一致")
     ap.add_argument("--quiet", action="store_true", help="只在失败/警告时输出")
     args = ap.parse_args()

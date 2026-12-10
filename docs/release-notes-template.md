@@ -3,7 +3,8 @@
 只写**正文**，不要写「下载」章节 —— 下载区（含国内中转链接）由
 `scripts/gen-release-notes.py` 根据 Release 上的真实资产自动生成。
 
-发版流程见根目录 `AGENTS.md` 的「上传 Release」一节。三条命令：
+（发版细则另见根目录 `AGENTS.md`，该文件是本机规范、按设计不入库，所以这里的
+命令要能独立看懂。）
 
 ```bash
 python scripts/gen-release-notes.py \

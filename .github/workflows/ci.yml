@@ -133,3 +133,25 @@ jobs:
       - name: go test
         working-directory: fpk/gateway
         run: go test ./...
+
+  # 发版工具链的自测。gen-release-notes.py 决定 Release notes 里的下载链接，
+  # 出错（漏链、链到软 404、引用未定义）不会让任何构建失败，只有用户下不动
+  # 文件时才会发现，所以单独设一个门禁。
+  release-tools:
+    name: Release notes generator
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Self-test gen-release-notes.py
+        run: python scripts/test_gen_release_notes.py
+
+      - name: Version consistency check
+        run: python scripts/check-versions.py
