@@ -79,10 +79,12 @@ SOFTWARE.
 - Kotlin 标准库与 Android Gradle Plugin（Apache-2.0）：仅用于构建 App 壳，运行时随 APK 附带 Kotlin 标准库。
 - Android 平台代码（Apache-2.0）：来自 Android SDK，不随本项目源码分发。
 
-## CamDeck（MIT，引擎补丁参考实现）
+## CamDeck（MIT，引擎补丁与双摄方案参考实现）
 
-- 项目：https://github.com/lovemelong1/CamDeck
-- 使用方式：其 go2rtc v1.10.0 补丁（`engine_patch/`）作为移植参考，按函数摘取后融合进本项目的 `fpk/patches/{credential-redaction,decode-inplace,h265-compat,sd-playback,cloud-events}.patch`；未包含其 Python 桌面端、登录实现或 iOS 端代码。
+- 项目：原 https://github.com/lovemelong1/CamDeck —— 该仓库自 2026-12 起已不可公开访问（404），故改指作者主页 https://github.com/lovemelong1 。版权归属不因仓库下线而改变。
+- 使用方式一（引擎补丁）：其 go2rtc v1.10.0 补丁（`engine_patch/`）作为移植参考，按函数摘取后融合进本项目的 `fpk/patches/{credential-redaction,decode-inplace,h265-compat,sd-playback,cloud-events}.patch`。
+- 使用方式二（双摄）：参考其双摄机型判定名单（`KNOWN_DUAL_LENS_MODELS`，26 款）、「主镜头原流 + 副镜头以 `channel=2` 派生流」的拆流模型（`_ch2` 后缀命名）、副流 URL 的派生规则（只改 `channel`，保留 `subtype`/音频等参数）与门铃/猫眼排除规则；机型名单作为数据直接采用，展开逻辑按函数参考后用前端 JS 重写（`web-app/src/lib/dualLens.js`、`web-app/src/lib/quality.js`）。
+- 未包含：其 Python 桌面端的界面与登录实现、iOS 端代码；双摄逻辑系按其实现行为重写，未复制源码文件。C500 双摄版副镜头 `subtype=3` 的档位结论为本项目依据真机日志（issue #2）自行得出，与 CamDeck 无关。
 - 版权：Copyright (c) 2026 CamDeck Contributors。
 - 许可证：MIT，文本同上面的 MIT 许可全文（Copyright 行以 CamDeck 的版权声明为准）。复制/派生的源码文件头保留其原始版权声明。
 
