@@ -12,6 +12,7 @@ import { signalTip } from '../lib/signal.js';
 import { getStill, rememberStill } from '../lib/stills.js';
 import { registerCardVideo, unregisterCardVideo } from '../lib/liveVideos.js';
 import { transcodeOn } from '../lib/transcode.js';
+import { isDoorbellModel, secondaryStreamName, isFixedLensStreamName, LENS_ROLE } from '../lib/dualLens.js';
 import { useApp } from '../state/AppContext.jsx';
 import { usePtzProbe } from '../state/useAppEngine.js';
 import { useZoom } from '../state/useZoom.js';
@@ -64,7 +65,7 @@ function Signal({ level = 0, ip = '', rate = null }) {
   );
 }
 
-function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChange, onDelete, onQuality, onOpenPtz, demo = false }) {
+function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChange, onDelete, onQuality, onOpenPtz, onToggleLens, demo = false }) {
   const { toast, state, dispatch } = useApp();
   const playerRef = useRef(null);
   const [status, setStatus] = useState('connecting'); // connecting | live | err | timeout
@@ -88,8 +89,25 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
   const forceH264 = transcodeOn(state.streams);
   const paused = state.paused.has(camera.name);
   const quality = state.meta[camera.name]?.quality || state.settings.quality || 'sd';
-  const ptzSpec = usePtzProbe(camera.name);
-  const ptzOk = !!ptzSpec?.spec?.supported && Array.isArray(ptzSpec.spec.dirs) && ptzSpec.spec.dirs.length > 0;
+  const lensMeta = state.meta[camera.name] || {};
+  // Lens identity may be missing on a second client (meta is per-browser while
+  // streams are engine-wide). Fall back to the stream name so the card never
+  // treats a live fixed lens as a primary one — reconcileLensMeta normally
+  // repairs meta, this is the render-time belt-and-braces.
+  const fixedLens = lensMeta.lens_role === LENS_ROLE.FIXED || isFixedLensStreamName(camera.name);
+  const ptzSpec = usePtzProbe(camera.name, { disabled: fixedLens });
+  const ptzOk = !fixedLens && !!ptzSpec?.spec?.supported && Array.isArray(ptzSpec.spec.dirs) && ptzSpec.spec.dirs.length > 0;
+  // Label must come from the same fact the action uses (streams), otherwise a
+  // second client shows "启用第 2 镜头" and the click deletes the live stream.
+  const secondLensOn = !fixedLens && !!state.streams?.[secondaryStreamName(camera.name)];
+  // Device identity can come from the card row (parsed out of the producer URL)
+  // even when meta has not been filled by a cloud sync yet — on a second client
+  // meta only carries what reconcileLensMeta rebuilt.
+  const lensDid = lensMeta.did || camera.did;
+  const lensModel = lensMeta.model || camera.model;
+  const lensCapable = !demo && !fixedLens && !isDoorbellModel(lensModel)
+    && !!(lensDid && lensModel)
+    && !!(lensMeta.src || camera.src || state.streamUrls?.[camera.name]);
 
   const [zoomOn, setZoomOn] = useState(false);
   const [timelineOpen, setTimelineOpen] = useState(false);
@@ -418,6 +436,7 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
     if (act === 'ptz') onOpenPtz?.(camera);
     else if (act === 'shot') doSnapshot();
     else if (act === 'zoom') toggleZoom();
+    else if (act === 'lens') onToggleLens?.(camera);
     else if (act === 'delete') onDelete?.(camera);
   };
 
@@ -538,6 +557,11 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
             </>
           )}
           <button type="button" title="全屏查看" aria-label="全屏查看" onClick={() => openFullscreen(camera, 'button')}><IconExpand size={14} /></button>
+          {!compact && lensCapable && (
+            <button type="button" title={secondLensOn ? '关闭第 2 镜头' : '启用第 2 镜头'}
+              aria-label={secondLensOn ? '关闭第 2 镜头' : '启用第 2 镜头'}
+              onClick={() => onToggleLens?.(camera)}><IconCamera size={14} /></button>
+          )}
           {compact ? (
             <Dropdown>
               <Dropdown.Trigger className="card-more-btn" aria-label="更多操作" title="更多操作">
@@ -556,6 +580,13 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
                   <Dropdown.Item id="zoom" textValue={zoomOn ? '退出缩放' : '缩放/平移'}>
                     <span className="card-menu-item"><IconZoom size={14} />{zoomOn ? '退出缩放' : '缩放/平移'}</span>
                   </Dropdown.Item>
+                  {lensCapable && (
+                    <Dropdown.Item id="lens" textValue={secondLensOn ? '关闭第 2 镜头' : '启用第 2 镜头'}>
+                      <span className="card-menu-item">
+                        <IconCamera size={14} />{secondLensOn ? '关闭第 2 镜头' : '启用第 2 镜头'}
+                      </span>
+                    </Dropdown.Item>
+                  )}
                   <Dropdown.Item id="delete" textValue="删除摄像头" variant="danger">
                     <span className="card-menu-item danger"><IconTrash size={14} />删除摄像头</span>
                   </Dropdown.Item>

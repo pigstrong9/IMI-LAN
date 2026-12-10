@@ -1,6 +1,26 @@
-# go2rtc 补丁必须保持 LF。Windows 上 git 默认会把文本转成 CRLF，
-# 而源码 tarball 解出来是 LF，上下文行带 CR 会让 git apply 匹配失败。
-*.patch text eol=lf
+# 仓库内所有文本文件统一 LF。
+# 本机 core.autocrlf=true：不加这条时，Windows checkout 会把 *.md / *.py / *.js
+# 全部转成 CRLF；后续用脚本写回 LF 就会产生整文件无关 diff（2026-12-08 L1 审查踩过）。
+# eol=lf 同时覆盖 checkout 与 add，仓库和工作区都保持 LF。
+* text=auto eol=lf
 
-# CI 在 windows-latest 的 Git Bash 里执行，CRLF 会导致 "bad interpreter"
+# Windows 批处理必须用 CRLF，否则 cmd.exe 解析异常（行尾 LF 会让命令粘连）。
+# 注意：不能用 -text（那会按 index 原样 checkout，而历史 index 里是 LF）；
+# eol=crlf 会在 add 时把 CRLF 规范化进仓库、checkout 时还原为 CRLF。
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# 二进制 / 凭据文件不做任何行尾转换，避免 text=auto 误判损坏。
+*.png binary
+*.PNG binary
+*.ico binary
+*.pem binary
+*.jks binary
+*.fpk binary
+
+# 显式 LF 规则（保留历史注释，语义已被上面的 * text=auto eol=lf 覆盖，
+# 此处留档说明这些文件类型的来源约束）。
+# go2rtc 补丁：源码 tarball 解出来是 LF，上下文行带 CR 会让 git apply 匹配失败。
+*.patch text eol=lf
+# CI 在 windows-latest 的 Git Bash 里执行，CRLF 会导致 "bad interpreter"。
 *.sh text eol=lf

@@ -1,5 +1,6 @@
 // Device source parsing & addability filtering shared by Dashboard pre-check and AddCameraModal.
 import { isBatteryModel } from './utils.js';
+import { stripLensSuffix, lensDisplayName, isFixedLensStreamName } from './dualLens.js';
 
 export function parseInfo(info) {
   const m = String(info || '').match(/ip:\s*([^,]+),\s*mac:\s*(.+)/i);
@@ -53,6 +54,11 @@ export function mergeDeviceMeta(sources, currentMeta = {}, streamNames = []) {
   const nameSet = new Set(streamNames);
   const byDid = new Map();
   for (const name of streamNames) {
+    // A dual-lens fixed stream copies its primary's DID. If it were allowed to
+    // claim the DID, cloud renames/IPs would land on the fixed lens and never
+    // reach the primary row — and `syncDualLensMeta` would then revert them,
+    // so the rename could never converge.
+    if (isFixedLensStreamName(name)) continue;
     const m = /^cam_(\d+)$/.exec(String(name));
     if (m) byDid.set(m[1], name);
     const savedDid = currentMeta[name]?.did;
@@ -66,9 +72,24 @@ export function mergeDeviceMeta(sources, currentMeta = {}, streamNames = []) {
       || (nameSet.has(fields.streamName) ? fields.streamName : '')
       || (next[fields.streamName] ? fields.streamName : '');
     if (!targetName) continue;
+    // Never write cloud identity onto a fixed lens: it derives everything from
+    // the primary (syncDualLensMeta / reconcileLensMeta own that direction).
+    if (next[targetName]?.base_stream || isFixedLensStreamName(targetName)) continue;
     const cur = next[targetName] || {};
     const updated = { ...cur };
-    if (source?.name && cur.name !== source.name) { updated.name = source.name; changed = true; }
+    if (source?.name) {
+      // Dual-lens entries keep their lens suffix: the cloud only knows the
+      // device name, so derive the display name from base_name + lens_role.
+      const baseName = stripLensSuffix(source.name);
+      const wantName = cur.lens_role === 'ptz' || cur.lens_role === 'fixed'
+        ? lensDisplayName(baseName, cur.lens_role)
+        : source.name;
+      if (cur.name !== wantName) { updated.name = wantName; changed = true; }
+      if (baseName && cur.base_name !== baseName) {
+        updated.base_name = baseName;
+        changed = true;
+      }
+    }
     if (fields.did && cur.did !== fields.did) { updated.did = fields.did; changed = true; }
     if (fields.model && !cur.model) { updated.model = fields.model; changed = true; }
     if (fields.ip && cur.ip !== fields.ip) { updated.ip = fields.ip; changed = true; }

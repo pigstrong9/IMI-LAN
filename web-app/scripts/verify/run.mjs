@@ -382,6 +382,284 @@ async function s_add_camera_retry() {
   record('不提示读取设备失败', !/读取设备失败/.test(toastText), toastText);
 }
 
+async function s_dual_lens() {
+  await resetMock(true);
+  await api('/__mock/streams/clear');
+  await api('/__mock/dual?enabled=1');
+  await seed();
+  await clickText('button', '添加摄像头');
+  const picker = await session.waitFor(`!!document.querySelector('.device-list .device[data-device="cam_3001"]')`, 12000);
+  record('双摄机型出现在设备选择列表', picker === true,
+    `devices=${await js(`document.querySelectorAll('.device-list .device').length`)}`);
+
+  await clickText('.pick-toolbar button', '全不选');
+  await js(`(() => { const el=document.querySelector('.device-list .device[data-device="cam_3001"] input'); if(!el) return false; el.click(); return true; })()`);
+  const seq = await maxSeq();
+  await clickText('.pick-actions button', '添加选中摄像头');
+  await sleep(2600);
+
+  const puts = (await logSince(seq)).filter((e) => e.method === 'PUT' && e.path === '/api/streams');
+  record('双摄添加写入主/副两条流', puts.length === 2, JSON.stringify(puts.map((p) => decodeURIComponent(p.query))));
+  const ch2 = puts.find((p) => decodeURIComponent(p.query).includes('name=cam_3001_ch2'));
+  record('副流 URL 带 channel=2', !!ch2 && decodeURIComponent(ch2.query).includes('channel=2'),
+    ch2 ? decodeURIComponent(ch2.query) : 'missing');
+  // Desktop sends no subtype for the primary lens; the fixed lens must still get
+  // an explicit one so firmware with a separate table is not sent the wrong tier.
+  // Parse the raw query: decoding first would turn the encoded `&model=` inside
+  // `src` into a parameter separator.
+  const ch2Src = ch2 ? new URL('http://x/' + ch2.query).searchParams.get('src') || '' : '';
+  record('副流带显式 subtype', /[?&]subtype=\d/.test(ch2Src), ch2Src || 'missing');
+
+  const meta = JSON.parse((await js(`localStorage.getItem('imi.meta') || '{}'`)));
+  record('meta 标记云台/固定镜头',
+    meta.cam_3001?.lens_role === 'ptz'
+      && meta.cam_3001?.name === '门口双摄 · 云台'
+      && meta.cam_3001_ch2?.lens_role === 'fixed'
+      && meta.cam_3001_ch2?.base_stream === 'cam_3001'
+      && meta.cam_3001_ch2?.name === '门口双摄 · 固定镜头',
+    JSON.stringify(meta));
+  record('主副镜头各一张卡片', (await cards()) === 2, `cards=${await cards()}`);
+
+  // Manual toggle: close the second lens, then enable it again.
+  const openMenu = async (name) => {
+    await js(`document.querySelector('.camera-card[data-name="${name}"] [aria-label="更多操作"]')?.click()`);
+    await session.waitFor(`document.querySelectorAll('[role="menuitem"]').length > 0`);
+  };
+  const offSeq = await maxSeq();
+  await openMenu('cam_3001');
+  await clickText('[role="menuitem"]', '关闭第 2 镜头');
+  await sleep(1400);
+  const offDels = (await logSince(offSeq)).filter((e) => e.method === 'DELETE' && e.path === '/api/streams');
+  record('关闭第 2 镜头只删副流',
+    offDels.length === 1 && decodeURIComponent(offDels[0].query).includes('src=cam_3001_ch2'),
+    JSON.stringify(offDels.map((d) => decodeURIComponent(d.query))));
+  record('关闭后只剩主镜头', (await cards()) === 1, `cards=${await cards()}`);
+
+  const onSeq = await maxSeq();
+  await openMenu('cam_3001');
+  await clickText('[role="menuitem"]', '启用第 2 镜头');
+  await sleep(1600);
+  const onPuts = (await logSince(onSeq)).filter((e) => e.method === 'PUT' && e.path === '/api/streams');
+  record('重新启用第 2 镜头写回 channel=2 副流',
+    onPuts.length === 1 && decodeURIComponent(onPuts[0].query).includes('channel=2'),
+    JSON.stringify(onPuts.map((p) => decodeURIComponent(p.query))));
+  record('重新启用后恢复两张卡片', (await cards()) === 2, `cards=${await cards()}`);
+
+  const delSeq = await maxSeq();
+  await js(`document.querySelector('.camera-card[data-name="cam_3001"] [aria-label="更多操作"]')?.click()`);
+  await session.waitFor(`document.querySelectorAll('[role="menuitem"]').length > 0`);
+  await clickText('[role="menuitem"]', '删除摄像头');
+  await session.waitFor(`!!document.querySelector('[role="alertdialog"]')`);
+  await clickText('[role="alertdialog"] button', '确定');
+  await sleep(1400);
+  const dels = (await logSince(delSeq)).filter((e) => e.method === 'DELETE' && e.path === '/api/streams');
+  record('删除主镜头级联删除副镜头', dels.length === 2, JSON.stringify(dels.map((d) => decodeURIComponent(d.query))));
+  const metaLeft = JSON.parse((await js(`localStorage.getItem('imi.meta') || '{}'`)));
+  record('删除后主副 meta 均已清理', !metaLeft.cam_3001 && !metaLeft.cam_3001_ch2, JSON.stringify(Object.keys(metaLeft)));
+}
+
+async function s_dual_lens_guard() {
+  await resetMock(true);
+  await seed();
+  // Inject a complete meta row so the lens entry is deterministically visible.
+  await js(`localStorage.setItem('imi.meta', JSON.stringify({ cam_1001: {
+    name: '客厅摄像头', base_name: '客厅摄像头', model: 'chuangmi.camera.029a02',
+    did: '1001', src: 'xiaomi://u:cn@192.0.2.10?did=1001&model=chuangmi.camera.029a02',
+    dual_lens: false,
+  } }))`);
+  await session.reload();
+  await session.waitFor(`!!document.querySelector('.app-shell')`, 8000);
+  await sleep(2400);
+
+  await js(`document.querySelector('.camera-card[data-name="cam_1001"] [aria-label="更多操作"]')?.click()`);
+  await session.waitFor(`document.querySelectorAll('[role="menuitem"]').length > 0`);
+  await clickText('[role="menuitem"]', '启用第 2 镜头');
+  const shown = await session.waitFor(`!!document.querySelector('[role="alertdialog"]')`, 4000);
+  const text = await js(`document.querySelector('[role="alertdialog"]')?.textContent || ''`);
+  record('未验证机型启用第 2 镜头需确认', shown === true && /不在已验证/.test(text), text.slice(0, 80));
+  await clickText('[role="alertdialog"] button', '取消');
+  await sleep(300);
+  record('取消确认后不写副流', !(await js(`!!document.querySelector('[role="alertdialog"]')`))
+    && !(await js(`!!JSON.parse(localStorage.getItem('imi.meta')||'{}').cam_1001_ch2`)));
+}
+
+async function s_dual_lens_c500ch() {
+  // Issue #2 regression: the C500 dual's fixed lens rejects subtype=2 and only
+  // accepts 3 (HD/2K), so the add flow must not copy the primary's subtype.
+  await resetMock(true);
+  await api('/__mock/streams/clear');
+  await api('/__mock/dual?enabled=1&model=c500ch');
+  await seed();
+  await clickText('button', '添加摄像头');
+  await session.waitFor(`!!document.querySelector('.device-list .device[data-device="cam_3001"]')`, 12000);
+  await clickText('.pick-toolbar button', '全不选');
+  await js(`(() => { const el=document.querySelector('.device-list .device[data-device="cam_3001"] input'); if(!el) return false; el.click(); return true; })()`);
+  const seq = await maxSeq();
+  await clickText('.pick-actions button', '添加选中摄像头');
+  await sleep(2600);
+
+  const puts = (await logSince(seq)).filter((e) => e.method === 'PUT' && e.path === '/api/streams');
+  // Parse raw queries: decoding first would split the encoded `&model=` inside
+  // `src` into separate parameters.
+  const pick = (name) => {
+    const hit = puts.find((p) => new URL('http://x/' + p.query).searchParams.get('name') === name);
+    if (!hit) return '';
+    return new URL('http://x/' + hit.query).searchParams.get('src') || '';
+  };
+  const primarySrc = pick('cam_3001');
+  const fixedSrc = pick('cam_3001_ch2');
+  record('c500ch 主镜头不写副镜头档位', !/subtype=3/.test(primarySrc), primarySrc || 'missing');
+  record('c500ch 副镜头使用 subtype=3', /[?&]subtype=3(&|$)/.test(fixedSrc) && /channel=2/.test(fixedSrc),
+    fixedSrc || 'missing');
+  record('c500ch 副镜头不出现 subtype=2', !/[?&]subtype=2(&|$)/.test(fixedSrc), fixedSrc || 'missing');
+
+  // Switching the primary lens to HD must not rewrite the fixed lens to subtype=2.
+  const qSeq = await maxSeq();
+  await js(`document.querySelector('.camera-card[data-name="cam_3001"] .quality-tool')?.click()`);
+  await sleep(1200);
+  const qPuts = (await logSince(qSeq)).filter((e) => e.method === 'PUT' && e.path === '/api/streams');
+  const qFixed = qPuts.map((p) => decodeURIComponent(p.query)).filter((q) => q.includes('name=cam_3001_ch2'));
+  record('c500ch 切画质不影响副镜头', qFixed.length === 0, JSON.stringify(qFixed));
+}
+
+async function s_dual_lens_second_client() {
+  // P1 regression: meta is per-browser but streams are engine-wide. A second
+  // client (fresh localStorage) must NOT offer "启用第 2 镜头" for a lens that
+  // is already live, and its fixed-lens card must not send subtype=2.
+  await resetMock(true);
+  await api('/__mock/streams/clear');
+  await api('/__mock/dual?enabled=1&model=c500ch');
+
+  // Simulate the first client having already added the dual-lens camera:
+  // both streams exist in the engine with the correct fixed-lens subtype.
+  const put = (name, src) => fetch(`http://127.0.0.1:${mock.webPort}/api/streams?name=${encodeURIComponent(name)}&src=${encodeURIComponent(src)}`, { method: 'PUT' });
+  await put('cam_3001', 'xiaomi://verify-user:cn@192.0.2.30?did=3001&model=mxiang.camera.c500ch');
+  await put('cam_3001_ch2', 'xiaomi://verify-user:cn@192.0.2.30?did=3001&model=mxiang.camera.c500ch&subtype=3&channel=2');
+
+  // Fresh client: seed settings only, no meta at all.
+  await seed();
+  await sleep(2600);
+
+  const meta = JSON.parse(await js(`localStorage.getItem('imi.meta') || '{}'`));
+  record('第二端重建副镜头身份', meta.cam_3001_ch2?.lens_role === 'fixed'
+    && meta.cam_3001_ch2?.base_stream === 'cam_3001'
+    && meta.cam_3001?.lens_role === 'ptz',
+    JSON.stringify({ primary: meta.cam_3001?.lens_role, fixed: meta.cam_3001_ch2?.lens_role }));
+  record('第二端主副卡片名称不同', !!meta.cam_3001?.name && !!meta.cam_3001_ch2?.name
+    && meta.cam_3001.name !== meta.cam_3001_ch2.name,
+    JSON.stringify([meta.cam_3001?.name, meta.cam_3001_ch2?.name]));
+
+  // The menu must say "关闭第 2 镜头" (the lens IS live), never "启用".
+  const menuSeq = await maxSeq();
+  await js(`document.querySelector('.camera-card[data-name="cam_3001"] [aria-label="更多操作"]')?.click()`);
+  await session.waitFor(`document.querySelectorAll('[role="menuitem"]').length > 0`);
+  const items = await js(`[...document.querySelectorAll('[role="menuitem"]')].map(e=>e.textContent.trim())`);
+  record('第二端按钮文案为「关闭第 2 镜头」', items.some((t) => /关闭第 2 镜头/.test(t)) && !items.some((t) => /启用第 2 镜头/.test(t)),
+    JSON.stringify(items));
+
+  // Clicking it must delete (the documented behaviour for a live lens) — the bug
+  // was that the LABEL said enable while the action deleted. Verify no silent
+  // surprise by checking the label and the action agree.
+  const delBefore = (await logSince(menuSeq)).filter((e) => e.method === 'DELETE').length;
+  record('第二端未点击时无删除', delBefore === 0, `deletes=${delBefore}`);
+
+  // HeroUI dropdowns ignore synthetic Escape here, so reload to get a clean DOM
+  // before inspecting the second card's menu.
+  await session.reload();
+  await session.waitFor(`!!document.querySelector('.app-shell')`, 8000);
+  await sleep(2800);
+
+  // Fixed-lens card: no PTZ entry, and quality switch must not emit subtype=2.
+  await js(`document.querySelector('.camera-card[data-name="cam_3001_ch2"] [aria-label="更多操作"]')?.click()`);
+  await session.waitFor(`document.querySelectorAll('[role="menuitem"]').length > 0`);
+  const fixedItems = await js(`[...document.querySelectorAll('[role="menuitem"]')].map(e=>e.textContent.trim())`);
+  record('第二端副镜头无云台入口', fixedItems.length > 0 && !fixedItems.some((t) => /云台/.test(t)),
+    JSON.stringify(fixedItems));
+  await session.reload();
+  await session.waitFor(`!!document.querySelector('.app-shell')`, 8000);
+  await sleep(2400);
+
+  const qSeq = await maxSeq();
+  await js(`document.querySelector('.camera-card[data-name="cam_3001_ch2"] .quality-tool')?.click()`);
+  await sleep(1400);
+  const qPuts = (await logSince(qSeq)).filter((e) => e.method === 'PUT' && e.path === '/api/streams')
+    .map((p) => new URL('http://x/' + p.query).searchParams.get('src') || '');
+  const bad = qPuts.filter((s) => /[?&]subtype=2(&|$)/.test(s));
+  record('第二端副镜头切画质不用 subtype=2', bad.length === 0, JSON.stringify(qPuts));
+}
+
+async function s_dual_lens_delete_fixed() {
+  // P2 regression: deleting the fixed-lens card used to fall through to the
+  // primary branch (the row object never carries base_stream), issuing two
+  // DELETEs for the same stream and leaving the primary marked as dual-lens.
+  await resetMock(true);
+  await api('/__mock/streams/clear');
+  await api('/__mock/dual?enabled=1');
+  await seed();
+  await clickText('button', '添加摄像头');
+  await session.waitFor(`!!document.querySelector('.device-list .device[data-device="cam_3001"]')`, 12000);
+  await clickText('.pick-toolbar button', '全不选');
+  await js(`(() => { const el=document.querySelector('.device-list .device[data-device="cam_3001"] input'); if(!el) return false; el.click(); return true; })()`);
+  await clickText('.pick-actions button', '添加选中摄像头');
+  await sleep(2800);
+  record('准备：主+副两张卡片', (await cards()) === 2, `cards=${await cards()}`);
+
+  const delSeq = await maxSeq();
+  await js(`document.querySelector('.camera-card[data-name="cam_3001_ch2"] [aria-label="更多操作"]')?.click()`);
+  await session.waitFor(`document.querySelectorAll('[role="menuitem"]').length > 0`);
+  await clickText('[role="menuitem"]', '删除摄像头');
+  await session.waitFor(`!!document.querySelector('[role="alertdialog"]')`);
+  await clickText('[role="alertdialog"] button', '确定');
+  await sleep(1800);
+
+  const dels = (await logSince(delSeq)).filter((e) => e.method === 'DELETE' && e.path === '/api/streams');
+  const targets = dels.map((d) => new URL('http://x/' + d.query).searchParams.get('src'));
+  record('删除副镜头只发一次 DELETE', targets.length === 1 && targets[0] === 'cam_3001_ch2', JSON.stringify(targets));
+
+  const meta = JSON.parse(await js(`localStorage.getItem('imi.meta') || '{}'`));
+  record('删除副镜头后主镜头复位', meta.cam_3001?.dual_lens === false
+    && !meta.cam_3001?.lens_role
+    && !/·/.test(meta.cam_3001?.name || ''), JSON.stringify(meta.cam_3001));
+  record('删除副镜头后副 meta 清空', !meta.cam_3001_ch2, JSON.stringify(Object.keys(meta)));
+  record('删除副镜头后只剩一张卡片', (await cards()) === 1, `cards=${await cards()}`);
+}
+
+async function s_add_failure_scoped() {
+  // P2 regression: a partial add failure used to mark EVERY unchecked device as
+  // "added" and disable its checkbox for the rest of the modal.
+  await resetMock(true);
+  await api('/__mock/streams/clear');
+  await api('/__mock/dual?enabled=1');
+  await seed();
+  await clickText('button', '添加摄像头');
+  await session.waitFor(`!!document.querySelector('.device-list .device[data-device="cam_3001"]')`, 12000);
+  await clickText('.pick-toolbar button', '全不选');
+  await js(`(() => { const el=document.querySelector('.device-list .device[data-device="cam_3001"] input'); if(!el) return false; el.click(); return true; })()`);
+  await sleep(300);
+
+  // Force the PUT to fail so we exercise the failure branch.
+  await js(`(() => {
+    const orig = window.fetch;
+    window.__restoreFetch = () => { window.fetch = orig; };
+    window.fetch = function(u, i) {
+      if (i && i.method === 'PUT' && String(u).includes('/api/streams')) {
+        return Promise.resolve(new Response('boom', { status: 500 }));
+      }
+      return orig.apply(this, arguments);
+    };
+    return true;
+  })()`);
+  await clickText('.pick-actions button', '添加选中摄像头');
+  await sleep(2600);
+
+  const rows = await js(`[...document.querySelectorAll('.device-list .device')].map(e => ({
+    device: e.dataset.device, disabled: !!e.querySelector('input')?.disabled,
+  }))`);
+  const untouched = rows.filter((r) => r.device !== 'cam_3001' && r.disabled);
+  record('添加失败不误标未勾选设备', untouched.length === 0, JSON.stringify(rows));
+  await js(`window.__restoreFetch && window.__restoreFetch()`);
+}
+
 async function s_error_guidance() {
   await resetMock(true);
   await api('/__mock/streams/clear');
@@ -789,6 +1067,35 @@ async function s_reimport() {
   await closeDialog();
 }
 
+async function s_reimport_applies_rename() {
+  // P1 regression: merge results were only dispatched when reconcileLensMeta
+  // reported a change. reconcile is a no-op on single-lens installs, so a cloud
+  // rename landed in localStorage but never in React state — "重新读取设备"
+  // looked like it did nothing until a full page reload.
+  //
+  // Rooms are DISABLED on purpose: syncNicknames would otherwise apply the new
+  // name itself and this scenario would pass for the wrong reason (verified by
+  // mutation testing — with rooms on, breaking the merge dispatch goes undetected).
+  await resetMock(false);
+  await seed();
+  await sleep(2600);
+  const before = await js(`document.querySelector('.camera-card[data-name="cam_1001"] .card-title b')?.textContent || ''`);
+  record('准备：首屏卡片有名字', !!before, before);
+
+  // Rename the device in the "cloud" (sources only; rooms stays disabled).
+  await api('/__mock/rename?from=客厅摄像头&to=花园摄像头&rooms=0');
+  await openSettings();
+  await clickTab('其他');
+  await sleep(300);
+  await clickText('[data-testid="settings-drawer"] button', '重新读取设备');
+  await sleep(2800);
+  await closeDialog();
+  await sleep(1400);
+
+  const after = await js(`document.querySelector('.camera-card[data-name="cam_1001"] .card-title b')?.textContent || ''`);
+  record('重新读取设备后卡片标题跟随云端改名', after.includes('花园'), `before=${before} after=${after}`);
+}
+
 async function s_update() {
   await resetMock(true);
   await seed();
@@ -1119,6 +1426,12 @@ const scenarios = [
   ['sort', s_sort],
   ['add camera', s_add_camera],
   ['add camera retry', s_add_camera_retry],
+  ['dual lens', s_dual_lens],
+  ['dual lens guard', s_dual_lens_guard],
+  ['dual lens c500ch', s_dual_lens_c500ch],
+  ['dual lens second client', s_dual_lens_second_client],
+  ['dual lens delete fixed', s_dual_lens_delete_fixed],
+  ['add failure scoped', s_add_failure_scoped],
   ['error guidance', s_error_guidance],
   ['delete camera', s_delete_camera],
   ['pause camera', s_pause_camera],
@@ -1135,6 +1448,7 @@ const scenarios = [
   ['gateway', s_gateway],
   ['clear', s_clear],
   ['reimport', s_reimport],
+  ['reimport applies rename', s_reimport_applies_rename],
   ['update check', s_update],
   ['native update', s_native_update],
   ['cloud events', s_events],

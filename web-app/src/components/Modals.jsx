@@ -5,7 +5,10 @@ import { useFocusTrap } from '../state/useAppFeatures.js';
 import { QR_ORIGIN, wakeHelper, PREFER_SD } from '../lib/platform.js';
 import { prepareDeviceRows } from '../lib/devices.js';
 import { withSubtype } from '../lib/quality.js';
-import { putStream, streamSources, transcodeOn } from '../lib/transcode.js';
+import { putStream, deleteStream, streamSources, transcodeOn } from '../lib/transcode.js';
+import {
+  expandDualLensRow, withChannel, LENS_ROLE,
+} from '../lib/dualLens.js';
 import { timeoutSignal } from '../lib/utils.js';
 import { explainAddError, explainDeviceError, copyDiagnostic, recordLoginMethod } from '../lib/diagnostics.js';
 import ErrorHelp from './ErrorHelp.jsx';
@@ -372,28 +375,102 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
     if (!picked.length) { toast('请先勾选设备', true); return; }
     setPickBusy(true);
     setPickStatus('正在写入配置…');
+    setPickError(null);
+    const uid = stateRef.current.user || (() => { try { return localStorage.getItem('imi.user') || ''; } catch { return ''; } })();
+    const activeRegion = regionRef.current || 'cn';
+    const transcode = transcodeOn(stateRef.current.streams);
+    const transcodeFull = stateRef.current.settings.layout === '1x1';
+    let added = 0;
+    const failures = [];
     try {
-      const metaPatch = {};
-      const uid = stateRef.current.user || (() => { try { return localStorage.getItem('imi.user') || ''; } catch { return ''; } })();
-      const activeRegion = regionRef.current || 'cn';
-      const transcode = transcodeOn(stateRef.current.streams);
-      const transcodeFull = stateRef.current.settings.layout === '1x1';
+      // One transaction per device: write every stream first, persist meta only
+      // after both writes succeed, and roll back this device on any failure.
       for (const d of picked) {
-        const src = PREFER_SD ? withSubtype(d.url, 'sd', d.model) : d.url;
-        await putStream(d.streamName, streamSources(d.streamName, src, transcode, transcodeFull));
-        metaPatch[d.streamName] = {
-          name: d.title, model: d.model, ip: d.ip, mac: d.mac, did: d.did,
-          src, user: uid, region: activeRegion, addedAt: Date.now(),
-          ...(PREFER_SD ? { quality: 'sd' } : {}),
-        };
+        // Everything from URL building to the stream writes lives inside this
+        // try: withSubtype/withChannel/expandDualLensRow all throw on a malformed
+        // source, and the outer block only has a `finally` — an escaping error
+        // would surface as an unhandled rejection with no user feedback.
+        let primaryWritten = false;
+        let secondaryWritten = false;
+        let ch2Name = '';
+        try {
+          // Desktop leaves the primary subtype unset, which go2rtc treats as HD;
+          // keep the tier explicit so the fixed lens can map it to its own table.
+          const tier = PREFER_SD ? 'sd' : 'hd';
+          const src = PREFER_SD ? withSubtype(d.url, 'sd', d.model) : d.url;
+          // expandDualLensRow is the single source of truth for how one device row
+          // becomes [primary] or [primary, fixed]; the add flow and the manual
+          // toggle must not grow two divergent copies of that logic again.
+          const rows = expandDualLensRow(
+            { ...d, url: src, title: d.title },
+            stateRef.current.meta[d.streamName],
+          );
+          const primaryRow = rows[0];
+          const fixedRow = rows[1] || null;
+          const dual = !!fixedRow;
+          const baseName = primaryRow.baseName;
+          const primaryMeta = {
+            name: primaryRow.name,
+            base_name: baseName,
+            model: d.model, ip: d.ip, mac: d.mac, did: d.did,
+            dual_lens: dual, lens_role: dual ? LENS_ROLE.PTZ : '',
+            src, user: uid, region: activeRegion, addedAt: Date.now(),
+            ...(PREFER_SD ? { quality: 'sd' } : {}),
+          };
+          ch2Name = dual ? fixedRow.streamName : '';
+
+          await putStream(d.streamName, streamSources(d.streamName, src, transcode, transcodeFull));
+          primaryWritten = true;
+          const patch = { [d.streamName]: primaryMeta };
+          if (dual) {
+            // Fixed lens keeps its own source: derived from the RAW device URL
+            // with the `fixed` quality table (c500ch: HD is 3, 2 is rejected by
+            // the firmware). This is the one place allowed to build it — the
+            // fixedRow.url from expandDualLensRow is based on the already-tiered
+            // primary URL and must not be used here.
+            const ch2Src = withChannel(withSubtype(d.url, tier, d.model, LENS_ROLE.FIXED), '2');
+            await putStream(ch2Name, streamSources(ch2Name, ch2Src, transcode, transcodeFull));
+            secondaryWritten = true;
+            patch[ch2Name] = {
+              ...primaryMeta,
+              name: fixedRow.name,
+              lens_role: LENS_ROLE.FIXED,
+              channel: '2',
+              base_stream: d.streamName,
+              src: ch2Src,
+            };
+          }
+          dispatch({ type: 'meta', patch, persist: true });
+          added += 1;
+        } catch (error) {
+          if (secondaryWritten) await deleteStream(ch2Name).catch(() => {});
+          if (primaryWritten) await deleteStream(d.streamName).catch(() => {});
+          // A failed rollback leaves an orphan stream behind; refresh so it shows
+          // up instead of silently appearing on the next poll.
+          if (primaryWritten || secondaryWritten) {
+            window.dispatchEvent(new Event('imi-refresh'));
+          }
+          failures.push({ device: d, error });
+        }
       }
-      dispatch({ type: 'meta', patch: metaPatch, persist: true });
-      rememberRegion(activeRegion);
-      setPickStatus('已添加，正在连接…');
-      onDone?.();
-    } catch (e) {
-      const info = explainAddError(e);
-      setPickStatus(info.title);
+      if (added) {
+        rememberRegion(activeRegion);
+        window.dispatchEvent(new CustomEvent('imi-refresh', { detail: { force: true } }));
+      }
+      if (!failures.length) {
+        setPickStatus('已添加，正在连接…');
+        onDone?.();
+        return;
+      }
+      const info = explainAddError(failures[0].error);
+      const failedNames = new Set(failures.map((f) => f.device.streamName));
+      // Mark only devices that were actually picked AND succeeded. Marking every
+      // row that is not in `failedNames` also flagged unchecked devices as added,
+      // disabling their checkbox for the rest of this modal.
+      const succeeded = new Set(picked.filter((d) => !failedNames.has(d.streamName)).map((d) => d.streamName));
+      setDevices((prev) => prev.map((row) => (succeeded.has(row.streamName) ? { ...row, added: true } : row)));
+      setSelected(new Set(failedNames));
+      setPickStatus(added ? `已添加 ${added} 台，${failures.length} 台失败，可重试` : info.title);
       setPickError(info);
     } finally {
       setPickBusy(false);
