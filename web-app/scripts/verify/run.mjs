@@ -522,6 +522,144 @@ async function s_dual_lens_c500ch() {
   record('c500ch 切画质不影响副镜头', qFixed.length === 0, JSON.stringify(qFixed));
 }
 
+async function s_dual_lens_second_client() {
+  // P1 regression: meta is per-browser but streams are engine-wide. A second
+  // client (fresh localStorage) must NOT offer "启用第 2 镜头" for a lens that
+  // is already live, and its fixed-lens card must not send subtype=2.
+  await resetMock(true);
+  await api('/__mock/streams/clear');
+  await api('/__mock/dual?enabled=1&model=c500ch');
+
+  // Simulate the first client having already added the dual-lens camera:
+  // both streams exist in the engine with the correct fixed-lens subtype.
+  const put = (name, src) => fetch(`http://127.0.0.1:${mock.webPort}/api/streams?name=${encodeURIComponent(name)}&src=${encodeURIComponent(src)}`, { method: 'PUT' });
+  await put('cam_3001', 'xiaomi://verify-user:cn@192.0.2.30?did=3001&model=mxiang.camera.c500ch');
+  await put('cam_3001_ch2', 'xiaomi://verify-user:cn@192.0.2.30?did=3001&model=mxiang.camera.c500ch&subtype=3&channel=2');
+
+  // Fresh client: seed settings only, no meta at all.
+  await seed();
+  await sleep(2600);
+
+  const meta = JSON.parse(await js(`localStorage.getItem('imi.meta') || '{}'`));
+  record('第二端重建副镜头身份', meta.cam_3001_ch2?.lens_role === 'fixed'
+    && meta.cam_3001_ch2?.base_stream === 'cam_3001'
+    && meta.cam_3001?.lens_role === 'ptz',
+    JSON.stringify({ primary: meta.cam_3001?.lens_role, fixed: meta.cam_3001_ch2?.lens_role }));
+  record('第二端主副卡片名称不同', !!meta.cam_3001?.name && !!meta.cam_3001_ch2?.name
+    && meta.cam_3001.name !== meta.cam_3001_ch2.name,
+    JSON.stringify([meta.cam_3001?.name, meta.cam_3001_ch2?.name]));
+
+  // The menu must say "关闭第 2 镜头" (the lens IS live), never "启用".
+  const menuSeq = await maxSeq();
+  await js(`document.querySelector('.camera-card[data-name="cam_3001"] [aria-label="更多操作"]')?.click()`);
+  await session.waitFor(`document.querySelectorAll('[role="menuitem"]').length > 0`);
+  const items = await js(`[...document.querySelectorAll('[role="menuitem"]')].map(e=>e.textContent.trim())`);
+  record('第二端按钮文案为「关闭第 2 镜头」', items.some((t) => /关闭第 2 镜头/.test(t)) && !items.some((t) => /启用第 2 镜头/.test(t)),
+    JSON.stringify(items));
+
+  // Clicking it must delete (the documented behaviour for a live lens) — the bug
+  // was that the LABEL said enable while the action deleted. Verify no silent
+  // surprise by checking the label and the action agree.
+  const delBefore = (await logSince(menuSeq)).filter((e) => e.method === 'DELETE').length;
+  record('第二端未点击时无删除', delBefore === 0, `deletes=${delBefore}`);
+
+  // HeroUI dropdowns ignore synthetic Escape here, so reload to get a clean DOM
+  // before inspecting the second card's menu.
+  await session.reload();
+  await session.waitFor(`!!document.querySelector('.app-shell')`, 8000);
+  await sleep(2800);
+
+  // Fixed-lens card: no PTZ entry, and quality switch must not emit subtype=2.
+  await js(`document.querySelector('.camera-card[data-name="cam_3001_ch2"] [aria-label="更多操作"]')?.click()`);
+  await session.waitFor(`document.querySelectorAll('[role="menuitem"]').length > 0`);
+  const fixedItems = await js(`[...document.querySelectorAll('[role="menuitem"]')].map(e=>e.textContent.trim())`);
+  record('第二端副镜头无云台入口', fixedItems.length > 0 && !fixedItems.some((t) => /云台/.test(t)),
+    JSON.stringify(fixedItems));
+  await session.reload();
+  await session.waitFor(`!!document.querySelector('.app-shell')`, 8000);
+  await sleep(2400);
+
+  const qSeq = await maxSeq();
+  await js(`document.querySelector('.camera-card[data-name="cam_3001_ch2"] .quality-tool')?.click()`);
+  await sleep(1400);
+  const qPuts = (await logSince(qSeq)).filter((e) => e.method === 'PUT' && e.path === '/api/streams')
+    .map((p) => new URL('http://x/' + p.query).searchParams.get('src') || '');
+  const bad = qPuts.filter((s) => /[?&]subtype=2(&|$)/.test(s));
+  record('第二端副镜头切画质不用 subtype=2', bad.length === 0, JSON.stringify(qPuts));
+}
+
+async function s_dual_lens_delete_fixed() {
+  // P2 regression: deleting the fixed-lens card used to fall through to the
+  // primary branch (the row object never carries base_stream), issuing two
+  // DELETEs for the same stream and leaving the primary marked as dual-lens.
+  await resetMock(true);
+  await api('/__mock/streams/clear');
+  await api('/__mock/dual?enabled=1');
+  await seed();
+  await clickText('button', '添加摄像头');
+  await session.waitFor(`!!document.querySelector('.device-list .device[data-device="cam_3001"]')`, 12000);
+  await clickText('.pick-toolbar button', '全不选');
+  await js(`(() => { const el=document.querySelector('.device-list .device[data-device="cam_3001"] input'); if(!el) return false; el.click(); return true; })()`);
+  await clickText('.pick-actions button', '添加选中摄像头');
+  await sleep(2800);
+  record('准备：主+副两张卡片', (await cards()) === 2, `cards=${await cards()}`);
+
+  const delSeq = await maxSeq();
+  await js(`document.querySelector('.camera-card[data-name="cam_3001_ch2"] [aria-label="更多操作"]')?.click()`);
+  await session.waitFor(`document.querySelectorAll('[role="menuitem"]').length > 0`);
+  await clickText('[role="menuitem"]', '删除摄像头');
+  await session.waitFor(`!!document.querySelector('[role="alertdialog"]')`);
+  await clickText('[role="alertdialog"] button', '确定');
+  await sleep(1800);
+
+  const dels = (await logSince(delSeq)).filter((e) => e.method === 'DELETE' && e.path === '/api/streams');
+  const targets = dels.map((d) => new URL('http://x/' + d.query).searchParams.get('src'));
+  record('删除副镜头只发一次 DELETE', targets.length === 1 && targets[0] === 'cam_3001_ch2', JSON.stringify(targets));
+
+  const meta = JSON.parse(await js(`localStorage.getItem('imi.meta') || '{}'`));
+  record('删除副镜头后主镜头复位', meta.cam_3001?.dual_lens === false
+    && !meta.cam_3001?.lens_role
+    && !/·/.test(meta.cam_3001?.name || ''), JSON.stringify(meta.cam_3001));
+  record('删除副镜头后副 meta 清空', !meta.cam_3001_ch2, JSON.stringify(Object.keys(meta)));
+  record('删除副镜头后只剩一张卡片', (await cards()) === 1, `cards=${await cards()}`);
+}
+
+async function s_add_failure_scoped() {
+  // P2 regression: a partial add failure used to mark EVERY unchecked device as
+  // "added" and disable its checkbox for the rest of the modal.
+  await resetMock(true);
+  await api('/__mock/streams/clear');
+  await api('/__mock/dual?enabled=1');
+  await seed();
+  await clickText('button', '添加摄像头');
+  await session.waitFor(`!!document.querySelector('.device-list .device[data-device="cam_3001"]')`, 12000);
+  await clickText('.pick-toolbar button', '全不选');
+  await js(`(() => { const el=document.querySelector('.device-list .device[data-device="cam_3001"] input'); if(!el) return false; el.click(); return true; })()`);
+  await sleep(300);
+
+  // Force the PUT to fail so we exercise the failure branch.
+  await js(`(() => {
+    const orig = window.fetch;
+    window.__restoreFetch = () => { window.fetch = orig; };
+    window.fetch = function(u, i) {
+      if (i && i.method === 'PUT' && String(u).includes('/api/streams')) {
+        return Promise.resolve(new Response('boom', { status: 500 }));
+      }
+      return orig.apply(this, arguments);
+    };
+    return true;
+  })()`);
+  await clickText('.pick-actions button', '添加选中摄像头');
+  await sleep(2600);
+
+  const rows = await js(`[...document.querySelectorAll('.device-list .device')].map(e => ({
+    device: e.dataset.device, disabled: !!e.querySelector('input')?.disabled,
+  }))`);
+  const untouched = rows.filter((r) => r.device !== 'cam_3001' && r.disabled);
+  record('添加失败不误标未勾选设备', untouched.length === 0, JSON.stringify(rows));
+  await js(`window.__restoreFetch && window.__restoreFetch()`);
+}
+
 async function s_error_guidance() {
   await resetMock(true);
   await api('/__mock/streams/clear');
@@ -1262,6 +1400,9 @@ const scenarios = [
   ['dual lens', s_dual_lens],
   ['dual lens guard', s_dual_lens_guard],
   ['dual lens c500ch', s_dual_lens_c500ch],
+  ['dual lens second client', s_dual_lens_second_client],
+  ['dual lens delete fixed', s_dual_lens_delete_fixed],
+  ['add failure scoped', s_add_failure_scoped],
   ['error guidance', s_error_guidance],
   ['delete camera', s_delete_camera],
   ['pause camera', s_pause_camera],

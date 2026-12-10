@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useApp } from './AppContext.jsx';
 import { QR_ORIGIN, wakeHelper } from '../lib/platform.js';
 import { mergeDeviceMeta } from '../lib/devices.js';
-import { stripLensSuffix, lensDisplayName, syncDualLensMeta } from '../lib/dualLens.js';
+import { stripLensSuffix, lensDisplayName, syncDualLensMeta, reconcileLensMeta } from '../lib/dualLens.js';
 import { saveMeta } from '../lib/storage.js';
 import { timeoutSignal } from '../lib/utils.js';
 
@@ -91,11 +91,23 @@ export function useAppEngine(onStreams) {
         if (!res.ok || !alive) return;
         const data = await res.json().catch(() => null);
         if (!alive || !Array.isArray(data?.sources)) return;
+        // Re-read meta AFTER the awaits above: rooms/cloud can take seconds and
+        // a stale snapshot would roll back edits made meanwhile.
         const { changed, meta } = mergeDeviceMeta(data.sources, stateRef.current.meta, streamNames);
         const synced = syncDualLensMeta(meta);
         if (changed || synced.changed) {
           saveMeta(synced.meta);
-          dispatch({ type: 'meta', patch: synced.meta, persist: false });
+          // Only dispatch rows whose value actually changed. Passing the whole
+          // table as a patch turns the reducer's key-level merge into a
+          // snapshot replace, silently reverting concurrent writes.
+          const patch = {};
+          for (const [name, entry] of Object.entries(synced.meta)) {
+            const cur = stateRef.current.meta[name];
+            if (cur !== entry) patch[name] = entry;
+          }
+          if (Object.keys(patch).length) {
+            dispatch({ type: 'meta', patch, persist: false });
+          }
         }
       } catch { /* engine/cloud temporarily unavailable */ }
     };
@@ -196,7 +208,13 @@ export function useAppEngine(onStreams) {
       if (changed) {
         const synced = syncDualLensMeta(meta);
         saveMeta(synced.meta);
-        dispatch({ type: 'meta', patch: synced.meta, persist: false });
+        const patch = {};
+        for (const [name, entry] of Object.entries(synced.meta)) {
+          if (stateRef.current.meta[name] !== entry) patch[name] = entry;
+        }
+        if (Object.keys(patch).length) {
+          dispatch({ type: 'meta', patch, persist: false });
+        }
       }
     };
 
@@ -214,6 +232,15 @@ export function useAppEngine(onStreams) {
       const doForceMeta = forceMeta.current;
       forceMeta.current = false;
       await syncDeviceMeta(names, doForceMeta);
+
+      // Lens identity must be rebuilt from the shared stream list: meta is
+      // per-browser, streams are engine-wide. Without this a second client
+      // offers "启用第 2 镜头" for a lens that is already live and deletes it.
+      const reconciled = reconcileLensMeta(names, stateRef.current.meta);
+      if (reconciled.changed) {
+        saveMeta(reconciled.meta);
+        dispatch({ type: 'metaReplace', meta: reconciled.meta, persist: false });
+      }
 
       // Rooms refresh at most once per minute (helper caches 10min anyway).
       const now0 = Date.now();

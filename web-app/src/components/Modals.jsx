@@ -7,7 +7,7 @@ import { prepareDeviceRows } from '../lib/devices.js';
 import { withSubtype } from '../lib/quality.js';
 import { putStream, deleteStream, streamSources, transcodeOn } from '../lib/transcode.js';
 import {
-  isDualLensModel, secondaryStreamName, withChannel, lensDisplayName, stripLensSuffix, LENS_ROLE,
+  expandDualLensRow, withChannel, LENS_ROLE,
 } from '../lib/dualLens.js';
 import { timeoutSignal } from '../lib/utils.js';
 import { explainAddError, explainDeviceError, copyDiagnostic, recordLoginMethod } from '../lib/diagnostics.js';
@@ -386,15 +386,23 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
       // One transaction per device: write every stream first, persist meta only
       // after both writes succeed, and roll back this device on any failure.
       for (const d of picked) {
-        const dual = isDualLensModel(d.model, stateRef.current.meta[d.streamName]);
-        const baseName = dual ? stripLensSuffix(d.title) : d.title;
         // Desktop leaves the primary subtype unset, which go2rtc treats as HD;
         // keep the tier explicit so the fixed lens can map it to its own table.
         const tier = PREFER_SD ? 'sd' : 'hd';
         const src = PREFER_SD ? withSubtype(d.url, 'sd', d.model) : d.url;
-        const ch2Name = dual ? secondaryStreamName(d.streamName) : '';
+        // expandDualLensRow is the single source of truth for how one device row
+        // becomes [primary] or [primary, fixed]; the add flow and the manual
+        // toggle must not grow two divergent copies of that logic again.
+        const rows = expandDualLensRow(
+          { ...d, url: src, title: d.title },
+          stateRef.current.meta[d.streamName],
+        );
+        const primaryRow = rows[0];
+        const fixedRow = rows[1] || null;
+        const dual = !!fixedRow;
+        const baseName = primaryRow.baseName;
         const primaryMeta = {
-          name: dual ? lensDisplayName(baseName, LENS_ROLE.PTZ) : d.title,
+          name: primaryRow.name,
           base_name: baseName,
           model: d.model, ip: d.ip, mac: d.mac, did: d.did,
           dual_lens: dual, lens_role: dual ? LENS_ROLE.PTZ : '',
@@ -403,6 +411,7 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
         };
         let primaryWritten = false;
         let secondaryWritten = false;
+        const ch2Name = dual ? fixedRow.streamName : '';
         try {
           await putStream(d.streamName, streamSources(d.streamName, src, transcode, transcodeFull));
           primaryWritten = true;
@@ -416,7 +425,7 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
             secondaryWritten = true;
             patch[ch2Name] = {
               ...primaryMeta,
-              name: lensDisplayName(baseName, LENS_ROLE.FIXED),
+              name: fixedRow.name,
               lens_role: LENS_ROLE.FIXED,
               channel: '2',
               base_stream: d.streamName,
@@ -428,6 +437,11 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
         } catch (error) {
           if (secondaryWritten) await deleteStream(ch2Name).catch(() => {});
           if (primaryWritten) await deleteStream(d.streamName).catch(() => {});
+          // A failed rollback leaves an orphan stream behind; refresh so it shows
+          // up instead of silently appearing on the next poll.
+          if (primaryWritten || secondaryWritten) {
+            window.dispatchEvent(new Event('imi-refresh'));
+          }
           failures.push({ device: d, error });
         }
       }
@@ -442,7 +456,11 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
       }
       const info = explainAddError(failures[0].error);
       const failedNames = new Set(failures.map((f) => f.device.streamName));
-      setDevices((prev) => prev.map((row) => (failedNames.has(row.streamName) ? row : { ...row, added: true })));
+      // Mark only devices that were actually picked AND succeeded. Marking every
+      // row that is not in `failedNames` also flagged unchecked devices as added,
+      // disabling their checkbox for the rest of this modal.
+      const succeeded = new Set(picked.filter((d) => !failedNames.has(d.streamName)).map((d) => d.streamName));
+      setDevices((prev) => prev.map((row) => (succeeded.has(row.streamName) ? { ...row, added: true } : row)));
       setSelected(new Set(failedNames));
       setPickStatus(added ? `已添加 ${added} 台，${failures.length} 台失败，可重试` : info.title);
       setPickError(info);

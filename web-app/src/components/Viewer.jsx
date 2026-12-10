@@ -9,6 +9,7 @@ import { snapshot, download, safeFile, stamp } from '../lib/utils.js';
 import { getStill, rememberStill } from '../lib/stills.js';
 import { getCardVideo } from '../lib/liveVideos.js';
 import { transcodeOn } from '../lib/transcode.js';
+import { isFixedLensStreamName } from '../lib/dualLens.js';
 import { useApp } from '../state/AppContext.jsx';
 import { usePtzProbe } from '../state/useAppEngine.js';
 import { useZoom } from '../state/useZoom.js';
@@ -122,7 +123,9 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
   }, [camera?.name, onActiveChange]);
   const displayName = state.meta[camera?.name]?.name || camera?.name || '摄像头';
   // Fixed second lens has no PTZ: keep the hook order stable and skip the probe.
-  const fixedLens = state.meta[camera?.name]?.lens_role === 'fixed';
+  // Fall back to the stream name because meta identity is per-browser.
+  const fixedLens = state.meta[camera?.name]?.lens_role === 'fixed'
+    || isFixedLensStreamName(camera?.name);
   const ptzSpec = usePtzProbe(camera?.name, { disabled: fixedLens });
   const ptzOk = !fixedLens && !!ptzSpec?.spec?.supported && Array.isArray(ptzSpec.spec.dirs) && ptzSpec.spec.dirs.length > 0;
   const quality = state.meta[camera?.name]?.quality || state.settings.quality || 'sd';

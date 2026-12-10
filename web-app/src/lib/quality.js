@@ -18,13 +18,28 @@ export const QUALITY_BY_MODEL = {
  * cs2 command channel (`miss: read media: cs2: EOF`). The primary lens keeps
  * the normal table (1 = SD, 2 = HD), so a single per-model map is not enough.
  *
- * Only add models here after a real device confirms the mapping; anything not
- * listed falls back to QUALITY_BY_MODEL and may hit the same firmware reject.
+ * Only add models here after a real device confirms the mapping. `c500os` is
+ * listed on the assumption that it shares c500ch firmware — it has NOT been
+ * verified on hardware; see docs/design/camdeck-port/04-dual-lens.md.
  */
 export const FIXED_LENS_QUALITY_BY_MODEL = {
   'mxiang.camera.c500ch': { hd: 3, sd: 1 },
+  // UNVERIFIED: assumed to share the c500ch firmware table.
   'mxiang.camera.c500os': { hd: 3, sd: 1 },
 };
+
+/**
+ * Models where go2rtc itself defaults the primary lens to HD=3 rather than 2
+ * (`pkg/xiaomi/miss/client.go::StartMedia`). The fixed lens inherits the same
+ * firmware family, so writing the front-end `_default` (2) here would send a
+ * tier the engine deliberately avoids ("Some models have low quality in
+ * quality 2"). Mirrors the engine list rather than inventing a new one.
+ */
+export const ENGINE_HD3_MODELS = new Set([
+  'chuangmi.camera.046c04', // ModelC200
+  'chuangmi.camera.72ac1',  // ModelC300
+  'xiaomi.camera.c01a01',   // ModelC300v2
+]);
 
 function normalizeModel(model) {
   return String(model || '').trim().toLowerCase();
@@ -40,9 +55,15 @@ export function qualityMap(model, lensRole = '') {
   if (lensRole === 'fixed' && Object.prototype.hasOwnProperty.call(FIXED_LENS_QUALITY_BY_MODEL, key)) {
     return FIXED_LENS_QUALITY_BY_MODEL[key];
   }
-  return Object.prototype.hasOwnProperty.call(QUALITY_BY_MODEL, key)
-    ? QUALITY_BY_MODEL[key]
-    : QUALITY_BY_MODEL._default;
+  if (Object.prototype.hasOwnProperty.call(QUALITY_BY_MODEL, key)) {
+    return QUALITY_BY_MODEL[key];
+  }
+  // Unverified dual-lens models: do not hand the fixed lens the front-end
+  // default (HD=2) when the engine itself would pick 3 for this model family.
+  if (lensRole === 'fixed' && ENGINE_HD3_MODELS.has(key)) {
+    return { hd: 3, sd: 1 };
+  }
+  return QUALITY_BY_MODEL._default;
 }
 
 /** Resolve the subtype number for a quality tier on one lens. */

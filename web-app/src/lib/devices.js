@@ -1,6 +1,6 @@
 // Device source parsing & addability filtering shared by Dashboard pre-check and AddCameraModal.
 import { isBatteryModel } from './utils.js';
-import { stripLensSuffix, lensDisplayName } from './dualLens.js';
+import { stripLensSuffix, lensDisplayName, isFixedLensStreamName } from './dualLens.js';
 
 export function parseInfo(info) {
   const m = String(info || '').match(/ip:\s*([^,]+),\s*mac:\s*(.+)/i);
@@ -54,6 +54,11 @@ export function mergeDeviceMeta(sources, currentMeta = {}, streamNames = []) {
   const nameSet = new Set(streamNames);
   const byDid = new Map();
   for (const name of streamNames) {
+    // A dual-lens fixed stream copies its primary's DID. If it were allowed to
+    // claim the DID, cloud renames/IPs would land on the fixed lens and never
+    // reach the primary row — and `syncDualLensMeta` would then revert them,
+    // so the rename could never converge.
+    if (isFixedLensStreamName(name)) continue;
     const m = /^cam_(\d+)$/.exec(String(name));
     if (m) byDid.set(m[1], name);
     const savedDid = currentMeta[name]?.did;
@@ -67,6 +72,9 @@ export function mergeDeviceMeta(sources, currentMeta = {}, streamNames = []) {
       || (nameSet.has(fields.streamName) ? fields.streamName : '')
       || (next[fields.streamName] ? fields.streamName : '');
     if (!targetName) continue;
+    // Never write cloud identity onto a fixed lens: it derives everything from
+    // the primary (syncDualLensMeta / reconcileLensMeta own that direction).
+    if (next[targetName]?.base_stream || isFixedLensStreamName(targetName)) continue;
     const cur = next[targetName] || {};
     const updated = { ...cur };
     if (source?.name) {
@@ -77,7 +85,7 @@ export function mergeDeviceMeta(sources, currentMeta = {}, streamNames = []) {
         ? lensDisplayName(baseName, cur.lens_role)
         : source.name;
       if (cur.name !== wantName) { updated.name = wantName; changed = true; }
-      if ((cur.lens_role || cur.dual_lens) && baseName && cur.base_name !== baseName) {
+      if (baseName && cur.base_name !== baseName) {
         updated.base_name = baseName;
         changed = true;
       }

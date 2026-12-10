@@ -12,7 +12,7 @@ import { signalTip } from '../lib/signal.js';
 import { getStill, rememberStill } from '../lib/stills.js';
 import { registerCardVideo, unregisterCardVideo } from '../lib/liveVideos.js';
 import { transcodeOn } from '../lib/transcode.js';
-import { isDoorbellModel, secondaryStreamName, LENS_ROLE } from '../lib/dualLens.js';
+import { isDoorbellModel, secondaryStreamName, isFixedLensStreamName, LENS_ROLE } from '../lib/dualLens.js';
 import { useApp } from '../state/AppContext.jsx';
 import { usePtzProbe } from '../state/useAppEngine.js';
 import { useZoom } from '../state/useZoom.js';
@@ -90,12 +90,24 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
   const paused = state.paused.has(camera.name);
   const quality = state.meta[camera.name]?.quality || state.settings.quality || 'sd';
   const lensMeta = state.meta[camera.name] || {};
-  const fixedLens = lensMeta.lens_role === LENS_ROLE.FIXED;
+  // Lens identity may be missing on a second client (meta is per-browser while
+  // streams are engine-wide). Fall back to the stream name so the card never
+  // treats a live fixed lens as a primary one — reconcileLensMeta normally
+  // repairs meta, this is the render-time belt-and-braces.
+  const fixedLens = lensMeta.lens_role === LENS_ROLE.FIXED || isFixedLensStreamName(camera.name);
   const ptzSpec = usePtzProbe(camera.name, { disabled: fixedLens });
   const ptzOk = !fixedLens && !!ptzSpec?.spec?.supported && Array.isArray(ptzSpec.spec.dirs) && ptzSpec.spec.dirs.length > 0;
-  const secondLensOn = !fixedLens && !!state.meta[secondaryStreamName(camera.name)]?.base_stream;
-  const lensCapable = !demo && !fixedLens && !isDoorbellModel(lensMeta.model)
-    && !!(lensMeta.did && lensMeta.model) && !!(lensMeta.src || state.streamUrls?.[camera.name]);
+  // Label must come from the same fact the action uses (streams), otherwise a
+  // second client shows "启用第 2 镜头" and the click deletes the live stream.
+  const secondLensOn = !fixedLens && !!state.streams?.[secondaryStreamName(camera.name)];
+  // Device identity can come from the card row (parsed out of the producer URL)
+  // even when meta has not been filled by a cloud sync yet — on a second client
+  // meta only carries what reconcileLensMeta rebuilt.
+  const lensDid = lensMeta.did || camera.did;
+  const lensModel = lensMeta.model || camera.model;
+  const lensCapable = !demo && !fixedLens && !isDoorbellModel(lensModel)
+    && !!(lensDid && lensModel)
+    && !!(lensMeta.src || camera.src || state.streamUrls?.[camera.name]);
 
   const [zoomOn, setZoomOn] = useState(false);
   const [timelineOpen, setTimelineOpen] = useState(false);

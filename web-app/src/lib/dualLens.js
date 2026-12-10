@@ -87,16 +87,18 @@ export function secondaryStreamName(primaryName) {
   return s.endsWith('_ch2') ? s : `${s}_ch2`;
 }
 
-/** Set channel=2 on a go2rtc source URL without duplicating query params. */
+/**
+ * Set channel=2 on a go2rtc source URL without duplicating query params.
+ *
+ * Throws on a malformed URL instead of returning it unchanged: silently handing
+ * back the primary URL would create a "second lens" that is actually the same
+ * camera, with no error anywhere. Callers that prefer a fallback must catch.
+ */
 export function withChannel(src, channel = '2') {
-  if (!src) return src;
-  try {
-    const u = new URL(src);
-    u.searchParams.set('channel', String(channel));
-    return u.toString();
-  } catch {
-    return src;
-  }
+  if (!src) throw new Error('missing stream url');
+  const u = new URL(src);
+  u.searchParams.set('channel', String(channel));
+  return u.toString();
 }
 
 /**
@@ -122,18 +124,102 @@ export function expandDualLensRow(row, meta = null) {
   };
   if (!dual) return [primary];
   const streamName = secondaryStreamName(row.streamName);
+  // A malformed primary URL cannot produce a usable fixed-lens source; return
+  // the primary alone rather than a "fixed lens" that points at the same camera.
+  let fixedUrl;
+  try {
+    fixedUrl = withChannel(row.url, '2');
+  } catch {
+    return [primary];
+  }
   return [primary, {
     ...row,
     streamName,
     title: baseName,
     baseName,
-    url: withChannel(row.url, '2'),
+    url: fixedUrl,
     name: lensDisplayName(baseName, LENS_ROLE.FIXED),
     lens_role: LENS_ROLE.FIXED,
     channel: '2',
     base_stream: row.streamName,
     dual_lens: true,
   }];
+}
+
+/** True when a stream name belongs to the fixed second lens (`<primary>_ch2`). */
+export function isFixedLensStreamName(name) {
+  return /_ch2$/.test(String(name || ''));
+}
+
+/** Primary stream name for a fixed-lens stream name; '' when not a fixed lens. */
+export function primaryStreamNameOf(name) {
+  const s = String(name || '');
+  return isFixedLensStreamName(s) ? s.slice(0, -'_ch2'.length) : '';
+}
+
+/**
+ * Rebuild lens identity from the stream list alone.
+ *
+ * `lens_role` / `base_stream` only exist in one browser's localStorage, while
+ * streams live in the shared go2rtc engine. A second client (tablet, phone,
+ * desktop, or the same browser after clearing site data) therefore saw a
+ * fixed-lens stream with no identity: the card offered "启用第 2 镜头" while
+ * the toggle actually deleted the live stream, and quality switching fell back
+ * to the primary lens table — which sends subtype=2 to a C500 fixed lens and
+ * reproduces the `cs2: EOF` from issue #2.
+ *
+ * Call this after every streams refresh, before `syncDualLensMeta`. Pure: it
+ * returns a new meta object and never mutates the input.
+ */
+export function reconcileLensMeta(streamNames = [], meta = {}) {
+  const names = new Set(streamNames || []);
+  let changed = false;
+  const next = { ...meta };
+
+  for (const name of names) {
+    const primaryName = primaryStreamNameOf(name);
+    if (!primaryName) continue;
+
+    // Fixed lens: adopt an orphaned/identity-less meta row, or create one.
+    const cur = next[name] || {};
+    const primary = next[primaryName] || {};
+    const patch = {};
+    if (cur.lens_role !== LENS_ROLE.FIXED) patch.lens_role = LENS_ROLE.FIXED;
+    if (cur.base_stream !== primaryName) patch.base_stream = primaryName;
+    if (cur.channel !== '2') patch.channel = '2';
+    if (cur.dual_lens !== true) patch.dual_lens = true;
+    const baseName = stripLensSuffix(cur.base_name || primary.base_name || primary.name || primaryName);
+    if (baseName && cur.base_name !== baseName) patch.base_name = baseName;
+    const wantName = lensDisplayName(baseName, LENS_ROLE.FIXED);
+    if (wantName && cur.name !== wantName) patch.name = wantName;
+    // Device identity follows the primary lens; only fill gaps, never overwrite
+    // a value the fixed lens already resolved from its own producer URL.
+    for (const key of ['model', 'did', 'user', 'region']) {
+      if (!cur[key] && primary[key]) patch[key] = primary[key];
+    }
+    if (Object.keys(patch).length) {
+      next[name] = { ...cur, ...patch };
+      changed = true;
+    }
+
+    // Primary lens: mark it as PTZ only while a fixed sibling actually exists.
+    if (names.has(primaryName)) {
+      const p = next[primaryName] || {};
+      const pPatch = {};
+      if (p.lens_role !== LENS_ROLE.PTZ) pPatch.lens_role = LENS_ROLE.PTZ;
+      if (p.dual_lens !== true) pPatch.dual_lens = true;
+      const pBase = stripLensSuffix(p.base_name || p.name || primaryName);
+      if (pBase && p.base_name !== pBase) pPatch.base_name = pBase;
+      const pWant = lensDisplayName(pBase, LENS_ROLE.PTZ);
+      if (pWant && p.name !== pWant) pPatch.name = pWant;
+      if (Object.keys(pPatch).length) {
+        next[primaryName] = { ...p, ...pPatch };
+        changed = true;
+      }
+    }
+  }
+
+  return { changed, meta: next };
 }
 
 /**
