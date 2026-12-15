@@ -9,7 +9,7 @@
 官方客户端即使连着同一个 Wi-Fi 也常绕道公网，卡顿、界面老旧。<br/>
 IMI-LAN 直接在本地拉流，**0.3–2 秒秒开**，多画面同屏、本地云台、米家扫码即用，闲置旧平板和电视盒子也能直接变身 24 小时监控墙。
 
-支持 **Windows · macOS · 安卓手机/平板 · Android TV / 电视盒子 · 飞牛 fnOS**。开源免费，不改固件，不影响米家 App 正常使用。
+支持 **Windows · macOS · 安卓手机/平板 · Android TV / 电视盒子 · 飞牛 fnOS · 群晖 DSM 7**。开源免费，不改固件，不影响米家 App 正常使用。
 
 <p>
   <a href="https://github.com/pigstrong9/IMI-LAN/releases/latest">
@@ -18,7 +18,7 @@ IMI-LAN 直接在本地拉流，**0.3–2 秒秒开**，多画面同屏、本地
   <a href="https://github.com/pigstrong9/IMI-LAN/releases">
     <img src="docs/assets/badges/downloads.svg" alt="总下载 1,397" />
   </a>
-  <img src="https://img.shields.io/badge/平台-Win%20%7C%20macOS%20%7C%20Android%20%7C%20TV%20%7C%20fnOS-334155?style=flat-square" alt="Platforms" />
+  <img src="https://img.shields.io/badge/平台-Win%20%7C%20macOS%20%7C%20Android%20%7C%20TV%20%7C%20fnOS%20%7C%20DSM-334155?style=flat-square" alt="Platforms" />
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-MIT-6366f1?style=flat-square" alt="MIT License" />
   </a>
@@ -55,6 +55,7 @@ IMI-LAN 直接在本地拉流，**0.3–2 秒秒开**，多画面同屏、本地
 - **安卓手机 / 平板独立运行**：无需依赖电脑或 NAS，装上 APK 就能在手机或旧平板里直接跑，专门做了平板大按钮与触屏缩放适配，后台常驻断线自动重连。
 - **Android TV / 电视盒子，遥控器就能操作**：同一个 APK 直接侧载到电视或盒子（安装包已声明 leanback 启动入口）。系统识别为电视且**没有触摸屏**时自动切换 10-foot 界面：字号与按钮整体放大、高对比焦点环，方向键按屏幕位置就近移动焦点，OK 键确认、返回键退出；触屏设备不会被误套 TV 皮肤。
 - **飞牛 fnOS 原生应用包**：直接下载 `.fpk` 安装到飞牛 NAS，免配 Docker。装好后全家电脑、手机、平板、电视都能通过浏览器打开看监控，自带登录密码保护。
+- **群晖 DSM 7 原生应用包**：提供 `x86_64` 与 `ARMv8` 两个架构的 `.spk`，套件中心「手动安装」即可。装好后访问 `http://<群晖IP>:1984`，首次安装会在完成页显示初始访问密码（需 DSM 7.2+ 与官方 Node.js v22 套件，详见 [synology/README.md](synology/README.md)）。
 - **顺手的日常细节**：每路独立「高清 / 流畅」切换与 5 格实时信号条、一键截图（JPG）、浏览器本地录像（WebM）、画中画、局部放大平移（Ctrl + 滚轮 / 双指捏合）、亮暗双色主题，切后台 2 分钟自动休眠释放内存，回来秒连。
 
 <table>
@@ -92,6 +93,8 @@ IMI-LAN 直接在本地拉流，**0.3–2 秒秒开**，多画面同屏、本地
 | **macOS**（M 系列芯片） | `IMI-LAN-<版本>-mac-arm64.dmg` | 拖进「应用程序」即可（仅支持 Apple Silicon） |
 | **安卓手机 / 平板 / TV** | `imi-lan_<版本>_arm64_release.apk` | 直接侧载安装（arm64-v8a），无需电脑或 NAS；同一个 APK 也能装到 Android TV / 电视盒子 |
 | **飞牛 fnOS**（x86 NAS） | `imi-lan_<版本>_x86.fpk` | 飞牛应用中心「手动安装」，或通过 FnDepot 源安装（见下）；装完访问 `http://<飞牛IP>:1984` |
+| **群晖 DSM 7**（x86_64 NAS） | `imi-lan_<版本>-<build>_x86_64.spk` | 套件中心「手动安装」（未签名包，需先把信任级别设为「任何发行者」）；需 DSM 7.2+ 与官方 Node.js v22 套件；装完访问 `http://<群晖IP>:1984` |
+| **群晖 DSM 7**（ARMv8 NAS） | `imi-lan_<版本>-<build>_armv8.spk` | 同上；ARMv8 仅通过交叉编译与结构校验，尚未在真机验证 |
 
 > 每个版本同时附带 `SHA256SUMS.txt` 校验文件，下载后可自行核对完整性。
 
@@ -109,7 +112,7 @@ IMI-LAN 直接在本地拉流，**0.3–2 秒秒开**，多画面同屏、本地
 
 ### 三步开始使用
 
-1. **打开 IMI-LAN**（先确认这台设备和摄像头连的是**同一个路由器**；飞牛版请用局域网内任意浏览器打开 `http://<飞牛IP>:1984`，用户名固定 `imi`，密码为安装向导里设置的密码）。
+1. **打开 IMI-LAN**（先确认这台设备和摄像头连的是**同一个路由器**；飞牛版请用局域网内任意浏览器打开 `http://<飞牛IP>:1984`，用户名固定 `imi`，密码为安装向导里设置的密码；群晖版访问 `http://<群晖IP>:1984`，密码为安装完成页显示的初始密码）。
 2. 点右上角 **「＋ 添加摄像头」**，用手机 **米家 App 右上角「＋ → 扫一扫」** 扫描屏幕上的二维码并确认。
 3. 勾选你想看的摄像头，点击添加，画面立刻就会出来。
 
@@ -197,13 +200,14 @@ IMI-LAN 直接在本地拉流，**0.3–2 秒秒开**，多画面同屏、本地
 ```text
 imi-lan/
 ├─ web-app/            React 19 + HeroUI v3 + Vite 7 前端源码
-├─ web/                前端构建产物（四端共用静态目录，勿直接手改）
+├─ web/                前端构建产物（各端共用静态目录，勿直接手改）
 ├─ desktop/            Electron 桌面端（Windows / macOS）
 ├─ android/            安卓独立版 APK（WebView 壳 + Go 交叉编译 + Gradle，详见 android/README.md）
 ├─ fpk/                飞牛 fnOS 原生包（gateway + 补丁 + 打包脚本，详见 fpk/README.md）
+├─ synology/           群晖 DSM 7 原生包（x86_64 / ARMv8 SPK 打包，详见 synology/README.md）
 ├─ qr-login.js         桌面/源码版二维码登录助手（Node，仅监听 127.0.0.1:19841）
 ├─ go2rtc.yaml.example 配置模板（真实配置 go2rtc.yaml 已加入 .gitignore）
-└─ AGENTS.md           四端打包与发版规范
+└─ AGENTS.md           多端打包与发版规范
 ```
 
 ### 从源码运行与构建
@@ -216,6 +220,7 @@ imi-lan/
    - **macOS DMG**：CI 构建 arm64 包（ad-hoc 签名）。
    - **安卓 APK**：`python android/build.py --release`（详见 [android/README.md](android/README.md)）。
    - **飞牛 fnOS**：`python fpk/build.py`（详见 [fpk/README.md](fpk/README.md)）。
+   - **群晖 DSM 7**：`python synology/build.py --arch x86_64`（ARMv8 改 `--arch armv8`，详见 [synology/README.md](synology/README.md)）。
 5. **可选转码兜底**：如需自行在本地用 H.265 软转码，可将 `ffmpeg.exe` 放进 `bin/`；注意若使用 GPL 构建**请勿打包分发**。
 
 更多打包与发版细节见 [AGENTS.md](AGENTS.md)。

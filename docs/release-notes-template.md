@@ -44,6 +44,7 @@ gh release edit v2.1.7 --notes-file .tmp-debug/release-notes-2.1.7.md
 ### 升级说明
 
 - **fnOS**：应用中心更新，或下载下方 `.fpk` 手动安装
+- **群晖 DSM 7**：套件中心「手动安装」下方的 `.spk`
 - **Android**：下载 `.apk` 覆盖安装（签名与线上一致，无需卸载）
 - **Windows**：下载 `Setup-*.exe` 覆盖安装
 - **macOS (Apple Silicon)**：下载 `.dmg`

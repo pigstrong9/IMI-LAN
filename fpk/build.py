@@ -17,6 +17,7 @@ import argparse
 import gzip
 import hashlib
 import io
+import json
 import os
 import re
 import shutil
@@ -36,6 +37,7 @@ FPK = ROOT / "fpk"
 BUILD = FPK / ".build"
 DIST = FPK / "dist"
 FIXED_MTIME = 1600000000
+FNPACK_JSON = ROOT / "fnpack.json"
 
 
 def info(msg: str) -> None:
@@ -316,7 +318,41 @@ def app_tgz(app: Path) -> bytes:
     return buf.getvalue()
 
 
-def manifest_text(version: str, checksum: str) -> bytes:
+def changelog_for_version(version: str) -> str:
+    """Read this version's changelog from fnpack.json (single source of truth).
+
+    fnOS App Center reads `changelog` from the FPK's internal manifest, NOT
+    from fnpack.json. Inject it at build time so every package carries it.
+    Local debug builds may pass an arbitrary --version; fall back to the
+    newest version's changelog in that case rather than shipping an empty one.
+    """
+    try:
+        data = json.loads(FNPACK_JSON.read_text(encoding="utf-8"))
+    except Exception as exc:
+        die(f"cannot parse fnpack.json: {exc}")
+    app = next(iter(data["apps"].values()))
+    releases = app.get("releases", {})
+    rel = releases.get(version)
+    if not rel or not rel.get("changelog"):
+        if releases:
+            newest = next(reversed(releases))
+            info(f"warning: no changelog for {version}, "
+                 f"falling back to {newest}")
+            rel = releases[newest]
+        else:
+            die("fnpack.json has no releases with changelog")
+    raw = str(rel["changelog"])
+    # manifest is a single-line `key = value` format: flatten and strip
+    # characters whose parsing behaviour is undefined (fnpack wraps values
+    # containing backticks in triple quotes; double quotes are untested).
+    raw = raw.replace("`", "").replace('"', "")
+    value = re.sub(r"\s+", " ", raw).strip()
+    if not value:
+        die("changelog is empty after cleanup")
+    return value
+
+
+def manifest_text(version: str, checksum: str, changelog: str) -> bytes:
     text = (FPK / "manifest").read_text(encoding="utf-8")
     text = re.sub(r"^version\s*=.*$", f"version               = {version}",
                   text, count=1, flags=re.M)
@@ -325,13 +361,20 @@ def manifest_text(version: str, checksum: str) -> bytes:
                       text, count=1, flags=re.M)
     else:
         text = text.rstrip("\n") + f"\nchecksum              = {checksum}\n"
+    if re.search(r"^changelog\s*=.*$", text, flags=re.M):
+        text = re.sub(r"^changelog\s*=.*$", f"changelog             = {changelog}",
+                      text, count=1, flags=re.M)
+    else:
+        text = text.rstrip("\n") + f"\nchangelog             = {changelog}\n"
     return text.encode("utf-8")
 
 
-def outer_entries(version: str, payload: bytes) -> list[tuple[str, Path, bytes | None, int]]:
+def outer_entries(version: str, payload: bytes,
+                  changelog: str) -> list[tuple[str, Path, bytes | None, int]]:
     entries: list[tuple[str, Path, bytes | None, int]] = []
     checksum = hashlib.md5(payload).hexdigest()
-    entries.append(("manifest", FPK, manifest_text(version, checksum), 0o644))
+    entries.append(("manifest", FPK,
+                    manifest_text(version, checksum, changelog), 0o644))
     entries.append(("app.tgz", FPK, payload, 0o644))
 
     for sub, mode in (("cmd", 0o755), ("config", 0o644), ("wizard", 0o644)):
@@ -358,7 +401,7 @@ def elf_machine(path: Path) -> int:
     return struct.unpack_from("<H", head, 18)[0]
 
 
-def verify(fpk_path: Path, version: str) -> None:
+def verify(fpk_path: Path, version: str, changelog: str) -> None:
     info("verifying package")
     with tarfile.open(fpk_path, "r:gz") as tf:
         names = set(tf.getnames())
@@ -370,6 +413,10 @@ def verify(fpk_path: Path, version: str) -> None:
         manifest = tf.extractfile("manifest").read().decode("utf-8")
         if f"version               = {version}" not in manifest:
             die("manifest version mismatch")
+        m = re.search(r"^changelog\s*=\s*(.*?)\s*$", manifest, flags=re.M)
+        if not m or m.group(1) != changelog:
+            die("manifest changelog missing or mismatch "
+                "(App Center 更新说明 would be empty)")
         payload = tf.extractfile("app.tgz").read()
         m = re.search(r"^checksum\s*=\s*([0-9a-f]{32})\s*$", manifest, flags=re.M)
         if not m or m.group(1) != hashlib.md5(payload).hexdigest():
@@ -450,16 +497,18 @@ def main() -> None:
     if ffmpeg is not None and not ffmpeg.is_file():
         die(f"ffmpeg not found: {ffmpeg}")
 
+    changelog = changelog_for_version(version)
+    info(f"changelog ({len(changelog)} chars): {changelog[:60]}...")
     app = stage_app(engine, gateway, ffmpeg)
     payload = app_tgz(app)
-    entries = outer_entries(version, payload)
+    entries = outer_entries(version, payload, changelog)
 
     out = DIST / f"imi-lan_{version}_x86.fpk"
     write_tgz(out, entries)
     digest = sha256_file(out)
     (out.with_suffix(out.suffix + ".sha256")).write_text(
         f"{digest}  {out.name}\n", encoding="utf-8")
-    verify(out, version)
+    verify(out, version, changelog)
     info(f"built {out} ({out.stat().st_size / 1024 / 1024:.1f} MB)")
     info(f"sha256 {digest}")
 
