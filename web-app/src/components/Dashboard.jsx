@@ -123,6 +123,16 @@ export default function Dashboard() {
   }, [state.settings.cameraOrder, state.settings.hideBattery]);
   useAppEngine(onStreams);
 
+  // onStreams 只在 2s 轮询回调里跑；排序/隐藏电池变化后要立即重排一次，
+  // 否则用户点完「完成」最多要等 2s 才看到顺序变化（verify 的排序断言只等 700ms）。
+  const streamsRef = useRef(null);
+  streamsRef.current = state.streams;
+  useEffect(() => {
+    if (streamsRef.current) onStreams(streamsRef.current);
+    // 仅在排序相关设置变化时重排；streams 自身变化由轮询驱动
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.settings.cameraOrder, state.settings.hideBattery]);
+
   // Background sleep/wake: stop all players after 2min hidden, resume on return.
   const onBgSleep = useCallback(() => {
     if (state.settings.bgSleep === false) return;
