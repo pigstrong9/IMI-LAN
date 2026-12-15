@@ -104,42 +104,72 @@ failed to run git: fatal: not a git repository (or any of the parent directories
 
 ## 标准发版流程（按顺序，别跳）
 
+> 关键约束：`main` 受保护（只能走 PR），而预检 F5 要求「在 main 上且工作区干净」。
+> 所以顺序必须是：**先在发布分支上准备并提交 → PR 合入 main → 切到 main → 预检 → 打 tag**。
+> 反过来做（先在 main 上预检再提交）会自相矛盾：干净树没东西可提交，有改动又过不了 F5。
+
 ```bash
-# 0. 在 main 上，工作区干净
+# ── 阶段一：在发布分支上准备 ─────────────────────────────
+# 1. 从最新 main 开发布分支
 git checkout main && git pull
+git checkout -b release/X.Y.Z
 
-# 1. 本地预检（快）
-python scripts/preflight-local.py --quick
+# 2. 提升版本号（package.json / package-lock / fpk/manifest / fnpack.json）
+#    本地出包并回填 sha256/size
+python fpk/build.py && python fpk/sign.py --key ... --cert ...
+python fndepot/verify.py --fpk fpk/dist/imi-lan_X.Y.Z_x86.fpk
 
-# 2. 完整预检（含构建可复现 + 单测，约 2 分钟）
-python scripts/preflight-local.py
-
-# 3. Headless UI 验证（CI 会跑，本地先跑省一轮往返，约 6 分钟）
-cd web-app && npm run verify && cd ..
-
-# 4. 提交所有改动（含 web/ 产物、fnpack.json、徽章）
+# 3. 重建前端产物并刷新徽章，然后提交
+cd web-app && npm run build:release && cd ..
+python scripts/update-badges.py
 git add -A && git commit -m "chore(release): X.Y.Z"
 
-# 5. 走 PR 合入 main（main 受保护）
-gh pr create --base main --head <branch> ...
-gh pr checks <n>   # 等 6 项全 pass
+# 4. 在分支上跑预检（F5 此时会提示「不在 main」，属预期；其余项必须全绿）
+python scripts/preflight-local.py
+
+# ── 阶段二：合入 main ───────────────────────────────────
+# 5. 走 PR（main 受保护）
+gh pr create --base main --head release/X.Y.Z --title "release: X.Y.Z" --body ...
+gh pr checks <n>        # 等全部 pass
 gh pr merge <n> --merge
 
-# 6. 创建 Release（preflight 要求它先存在）
+# ── 阶段三：在 main 上发版 ──────────────────────────────
+# 6. 切到 main 并确认干净
+git checkout main && git pull && git status --short   # 必须为空
+
+# 7. 最终预检（这次必须全绿，包括 F5 分支检查）
+python scripts/preflight-local.py --quick
+
+# 8. Headless UI 验证（CI 也会跑，本地先跑省一轮往返，约 6 分钟）
+cd web-app && npm run verify && cd ..
+
+# 9. 创建 Release（preflight 要求它先存在）
 gh release create vX.Y.Z --target main --title "IMI-LAN X.Y.Z" --notes "发布中"
 
-# 7. 打 tag 并推送（触发构建）
+# 10. 打 tag 并推送（触发构建）
 git tag vX.Y.Z -m "IMI-LAN X.Y.Z" && git push origin vX.Y.Z
 
-# 8. 等 CI（约 9 分钟），确认 6 项产物齐全
+# 11. 等 CI（约 9 分钟），确认 6 项产物齐全
 gh release view vX.Y.Z --json assets
 
-# 9. 生成 release notes（含国内镜像）并覆盖
+# 12. 生成 release notes（含国内镜像）并覆盖
 python scripts/gen-release-notes.py --version X.Y.Z --body /tmp/body.md --out /tmp/notes.md
 gh release edit vX.Y.Z --notes-file /tmp/notes.md
 
-# 10. 刷新徽章（走 PR，因为 main 受保护）
+# 13. 刷新徽章（下载数会变，走 PR）
 python scripts/update-badges.py
+git checkout -b chore/badges-X.Y.Z && git add -A \
+  && git commit -m "chore(release): 徽章更新到 vX.Y.Z" && git push -u origin chore/badges-X.Y.Z
+gh pr create --base main --head chore/badges-X.Y.Z ...
+```
+
+### 如果 CI 已经失败、需要重新触发
+
+```bash
+# 修完问题、PR 已合入 main 后：把 tag 移到最新 main 再强推
+git checkout main && git pull
+git tag -f vX.Y.Z -m "IMI-LAN X.Y.Z"
+git push origin vX.Y.Z --force     # 会重新触发 release.yml
 ```
 
 ---

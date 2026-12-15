@@ -121,14 +121,21 @@ def check_versions() -> None:
 
 # --------------------------------------------------------- F4: fnpack 回填
 def check_fnpack() -> None:
-    """fnpack.json 最新版本的 sha256/size 必须已回填。
+    """fnpack.json 最新版本的 sha256/size 必须已回填且格式正确。
 
     F4 教训：漏回填时客户端不做校验；CI preflight 不拦，但应用中心拿不到有效包。
+
+    只判「非空」不够：sha256 写成 32 位、size 写成字符串 "123" 都能通过 truthy 检查，
+    但 fndepot/verify.py 会拒绝，客户端也不会校验。这里对齐它的规则。
     """
     p = ROOT / "fnpack.json"
     if not p.is_file():
         return
-    data = json.loads(p.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        fail(f"[F4 fnpack] fnpack.json 不是合法 JSON：{exc}")
+        return
     app = next(iter(data.get("apps", {}).values()), None)
     if not app:
         return
@@ -137,9 +144,22 @@ def check_fnpack() -> None:
         return
     latest = list(releases)[-1]
     for arch, pkg in (releases[latest].get("packages") or {}).items():
-        if not pkg.get("sha256") or not pkg.get("size"):
+        sha = pkg.get("sha256")
+        size = pkg.get("size")
+        if not sha or not size:
             warn(f"[F4 fnpack] {latest}/{arch} 缺 sha256/size，客户端不会校验；"
                  f"发布前用 python fndepot/verify.py --fpk <包> 回填")
+            continue
+        # 与 fndepot/verify.py:126-128 同一套规则
+        if not re.fullmatch(r"[0-9a-f]{64}", str(sha)):
+            fail(f"[F4 fnpack] {latest}/{arch} 的 sha256 不是 64 位小写十六进制"
+                 f"（实际 {len(str(sha))} 位：{str(sha)[:20]}…），客户端不会校验")
+        if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
+            fail(f"[F4 fnpack] {latest}/{arch} 的 size 必须是正整数，实际 "
+                 f"{type(size).__name__}={size!r}")
+        url = str(pkg.get("download_url") or "")
+        if url and f"v{latest}" not in url:
+            fail(f"[F4 fnpack] {latest}/{arch} 的 download_url 未指向 v{latest}：{url}")
 
 
 # ---------------------------------------------------------- F5: tag 与 main
@@ -148,15 +168,26 @@ def check_tag_hygiene() -> None:
 
     F5 教训：tag 指向旧提交时，CI 构建的是旧代码；Release 不存在时
     preflight 直接失败（gh release view 404）。
+
+    分支不是 main 必须**失败**而不是警告：否则 feature 分支也能"通过预检"，
+    把错误提交发出去。
     """
     code, branch = run(["git", "rev-parse", "--abbrev-ref", "HEAD"])
     branch = branch.strip()
     if branch != "main":
-        warn(f"[F5 tag] 当前分支 {branch}，发版应在 main 上打 tag")
+        fail(f"[F5 tag] 当前分支是 {branch}，发版必须从 main 打 tag"
+             f"（否则会发布错误的提交）")
 
     code, dirty = run(["git", "status", "--porcelain"])
     if dirty.strip():
         fail(f"[F5 tag] 工作区有未提交改动，发版前必须提交：\n{dirty[:600]}")
+
+    # HEAD 上没有 v* tag 时提醒（发版需要新建）；不阻断，因为首次发版也算正常
+    code, at_head = run(["git", "tag", "--points-at", "HEAD"])
+    code2, all_tags = run(["git", "tag", "--list", "v*"])
+    if not [t for t in at_head.split() if t.startswith("v")] and all_tags.strip():
+        warn(f"[F5 tag] HEAD 上没有 v* tag（历史有 {len(all_tags.split())} 个）；"
+             f"发版需新建 tag")
 
 
 # --------------------------------------------------------- F6: 未跟踪脚本
