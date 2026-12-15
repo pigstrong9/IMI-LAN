@@ -1,0 +1,55 @@
+#!/bin/sh
+set -eu
+
+PKGVAR="${SYNOPKG_PKGVAR}"
+PKGDEST="${SYNOPKG_PKGDEST}"
+
+mkdir -p "$PKGVAR/config" "$PKGVAR/log" "$PKGVAR/run"
+chown -R imi_lan:imi_lan "$PKGVAR"
+chmod 700 "$PKGVAR/config" "$PKGVAR/run"
+
+CONFIG="$PKGVAR/config/go2rtc.yaml"
+if [ ! -f "$CONFIG" ]; then
+  cp "$PKGDEST/share/go2rtc.yaml.example" "$CONFIG"
+  chmod 600 "$CONFIG"
+fi
+
+PASS_FILE="$PKGVAR/config/access.pass"
+SECRET_FILE="$PKGVAR/config/access.secret"
+
+# Generate credentials only when they do not already exist. This preserves
+# the password and secret across upgrades and reinstalls with retained data.
+if [ ! -s "$PASS_FILE" ]; then
+  PASS="$(openssl rand -hex 12)"
+  printf '%s' "$PASS" > "$PASS_FILE"
+  chmod 600 "$PASS_FILE"
+fi
+
+if [ ! -s "$SECRET_FILE" ]; then
+  openssl rand -hex 32 > "$SECRET_FILE"
+  chmod 600 "$SECRET_FILE"
+fi
+
+# DSM Package Center displays the contents of SYNOPKG_TEMP_LOGFILE after
+# postinst. Read the password outside the creation block so retained passwords
+# are also shown on reinstall. Do not expose credentials during upgrades.
+if [ "${SYNOPKG_PKG_STATUS:-}" = "INSTALL" ] &&
+   [ -s "$PASS_FILE" ] &&
+   [ -n "${SYNOPKG_TEMP_LOGFILE:-}" ]; then
+  PASS="$(cat "$PASS_FILE")"
+  cat > "$SYNOPKG_TEMP_LOGFILE" <<MSG
+========================================
+IMI-LAN 安装成功
+========================================
+
+访问地址：http://<群晖IP>:1984
+用户名：imi
+初始访问密码：$PASS
+
+请妥善保存密码。
+后续可以在 IMI-LAN 网页设置中修改密码。
+========================================
+MSG
+fi
+
+exit 0

@@ -1,0 +1,53 @@
+name: Synology DSM 7 packages
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * *"
+  push:
+    branches:
+      - main
+    paths:
+      - "synology/**"
+      - "fpk/**"
+      - "web/**"
+      - "qr-login.js"
+      - ".github/workflows/synology.yml"
+      - ".github/workflows/release.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.arch }} SPK
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, armv8]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "stable"
+          check-latest: true
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y patch
+          python -m pip install --upgrade pip pillow
+      - name: Build SPK
+        env:
+          GOPROXY: https://proxy.golang.org,direct
+        run: python synology/build.py --arch "${{ matrix.arch }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: imi-lan-${{ matrix.arch }}-spk
+          path: |
+            synology/dist/*.spk
+            synology/dist/*.sha256
+          if-no-files-found: error

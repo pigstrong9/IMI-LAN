@@ -1,0 +1,4 @@
+#!/bin/sh
+# Preserve package variable data for upgrade/reinstall workflows.
+# DSM owns package target cleanup; do not remove user credentials here.
+exit 0

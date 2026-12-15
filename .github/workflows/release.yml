@@ -1,6 +1,6 @@
-name: Release (dmg / exe / apk / fpk)
+name: Release (dmg / exe / apk / fpk / spk)
 
-# 发版流水线：推 v* tag 后构建四类产物并上传到预先手工创建好的 Release，
+# 发版流水线：推 v* tag 后构建五类产物并上传到预先手工创建好的 Release，
 # 最后自动重算 SHA256SUMS.txt。workflow_dispatch 只出 artifact，不碰 Release。
 on:
   workflow_dispatch:
@@ -66,7 +66,7 @@ jobs:
           grep -Fq "$GO2RTC_VERSION" scripts/ci/build-engine.sh
           echo "version=$MANIFEST_VERSION" >> "$GITHUB_OUTPUT"
 
-      # Release 仍由本地手动创建，跑完四个 job 才发现不存在太浪费
+      # Release 仍由本地手动创建，跑完所有 job 才发现不存在太浪费
       - name: Verify release exists
         if: github.event_name == 'push'
         env:
@@ -78,7 +78,7 @@ jobs:
             exit 1
           fi
 
-  # 构建前置门禁：Web 产物先过 headless UI 验证，四端构建都等它
+  # 构建前置门禁：Web 产物先过 headless UI 验证，所有平台构建都等它
   verify:
     name: Web verify (gate)
     needs: preflight
@@ -475,9 +475,59 @@ jobs:
         shell: bash
         run: gh release upload "${GITHUB_REF_NAME}" fpk/dist/*.fpk --clobber
 
+  spk:
+    name: Synology SPK (${{ matrix.arch }})
+    needs: [preflight, verify]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, armv8]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.x"
+          cache: false
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y patch
+          python -m pip install --upgrade pip pillow
+
+      - name: Build Synology SPK
+        env:
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+        run: python3 synology/build.py --arch "${{ matrix.arch }}" --build-number "$GITHUB_RUN_NUMBER"
+
+      - name: Upload SPK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IMI-LAN-synology-${{ matrix.arch }}-spk
+          path: |
+            synology/dist/*.spk
+            synology/dist/*.sha256
+          if-no-files-found: error
+
+      - name: Upload SPK to release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: gh release upload "${GITHUB_REF_NAME}" synology/dist/*.spk --clobber
+
   sha256sums:
     name: SHA256SUMS
-    needs: [dmg, win-exe, apk, fpk]
+    needs: [dmg, win-exe, apk, fpk, spk]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -499,8 +549,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          sha256sum IMI-LAN-*.dmg IMI-LAN-Setup-*.exe imi-lan_*.apk imi-lan_*.fpk > SHA256SUMS.txt
-          test "$(wc -l < SHA256SUMS.txt)" -eq 4
+          sha256sum IMI-LAN-*.dmg IMI-LAN-Setup-*.exe imi-lan_*.apk imi-lan_*.fpk imi-lan_*.spk > SHA256SUMS.txt
+          test "$(wc -l < SHA256SUMS.txt)" -eq 6
 
       - name: Upload SHA256SUMS.txt
         env:

@@ -1,0 +1,52 @@
+#!/bin/sh
+# DSM invokes start-stop-status stop before preuninst.
+# This hook is check-only: never kill processes or remove package data here.
+# A non-zero exit aborts uninstall (and the old-package phase of an upgrade).
+
+PKGDEST="${SYNOPKG_PKGDEST:-/var/packages/imi-lan/target}"
+LOG="${SYNOPKG_TEMP_LOGFILE:-}"
+
+G2R="$PKGDEST/bin/go2rtc"
+GW="$PKGDEST/bin/imi-gateway"
+QR="$PKGDEST/server/qr-login.js"
+
+found=0
+
+report() {
+    message="$1"
+    if [ -n "$LOG" ]; then
+        printf '%s\n' "$message" >> "$LOG"
+    fi
+}
+
+# start-stop-status removes PID files even when a process refuses to exit.
+# Scan /proc instead of trusting those PID files, and match the exact package
+# executable/script path to avoid mistaking a reused PID for an IMI-LAN process.
+for cmdline_file in /proc/[0-9]*/cmdline; do
+    [ -r "$cmdline_file" ] || continue
+
+    cmdline="$(tr '\000' ' ' < "$cmdline_file" 2>/dev/null)" || continue
+    [ -n "$cmdline" ] || continue
+
+    case "$cmdline" in
+        *"$G2R"*)
+            report "IMI-LAN uninstall blocked: go2rtc is still running ( ${cmdline_file%/cmdline} )."
+            found=1
+            ;;
+        *"$GW"*)
+            report "IMI-LAN uninstall blocked: imi-gateway is still running ( ${cmdline_file%/cmdline} )."
+            found=1
+            ;;
+        *"$QR"*)
+            report "IMI-LAN uninstall blocked: QR helper is still running ( ${cmdline_file%/cmdline} )."
+            found=1
+            ;;
+    esac
+done
+
+if [ "$found" -ne 0 ]; then
+    report "Stop IMI-LAN successfully, then retry uninstall or upgrade."
+    exit 1
+fi
+
+exit 0
