@@ -163,7 +163,7 @@ ensure_api_auth() {
             /^api:[[:space:]]*$/ && !done {
                 print "  local_auth: true"
                 print "  username: \"" user "\""
-                print "  pass: \"" pw "\""
+                print "  password: \"" pw "\""
                 done = 1
             }
         ' "${CONFIG}" > "${tmp}"; then

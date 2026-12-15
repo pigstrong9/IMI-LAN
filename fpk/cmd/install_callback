@@ -88,7 +88,7 @@ api:
   static_dir: ""
   local_auth: true
   username: "${API_USER}"
-  pass: "${API_SECRET}"
+  password: "${API_SECRET}"
 
 rtsp:
   listen: "127.0.0.1:8554"
@@ -118,7 +118,7 @@ else
             /^api:[[:space:]]*$/ && !done {
                 print "  local_auth: true"
                 print "  username: \"" user "\""
-                print "  pass: \"" pw "\""
+                print "  password: \"" pw "\""
                 done = 1
             }
         ' "${CONFIG}" > "${TMP_CFG}"; then
