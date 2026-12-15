@@ -15,8 +15,10 @@ webrtc:
 log:
   level: info
 
-ffmpeg:
-  bin: "./bin/ffmpeg.exe"
+# 可选：服务端转码（H.265→H.264）需要 ffmpeg。桌面端不随包附带 ffmpeg，
+# 请填本机 ffmpeg 可执行文件的绝对路径，或删除整段使用 PATH 里的 ffmpeg。
+# ffmpeg:
+#   bin: "ffmpeg"
 
 # H.265 实验性兼容开关：部分 Android/Media3 客户端无法处理 RFC 7798 AP 聚合包，
 # 打开后改为单 NALU 发包。默认关闭；也可用环境变量 IMI_H265_SKIP_AGG=1 临时开启。

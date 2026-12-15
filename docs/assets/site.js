@@ -294,7 +294,9 @@
       windows: /win-x64\.exe$/i,
       mac: /mac-arm64\.dmg$/i,
       android: /arm64_release\.apk$/i,
-      linux: /_x86\.fpk$/i
+      linux: /_x86\.fpk$/i,
+      synology_x86: /_x86_64\.spk$/i,
+      synology_arm: /_armv8\.spk$/i
     };
     var assets = release.assets || [];
     Object.keys(patterns).forEach(function (os) {

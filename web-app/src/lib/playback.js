@@ -5,7 +5,10 @@
 // All timestamps are Unix seconds. Day strings are local "YYYY-MM-DD", matching
 // the `days` array the engine returns.
 
+import { timeoutSignal } from './utils.js';
+
 const DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const REQUEST_TIMEOUT_MS = 15000;
 
 /** Same-type runs closer than this are merged (engine uses the same tolerance). */
 export const MERGE_GAP_SECONDS = 2;
@@ -214,12 +217,19 @@ export function playbackError(status, detail = '') {
 
 async function request(path, init = {}, fetchImpl) {
   const doFetch = fetchImpl || globalThis.fetch;
+  // 兼容调用方自带 signal；AbortSignal.any 不可用时退回纯超时信号
+  const timeout = timeoutSignal(REQUEST_TIMEOUT_MS);
+  const signal = init.signal && typeof AbortSignal !== 'undefined' && AbortSignal.any
+    ? AbortSignal.any([init.signal, timeout])
+    : timeout;
   let res;
   try {
-    res = await doFetch(path, { credentials: 'same-origin', cache: 'no-store', ...init });
+    res = await doFetch(path, { credentials: 'same-origin', cache: 'no-store', ...init, signal });
   } catch (cause) {
     const err = playbackError(0, '');
     err.cause = cause;
+    err.timeout = cause?.name === 'TimeoutError' || cause?.name === 'AbortError';
+    if (err.timeout) err.message = '回放服务响应超时，请稍后重试';
     throw err;
   }
   let body = null;

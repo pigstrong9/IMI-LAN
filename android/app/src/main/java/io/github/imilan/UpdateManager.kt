@@ -374,7 +374,9 @@ internal object UpdateManager {
             .replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_")
             .ifEmpty { "imi-lan-update.apk" }
         val target = File(dir, name)
+        // 拿不到 SHA-256 时 fail-closed：签名漂移/哈希缺失都不应放行安装包
         val expected = info.sha256 ?: fetchSumsDigest(ctx, info)
+            ?: throw IOException("无法获取安装包 SHA-256 校验值，拒绝下载更新")
 
         val rotation = rotation(ASSET_SOURCES, prefs(ctx).getString(KEY_ASSET, null))
         var lastError: Exception? = null

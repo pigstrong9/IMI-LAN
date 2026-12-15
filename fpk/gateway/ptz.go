@@ -774,6 +774,13 @@ func (s *qrService) registerPTZ(mux *http.ServeMux) {
 			w.WriteHeader(204)
 			return
 		}
+		// 顶层跨站导航会带 SameSite=Lax 的 imi_auth Cookie；页面内 fetch 会带
+		// Sec-Fetch-Mode: cors/same-origin，据此拦掉 GET 形式导航型 CSRF。
+		if strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Mode")), "navigate") ||
+			strings.EqualFold(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")), "cross-site") {
+			http.Error(w, "cross-site request not allowed", http.StatusForbidden)
+			return
+		}
 		q := r.URL.Query()
 		name := strings.TrimSpace(q.Get("name"))
 		did := q.Get("did")

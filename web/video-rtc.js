@@ -136,6 +136,12 @@ export class VideoRTC extends HTMLElement {
         this.reconnectTID = 0;
 
         /**
+         * [internal] WebRTC 'disconnected' 状态的宽限计时器（3s 内恢复则不销毁）。
+         * @type {number}
+         */
+        this._pcGraceTID = 0;
+
+        /**
          * [internal] IntersectionObserver and visibility handler, detached on dispose.
          * @type {IntersectionObserver|null}
          */
@@ -348,6 +354,10 @@ export class VideoRTC extends HTMLElement {
 
     ondisconnect() {
         this.wsState = WebSocket.CLOSED;
+        if (this._pcGraceTID) {
+            clearTimeout(this._pcGraceTID);
+            this._pcGraceTID = 0;
+        }
         if (this.ws) {
             this.ws.close();
             this.ws = null;
@@ -368,6 +378,11 @@ export class VideoRTC extends HTMLElement {
             this.video.removeAttribute('src');
             this.video.load();
         }
+        // sourceopen 之前就被销毁时，MediaSource 的 object URL 尚未在回调里回收
+        if (this._mseUrl) {
+            URL.revokeObjectURL(this._mseUrl);
+            this._mseUrl = '';
+        }
     }
 
     /**
@@ -382,6 +397,10 @@ export class VideoRTC extends HTMLElement {
         if (this.reconnectTID) {
             clearTimeout(this.reconnectTID);
             this.reconnectTID = 0;
+        }
+        if (this._pcGraceTID) {
+            clearTimeout(this._pcGraceTID);
+            this._pcGraceTID = 0;
         }
         if (this._visibilityHandler) {
             document.removeEventListener('visibilitychange', this._visibilityHandler);
@@ -490,12 +509,15 @@ export class VideoRTC extends HTMLElement {
             this.video.srcObject = ms;
         } else {
             ms = new MediaSource();
+            const mseUrl = URL.createObjectURL(ms);
+            this._mseUrl = mseUrl;
             ms.addEventListener('sourceopen', () => {
-                URL.revokeObjectURL(this.video.src);
+                URL.revokeObjectURL(mseUrl);
+                if (this._mseUrl === mseUrl) this._mseUrl = '';
                 this.send({type: 'mse', value: this.codecs(MediaSource.isTypeSupported)});
             }, {once: true});
 
-            this.video.src = URL.createObjectURL(ms);
+            this.video.src = mseUrl;
             this.video.srcObject = null;
         }
 
@@ -564,6 +586,11 @@ export class VideoRTC extends HTMLElement {
                 if (!mseActive()) return;
                 if (sb.updating || bufLen > 0) {
                     const b = new Uint8Array(data);
+                    // 2MB 缓冲装不下（上游 burst/背压）时丢弃缓冲而不是让 buf.set 抛未捕获 RangeError
+                    if (bufLen + b.byteLength > buf.length) {
+                        bufLen = 0;
+                        return;
+                    }
                     buf.set(b, bufLen);
                     bufLen += b.byteLength;
                     // console.debug('VideoRTC.buffer', b.byteLength, bufLen);
@@ -590,6 +617,10 @@ export class VideoRTC extends HTMLElement {
 
         pc.addEventListener('connectionstatechange', () => {
             if (pc.connectionState === 'connected') {
+                if (this._pcGraceTID) {
+                    clearTimeout(this._pcGraceTID);
+                    this._pcGraceTID = 0;
+                }
                 const tracks = pc.getTransceivers()
                     .filter(tr => tr.currentDirection === 'recvonly') // skip inactive
                     .map(tr => tr.receiver.track);
@@ -597,13 +628,15 @@ export class VideoRTC extends HTMLElement {
                 const video2 = document.createElement('video');
                 video2.addEventListener('loadeddata', () => this.onpcvideo(video2), {once: true});
                 video2.srcObject = new MediaStream(tracks);
-            } else if (pc.connectionState === 'failed' || pc.connectionState === 'disconnected') {
-                pc.close(); // stop next events
-
-                this.pcState = WebSocket.CLOSED;
-                this.pc = null;
-
-                this.onconnect();
+            } else if (pc.connectionState === 'disconnected') {
+                // 瞬态：给 3s 宽限，恢复则取消；不恢复按 failed 处理
+                if (this._pcGraceTID) return;
+                this._pcGraceTID = setTimeout(() => {
+                    this._pcGraceTID = 0;
+                    if (this.pc === pc && pc.connectionState !== 'connected') this._rtcFailed(pc);
+                }, 3000);
+            } else if (pc.connectionState === 'failed') {
+                this._rtcFailed(pc);
             }
         });
 
@@ -623,7 +656,8 @@ export class VideoRTC extends HTMLElement {
                     break;
                 case 'error':
                     if (!msg.value.includes('webrtc/offer')) return;
-                    pc.close();
+                    this._rtcFailed(pc);
+                    break;
             }
         };
 
@@ -633,6 +667,37 @@ export class VideoRTC extends HTMLElement {
 
         this.pcState = WebSocket.CONNECTING;
         this.pc = pc;
+    }
+
+    /**
+     * WebRTC 失败（failed / 宽限到期的 disconnected / offer 被拒）统一收口：
+     * 把 pc 与 ws 一并清理并排程重建。否则 ws 仍 OPEN 时 onconnect() 被
+     * `this.ws` 挡住、onclose 又不会再触发，纯音频桥（AudioBridge webrtc 模式）
+     * 会永久静默不重连。
+     * @param pc {RTCPeerConnection}
+     */
+    _rtcFailed(pc) {
+        if (this.pc !== pc) return; // 旧 pc 的迟到事件
+        if (this._pcGraceTID) {
+            clearTimeout(this._pcGraceTID);
+            this._pcGraceTID = 0;
+        }
+        try { pc.close(); } catch (e) { /* noop */ }
+        this.pcState = WebSocket.CLOSED;
+        this.pc = null;
+        if (this.ws) {
+            this.wsState = WebSocket.CLOSED; // 先置 CLOSED，阻止 onclose 重复排程
+            const ws = this.ws;
+            this.ws = null;
+            try { ws.close(); } catch (e) { /* noop */ }
+        }
+        if (this.isConnected) {
+            if (this.reconnectTID) clearTimeout(this.reconnectTID);
+            this.reconnectTID = setTimeout(() => {
+                this.reconnectTID = 0;
+                this.onconnect();
+            }, this.DISCONNECT_TIMEOUT);
+        }
     }
 
     /**

@@ -62,12 +62,8 @@ const VideoStreamElement = forwardRef(function VideoStreamElement(
     mode,
     media = 'video,audio',
     muted = true,
-    followGlobalMute = false,
-    globalMuted = true,
     visibilityCheck = false,
     contain = false,
-    holdWhileViewer = false,
-    viewerOpen = false,
     reloadKey = 0,
     forceH264 = false,
     onConfigure,
@@ -88,8 +84,7 @@ const VideoStreamElement = forwardRef(function VideoStreamElement(
   // Latest props in refs — listeners are bound once and must not capture stale state.
   const cb = useRef({});
   cb.current = {
-    muted, followGlobalMute, globalMuted, contain,
-    holdWhileViewer, viewerOpen,
+    muted, contain,
     onConfigure, onReady, onError, onStatus, onMode,
   };
 
@@ -180,7 +175,7 @@ const VideoStreamElement = forwardRef(function VideoStreamElement(
 
         const c = cb.current;
         v.controls = false;
-        v.muted = c.followGlobalMute ? c.globalMuted : c.muted !== false;
+        v.muted = c.muted !== false;
         c.onConfigure?.(v);
         v.playsInline = true;
         v.autoplay = true;
@@ -188,9 +183,6 @@ const VideoStreamElement = forwardRef(function VideoStreamElement(
         // Transparent so the connecting-state placeholder behind the player
         // remains visible until real frames arrive (legacy used opaque #05080b).
         v.style.background = 'transparent';
-        if (c.holdWhileViewer && c.viewerOpen) {
-          try { v.pause(); } catch { /* noop */ }
-        }
 
         v.addEventListener('loadeddata', () => { if (alive()) cb.current.onReady?.(); });
         v.addEventListener('playing', () => { if (alive()) cb.current.onReady?.(); });

@@ -46,6 +46,14 @@ find_node() {
   done
   command -v node 2>/dev/null || true
 }
+trim_log() {
+  f="$1"
+  [ -f "$f" ] || return 0
+  size=$(wc -c < "$f" 2>/dev/null || echo 0)
+  if [ "${size:-0}" -gt 5242880 ]; then
+    mv -f "$f" "$f.1" 2>/dev/null || true
+  fi
+}
 stop_one() {
   pidfile="$1"; needle="$2"
   pid="$(read_pid "$pidfile" 2>/dev/null || true)"
@@ -53,22 +61,50 @@ stop_one() {
     kill -TERM "$pid" 2>/dev/null || true
     i=0
     while alive "$pid" "$needle" && [ "$i" -lt 15 ]; do sleep 1; i=$((i + 1)); done
-    alive "$pid" "$needle" && kill -KILL "$pid" 2>/dev/null || true
+    if alive "$pid" "$needle"; then
+      kill -KILL "$pid" 2>/dev/null || true
+      i=0
+      while alive "$pid" "$needle" && [ "$i" -lt 5 ]; do sleep 1; i=$((i + 1)); done
+    fi
   fi
-  rm -f "$pidfile"
+  # 仅当确认进程已不在时才删 pid 文件；否则 preuninst 会发现存活进程而阻塞卸载
+  if ! alive "$pid" "$needle"; then rm -f "$pidfile"; fi
+}
+# pid 文件丢失/被复用时的兜底：按本包安装目录里的完整可执行路径匹配，不误杀同名进程
+kill_stragglers() {
+  for needle in "$GW" "$QR" "$G2R"; do
+    [ -n "$needle" ] || continue
+    for c in /proc/[0-9]*/cmdline; do
+      [ -r "$c" ] || continue
+      tr '\000' ' ' < "$c" 2>/dev/null | grep -Fq "$needle" || continue
+      p="${c#/proc/}"; p="${p%/cmdline}"
+      [ -n "$p" ] && [ "$p" != "$$" ] || continue
+      kill -TERM "$p" 2>/dev/null || true
+    done
+  done
 }
 start_all() {
   [ -x "$G2R" ] && [ -x "$GW" ] || { echo "IMI-LAN binaries are missing; reinstall the package." > "${SYNOPKG_TEMP_LOGFILE:-/dev/null}"; return 1; }
-  [ -s "$CONFIG" ] && [ -s "$PASS_FILE" ] && [ -s "$SECRET_FILE" ] || return 1
+  if [ ! -s "$CONFIG" ] || [ ! -s "$PASS_FILE" ] || [ ! -s "$SECRET_FILE" ]; then
+    echo "IMI-LAN configuration is incomplete (go2rtc.yaml / access.pass / access.secret missing); reinstall the package." > "${SYNOPKG_TEMP_LOGFILE:-/dev/null}"
+    return 1
+  fi
 
   if ! alive "$(read_pid "$RUN/go2rtc.pid" 2>/dev/null || true)" "$G2R"; then
+    trim_log "$LOG/go2rtc.log"
     nohup "$G2R" -config "$CONFIG" >> "$LOG/go2rtc.log" 2>&1 &
     echo $! > "$RUN/go2rtc.pid"
-    wait_port "$API_PORT" || { echo "go2rtc failed; see $LOG/go2rtc.log" > "${SYNOPKG_TEMP_LOGFILE:-/dev/null}"; return 1; }
+    # 端口开还不够：若旧进程占着 1986，新进程 bind 失败会立刻退出，端口照样通
+    if ! wait_port "$API_PORT" || ! alive "$(read_pid "$RUN/go2rtc.pid" 2>/dev/null || true)" "$G2R"; then
+      echo "go2rtc failed; see $LOG/go2rtc.log" > "${SYNOPKG_TEMP_LOGFILE:-/dev/null}"
+      stop_all
+      return 1
+    fi
   fi
 
   NODE="$(find_node)"
   if [ -n "$NODE" ] && [ -f "$QR" ] && ! alive "$(read_pid "$RUN/qr.pid" 2>/dev/null || true)" "$QR"; then
+    trim_log "$LOG/qr-login.log"
     IMI_ROOT="$PKGDEST" IMI_CONFIG="$CONFIG" IMI_LOG_DIR="$LOG" \
       IMI_HELPER_HOST=127.0.0.1 IMI_HELPER_PORT="$HELPER_PORT" \
       IMI_API_HOST=127.0.0.1 IMI_API_PORT="$API_PORT" IMI_RESTART_MODE=api \
@@ -77,25 +113,36 @@ start_all() {
   fi
 
   if ! alive "$(read_pid "$RUN/gateway.pid" 2>/dev/null || true)" "$GW"; then
+    trim_log "$LOG/gateway.log"
     nohup "$GW" -listen "0.0.0.0:$WEB_PORT" -static "$WWW" \
       -config "$CONFIG" -go2rtc "http://127.0.0.1:$API_PORT" \
       -helper "http://127.0.0.1:$HELPER_PORT" -user imi \
       -pass-file "$PASS_FILE" -secret-file "$SECRET_FILE" \
       >> "$LOG/gateway.log" 2>&1 &
     echo $! > "$RUN/gateway.pid"
-    wait_port "$WEB_PORT" || { echo "Gateway failed; see $LOG/gateway.log" > "${SYNOPKG_TEMP_LOGFILE:-/dev/null}"; return 1; }
+    if ! wait_port "$WEB_PORT" || ! alive "$(read_pid "$RUN/gateway.pid" 2>/dev/null || true)" "$GW"; then
+      echo "Gateway failed; see $LOG/gateway.log" > "${SYNOPKG_TEMP_LOGFILE:-/dev/null}"
+      stop_all
+      return 1
+    fi
   fi
 }
 stop_all() {
   stop_one "$RUN/gateway.pid" "$GW"
   stop_one "$RUN/qr.pid" "$QR"
   stop_one "$RUN/go2rtc.pid" "$G2R"
+  kill_stragglers
 }
 case "${1:-}" in
   start) start_all ;;
   stop) stop_all ;;
   status)
-    if alive "$(read_pid "$RUN/gateway.pid" 2>/dev/null || true)" "$GW" && alive "$(read_pid "$RUN/go2rtc.pid" 2>/dev/null || true)" "$G2R"; then exit 0; fi
+    if alive "$(read_pid "$RUN/gateway.pid" 2>/dev/null || true)" "$GW" && alive "$(read_pid "$RUN/go2rtc.pid" 2>/dev/null || true)" "$G2R"; then
+      # 若二维码助手曾经启动过（有 pid 文件），也必须存活
+      qpid="$(read_pid "$RUN/qr.pid" 2>/dev/null || true)"
+      if [ -n "$qpid" ] && ! alive "$qpid" "$QR"; then exit 3; fi
+      exit 0
+    fi
     exit 3
     ;;
   *) exit 1 ;;

@@ -11,7 +11,9 @@ contextBridge.exposeInMainWorld('IMIWin', {
   isMaximized: () => ipcRenderer.invoke('win:isMaximized'),
   repairFirewall: () => ipcRenderer.invoke('win:repairFirewall'),
   onMaximized: (cb) => {
-    ipcRenderer.on('win:maximized', (_ev, value) => cb(!!value));
-    return () => ipcRenderer.removeAllListeners('win:maximized');
+    // 只移除本订阅者的监听，removeAllListeners 会误伤其它订阅（如页面重载后新挂的回调）
+    const handler = (_ev, value) => cb(!!value);
+    ipcRenderer.on('win:maximized', handler);
+    return () => ipcRenderer.removeListener('win:maximized', handler);
   },
 });

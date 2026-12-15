@@ -30,6 +30,17 @@ function levelForRate(mbps) {
   return 1;
 }
 
+// /api/streams 每 2s 轮询一次，其中 bytes_recv/bytes 这类累计计数器每帧都在变；
+// 比较时把它们归一化，其余字段没变就不 dispatch，避免整个 context 消费者重渲染。
+function sameStreams(a, b) {
+  try {
+    const norm = (v) => JSON.stringify(v, (k, x) => (k === 'bytes_recv' || k === 'bytes' ? 0 : x));
+    return norm(a) === norm(b);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Engine polling + stream list + cloud nickname sync + bitrate EMA.
  * Mirrors checkEngine / refreshStreamsInner / applyRoomNames / updateSignals.
@@ -42,6 +53,9 @@ export function useAppEngine(onStreams) {
   const forceRooms = useRef(false);
   const forceMeta = useRef(false);
   const pendingForce = useRef(false);
+  // 回调放 ref：父组件每次渲染传入新函数身份时不应重建整个 2s 轮询（会重置 clearEpoch）
+  const onStreamsRef = useRef(onStreams);
+  onStreamsRef.current = onStreams;
 
   useEffect(() => {
     let alive = true;
@@ -77,7 +91,7 @@ export function useAppEngine(onStreams) {
     // (reconcileLensMeta) without reading a stateRef that React has not
     // re-rendered yet — reading it here would hand back the PRE-merge table and
     // silently discard the cloud names we just fetched.
-    const syncDeviceMeta = async (streamNames, force = false) => {
+    const syncDeviceMeta = async (streamNames, force = false, isStale = () => !alive) => {
       if (!streamNames.length) return null;
       // Judge "already synced" on real cloud identity, not on a display name:
       // reconcileLensMeta synthesises `cam_x · 云台` when the cloud name is
@@ -92,21 +106,23 @@ export function useAppEngine(onStreams) {
       if (!force && now - lastMetaSyncAt.current < 30000) return null;
       lastMetaSyncAt.current = now;
       const uid = await restoreUser();
-      if (!uid || !alive) return null;
+      if (!uid || !alive || isStale()) return null;
       try {
         const region = stateRef.current.region || 'cn';
         const res = await fetch(
           `/api/xiaomi?id=${encodeURIComponent(uid)}&region=${encodeURIComponent(region)}`,
           { cache: 'no-store', signal: timeoutSignal(15000) },
         );
-        if (!res.ok || !alive) return null;
+        if (!res.ok || !alive || isStale()) return null;
         const data = await res.json().catch(() => null);
-        if (!alive || !Array.isArray(data?.sources)) return null;
+        if (!alive || isStale() || !Array.isArray(data?.sources)) return null;
         // Re-read meta AFTER the awaits above: rooms/cloud can take seconds and
         // a stale snapshot would roll back edits made meanwhile.
         const { changed, meta } = mergeDeviceMeta(data.sources, stateRef.current.meta, streamNames);
         const synced = syncDualLensMeta(meta);
         if (!changed && !synced.changed) return null;
+        // 清空/删除（imi-streams-cleared）之后绝不把旧数据写回 localStorage / state
+        if (isStale()) return null;
         // Persist here; the incremental dispatch is the caller's job so the two
         // transforms can be coalesced into one patch.
         saveMeta(synced.meta);
@@ -121,9 +137,12 @@ export function useAppEngine(onStreams) {
         if (!res.ok) throw new Error('engine down');
         const info = await res.json();
         if (!alive) return;
-        dispatch({ type: 'patch', patch: { engine: info.version || info, engineOK: true } });
+        const nextEngine = info.version || info;
+        if (stateRef.current.engine !== nextEngine || !stateRef.current.engineOK) {
+          dispatch({ type: 'patch', patch: { engine: nextEngine, engineOK: true } });
+        }
       } catch {
-        if (alive) dispatch({ type: 'patch', patch: { engineOK: false } });
+        if (alive && stateRef.current.engineOK) dispatch({ type: 'patch', patch: { engineOK: false } });
       }
     };
 
@@ -177,7 +196,7 @@ export function useAppEngine(onStreams) {
     // created them at add-camera time; this migration has no such step).
     // `baseMeta` lets the caller pass the table produced by the transforms above
     // in this same tick (stateRef is only refreshed on render).
-    const syncNicknames = (streamNames, freshRooms, baseMeta = null) => {
+    const syncNicknames = (streamNames, freshRooms, baseMeta = null, isStale = () => !alive) => {
       const devices = freshRooms?.devices || stateRef.current.roomData?.devices;
       const byDid = new Map();
       for (const d of Array.isArray(devices) ? devices : []) {
@@ -185,6 +204,8 @@ export function useAppEngine(onStreams) {
         if (did) byDid.set(did, d);
       }
       if (!byDid.size) return;
+      // baseMeta 只在调用方刚算完、尚未 await 过时传入（同 tick 链路）；
+      // 其余情况读取最新的 stateRef.current.meta
       const meta = { ...(baseMeta || stateRef.current.meta) };
       let changed = false;
       for (const name of streamNames) {
@@ -192,94 +213,98 @@ export function useAppEngine(onStreams) {
         if (!dev) continue;
         const cur = meta[name] || {};
         const next = { ...cur };
+        let rowChanged = false;
+        const put = (k, v) => { if (next[k] !== v) { next[k] = v; rowChanged = true; } };
         if (dev.name) {
           // Never overwrite a lens display name with the bare cloud name.
           const baseName = stripLensSuffix(dev.name);
           const wantName = cur.lens_role === 'ptz' || cur.lens_role === 'fixed'
             ? lensDisplayName(baseName, cur.lens_role)
             : dev.name;
-          if (cur.name !== wantName) { next.name = wantName; changed = true; }
-          if ((cur.lens_role || cur.dual_lens) && baseName && cur.base_name !== baseName) {
-            next.base_name = baseName;
-            changed = true;
-          }
+          put('name', wantName);
+          if ((cur.lens_role || cur.dual_lens) && baseName) put('base_name', baseName);
         }
-        if (dev.room && cur.room !== dev.room) { next.room = dev.room; changed = true; }
-        if (dev.model && !cur.model) { next.model = dev.model; changed = true; }
-        if (!cur.did) { next.did = String(dev.did); changed = true; }
-        meta[name] = next;
-      }
-      if (changed) {
-        const synced = syncDualLensMeta(meta);
-        saveMeta(synced.meta);
-        const patch = {};
-        for (const [name, entry] of Object.entries(synced.meta)) {
-          if (stateRef.current.meta[name] !== entry) patch[name] = entry;
-        }
-        if (Object.keys(patch).length) {
-          dispatch({ type: 'meta', patch, persist: false });
+        if (dev.room) put('room', dev.room);
+        if (dev.model && !cur.model) put('model', dev.model);
+        if (!cur.did) put('did', String(dev.did));
+        // 只把真正改了字段的行写回；无变化的行不产生新对象引用，避免整批派发/回滚并发修改
+        if (rowChanged) {
+          meta[name] = next;
+          changed = true;
         }
       }
+      if (!changed || isStale()) return;
+      const synced = syncDualLensMeta(meta);
+      saveMeta(synced.meta);
+      const patch = {};
+      const curMeta = stateRef.current.meta;
+      for (const [name, entry] of Object.entries(synced.meta)) {
+        if (curMeta[name] !== entry) patch[name] = entry;
+      }
+      if (Object.keys(patch).length) dispatch({ type: 'meta', patch, persist: false });
     };
 
     const refreshInner = async () => {
       const epoch0 = clearEpoch;
+      // 清空/删除（Dashboard 派发 imi-streams-cleared → clearEpoch++）之后，在途轮询的
+      // 每一个 await 之后、每一次 saveMeta/dispatch 之前都必须用 isStale() 拦下。
+      const isStale = () => !alive || epoch0 !== clearEpoch;
       await checkEngine();
       await loadConfig();
       let data;
       try { data = await get('/api/streams').then((r) => r.json()); }
       catch { return; }
-      if (!alive || epoch0 !== clearEpoch) return;
-      dispatch({ type: 'streams', streams: data || {} });
-
-      const names = Object.keys(data || {});
-      const doForceMeta = forceMeta.current;
-      forceMeta.current = false;
-      // Chain the two pure transforms on the value syncDeviceMeta just computed.
-      // Reading stateRef.current here would hand back the pre-merge table: the
-      // dispatch above has not been rendered yet within this same async tick.
-      const mergedMeta = await syncDeviceMeta(names, doForceMeta);
-      const baseMeta = mergedMeta || stateRef.current.meta;
-
-      // Lens identity must be rebuilt from the shared stream list: meta is
-      // per-browser, streams are engine-wide. Without this a second client
-      // offers "启用第 2 镜头" for a lens that is already live and deletes it.
-      const reconciled = reconcileLensMeta(names, baseMeta);
-      const finalMeta = reconciled.meta;
-
-      // Dispatch whenever EITHER transform produced something - not only when
-      // reconcile did. reconcile is a no-op on single-lens installs, so gating
-      // the dispatch on it left cloud renames in localStorage but out of React
-      // state: a manual re-import silently did nothing until a page reload.
-      if (mergedMeta || reconciled.changed) {
-        if (reconciled.meta !== baseMeta) saveMeta(finalMeta);
-        // Incremental patch keyed against the CURRENT store value, so rows this
-        // pass did not touch (e.g. a concurrent edit) are not reverted.
-        const patch = {};
-        const curMeta = stateRef.current.meta;
-        for (const [name, entry] of Object.entries(finalMeta)) {
-          if (curMeta[name] !== entry) patch[name] = entry;
-        }
-        if (Object.keys(patch).length) {
-          dispatch({ type: 'meta', patch, persist: false });
-        }
+      if (isStale()) return;
+      const streamData = data || {};
+      if (!sameStreams(stateRef.current.streams || {}, streamData)) {
+        dispatch({ type: 'streams', streams: streamData });
       }
 
+      // (a) 先让相机列表出来：不再等云同步/房间同步（见 WC-04）
+      const names = Object.keys(streamData);
+      onStreamsRef.current?.(streamData);
+
+      const doForceMeta = forceMeta.current;
+      forceMeta.current = false;
+
+      // (b) 房间同步（最长 25s）放到所有 meta 变换之前：
+      //     这样后面「读 meta → 变换 → 写 meta」是一段无 await 的同步提交（见 WC-03）
       // Rooms refresh at most once per minute (helper caches 10min anyway).
       const now0 = Date.now();
       let freshRooms = null;
       if (now0 - lastRoomsAt.current > 60000) {
         lastRoomsAt.current = now0;
         freshRooms = await syncRooms();
+        if (isStale()) return;
         if (!freshRooms) lastRoomsAt.current = now0 - 45000; // retry sooner on failure
       }
-      syncNicknames(names, freshRooms, reconciled.meta);
-      if (!alive || epoch0 !== clearEpoch) return;
-      onStreams?.(data || {});
+
+      // (c) 云合并（唯一可能长的 await），内部已带 isStale 守卫
+      const mergedMeta = await syncDeviceMeta(names, doForceMeta, isStale);
+      if (isStale()) return;
+
+      // (d) 从这里到函数结束没有 await：提交前现读 stateRef.current.meta，不持有跨 await 快照
+      const baseMeta = mergedMeta || stateRef.current.meta;
+      // Lens identity must be rebuilt from the shared stream list: meta is
+      // per-browser, streams are engine-wide.
+      const reconciled = reconcileLensMeta(names, baseMeta);
+      if (mergedMeta || reconciled.changed) {
+        if (reconciled.meta !== baseMeta) saveMeta(reconciled.meta);
+        const patch = {};
+        const curMeta = stateRef.current.meta;
+        for (const [name, entry] of Object.entries(reconciled.meta)) {
+          if (curMeta[name] !== entry) patch[name] = entry;
+        }
+        if (Object.keys(patch).length) {
+          dispatch({ type: 'meta', patch, persist: false });
+        }
+      }
+      syncNicknames(names, freshRooms, reconciled.meta, isStale);
+      if (isStale()) return;
 
       // Bitrate EMA from producer bytes_recv (same algorithm as legacy)
       const now = Date.now();
-      for (const [name, info] of Object.entries(data || {})) {
+      for (const [name, info] of Object.entries(streamData)) {
         const producer = (info.producers || [])[0];
         let bytes = producer?.bytes_recv;
         if (typeof bytes !== 'number' && Array.isArray(producer?.receivers)) {
@@ -297,7 +322,7 @@ export function useAppEngine(onStreams) {
       // Drop bitrate samples for streams that no longer exist, so repeated
       // add/remove cycles don't grow the map without bound.
       for (const k of samples.current.keys()) {
-        if (!Object.prototype.hasOwnProperty.call(data || {}, k)) samples.current.delete(k);
+        if (!Object.prototype.hasOwnProperty.call(streamData, k)) samples.current.delete(k);
       }
     };
 
@@ -339,29 +364,42 @@ export function useAppEngine(onStreams) {
       window.removeEventListener('imi-refresh', onRefresh);
       window.removeEventListener('imi-streams-cleared', onStreamsCleared);
     };
-  }, [dispatch, stateRef, onStreams]);
+  }, [dispatch, stateRef]);
 }
 
 /**
  * PTZ capability probe. Mirrors ptzProbe(): /ptz/spec, cached 2 min,
  * only shows the pad if the backend reports directions.
  */
+const ptzSpecCache = new Map(); // key -> { at, spec }
+const PTZ_SPEC_TTL_MS = 2 * 60 * 1000;
+
 export function usePtzProbe(name, { disabled = false } = {}) {
   const { stateRef } = useApp();
   const [spec, setSpec] = useState(null);
   const seq = useRef(0);
+  const user = stateRef.current.user;
+  const region = stateRef.current.region || 'cn';
   useEffect(() => {
     const my = ++seq.current;
     setSpec(null);
     if (disabled || !name) return;
-    const q = new URLSearchParams({ name, region: stateRef.current.region || 'cn' });
     const did = streamDid(stateRef.current, name);
+    const q = new URLSearchParams({ name, region });
     if (did) q.set('did', did);
-    if (stateRef.current.user) q.set('id', stateRef.current.user);
-    fetch('/ptz/spec?' + q.toString(), { cache: 'no-store' })
+    if (user) q.set('id', user);
+    const key = `${name}|${did}|${region}|${user || ''}`;
+    const hit = ptzSpecCache.get(key);
+    if (hit && Date.now() - hit.at < PTZ_SPEC_TTL_MS) { setSpec(hit.spec); return; }
+    fetch('/ptz/spec?' + q.toString(), { cache: 'no-store', signal: timeoutSignal(8000) })
       .then((r) => r.json().catch(() => null))
-      .then((data) => { if (my === seq.current && data?.ok) setSpec(data); })
+      .then((data) => {
+        if (data?.ok) {
+          ptzSpecCache.set(key, { at: Date.now(), spec: data });
+          if (my === seq.current) setSpec(data);
+        }
+      })
       .catch(() => {});
-  }, [name, disabled, stateRef]);
+  }, [name, disabled, stateRef, user, region]);
   return disabled ? null : spec;
 }

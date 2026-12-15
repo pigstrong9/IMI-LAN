@@ -47,6 +47,39 @@ function Skeleton() {
   );
 }
 
+// 根级错误边界：子组件渲染异常时给出可操作提示，而不是整页白屏、诊断入口也点不到。
+class ErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+
+  componentDidCatch(error, info) {
+    console.error('[IMI-LAN] render error', error, info);
+  }
+
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <main style={{ minHeight: '100vh', padding: 32, display: 'grid', gap: 20, placeItems: 'center' }}>
+        <Card style={{ width: 'min(560px, 92vw)', padding: 28 }}>
+          <h1 style={{ margin: '0 0 12px', fontSize: 20, fontWeight: 700 }}>页面出现错误</h1>
+          <p style={{ color: 'var(--muted)', fontSize: 13, lineHeight: 1.7, wordBreak: 'break-word' }}>
+            {String(this.state.error?.message || this.state.error)}
+          </p>
+          <div style={{ display: 'flex', gap: 10, marginTop: 20, flexWrap: 'wrap' }}>
+            <Button variant="primary" onPress={() => location.reload()}>刷新页面</Button>
+          </div>
+        </Card>
+      </main>
+    );
+  }
+}
+
 export default function App() {
   // Verification harnesses are dev-only; production always boots the dashboard.
   const test = import.meta.env.DEV ? new URLSearchParams(location.search).get('test') : null;
@@ -56,9 +89,11 @@ export default function App() {
       ? <Suspense fallback={null}><StateTest /></Suspense>
       : null;
   return (
-    <AppProvider>
-      <ToastHost />
-      {harness || (test === 'skeleton' ? <Skeleton /> : <Dashboard />)}
-    </AppProvider>
+    <ErrorBoundary>
+      <AppProvider>
+        <ToastHost />
+        {harness || (test === 'skeleton' ? <Skeleton /> : <Dashboard />)}
+      </AppProvider>
+    </ErrorBoundary>
   );
 }

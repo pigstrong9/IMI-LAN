@@ -752,10 +752,10 @@ export default function Dashboard() {
     toast('已删除摄像头');
   }, [stateRef, dispatch, toast]);
 
-  const askDeleteCamera = (cam) => askConfirm(
-    `确定删除「${state.meta[cam.name]?.name || cam.name}」？`,
+  const askDeleteCamera = useCallback((cam) => askConfirm(
+    `确定删除「${stateRef.current.meta[cam.name]?.name || cam.name}」？`,
     () => doDeleteCamera(cam),
-  );
+  ), [stateRef, askConfirm, doDeleteCamera]);
 
   // Remember one layout per room (legacy rememberLayout/savedLayoutFor).
   const selectRoom = useCallback((name) => {

@@ -1,7 +1,10 @@
 // Xiaomi cloud event helpers (design: docs/design/camdeck-port/03-cloud-events.md).
 // The engine only exposes relative URLs; never build credentials on the client.
 
+import { timeoutSignal } from './utils.js';
+
 const API_BASE = '/api/xiaomi';
+const REQUEST_TIMEOUT_MS = 15000;
 const CACHE_TTL_MS = 60_000;
 const cache = new Map();
 
@@ -83,10 +86,16 @@ async function request(url, fetchImpl) {
   const doFetch = fetchImpl || globalThis.fetch;
   let res;
   try {
-    res = await doFetch(url, { credentials: 'same-origin', cache: 'no-store' });
+    res = await doFetch(url, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal: timeoutSignal(REQUEST_TIMEOUT_MS),
+    });
   } catch (cause) {
     const err = eventError(0);
     err.cause = cause;
+    err.timeout = cause?.name === 'TimeoutError' || cause?.name === 'AbortError';
+    if (err.timeout) err.message = '事件请求超时，请稍后重试';
     throw err;
   }
   let body = null;

@@ -53,6 +53,7 @@ class MainActivity : Activity() {
     private var loaded = false
     @Volatile private var destroyed = false
     private var wasReady = false
+    private var loadRetries = 0
     private var askedNotif = false
     private var pollStartedAt = 0L
     private var customView: View? = null
@@ -353,10 +354,15 @@ class MainActivity : Activity() {
 
         w.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                val host = request.url.host ?: return false
-                if (host == "127.0.0.1" || host == "localhost") return false
+                val uri = request.url
+                // 无 host（data:/about:/javascript: 等）不放行进带 JS 桥的 WebView
+                val host = uri.host ?: return true
+                val scheme = uri.scheme?.lowercase()
+                val port = if (uri.port != -1) uri.port else if (scheme == "https") 443 else 80
+                // 只放行本机网关（同源 loopback + 引擎端口），其余一律交给系统浏览器
+                if (scheme == "http" && port == Engine.webPort && (host == "127.0.0.1" || host == "localhost")) return false
                 try {
-                    startActivity(Intent(Intent.ACTION_VIEW, request.url))
+                    startActivity(Intent(Intent.ACTION_VIEW, uri))
                 } catch (_: Throwable) {
                 }
                 return true
@@ -368,6 +374,7 @@ class MainActivity : Activity() {
             }
 
             override fun onPageFinished(view: WebView, url: String) {
+                loadRetries = 0
                 overlay.visibility = View.GONE
                 view.visibility = View.VISIBLE
                 view.requestFocus()
@@ -375,7 +382,20 @@ class MainActivity : Activity() {
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (!request.isForMainFrame) return
-                if (Engine.state == Engine.State.READY || Engine.state == Engine.State.STARTING) return
+                if (Engine.state == Engine.State.READY || Engine.state == Engine.State.STARTING) {
+                    // 主框架加载抢跑失败时不能静默吞掉（否则遮罩空白无重试）；有限次自动重试后报错
+                    if (loadRetries < 3) {
+                        loadRetries += 1
+                        val target = request.url.toString()
+                        handler.postDelayed({
+                            if (!destroyed && ::web.isInitialized) web.loadUrl(target)
+                        }, 800)
+                    } else {
+                        loadRetries = 0
+                        showError(getString(R.string.page_load_failed))
+                    }
+                    return
+                }
                 showError(error.description?.toString() ?: getString(R.string.page_load_failed))
             }
 

@@ -156,6 +156,8 @@ function cachedResult() {
   const hit = readJSON(LAST_RESULT_KEY);
   if (!hit || !hit.result) return null;
   if (Date.now() - (Number(hit.at) || 0) >= SILENT_INTERVAL_MS) return null;
+  // 缓存结果里的 current 是生成时的本地版本；升级/换端后必须重新比对，不能复用旧结论
+  if (!hit.result.current || hit.result.current !== appVersion()) return null;
   return hit.result;
 }
 
@@ -173,22 +175,37 @@ function desktopPlatform() {
   return '';
 }
 
+// 发布 tag 的合法形状：v1 / v1.2 / v1.2.3 / v1.2.3.4。
+// tag_name 来自第三方镜像（API_SOURCES），必须先过格式校验再参与 URL 拼接，
+// 否则构造 `../` 或任意字符串即可把下载地址改写到别的仓库（见 pickPlatformAsset）。
+const TAG_RE = /^v?\d+(?:\.\d+){1,3}$/;
+
 /**
  * Pick this platform's installer out of a release's assets.
  *   Windows: IMI-LAN-Setup-<ver>-win-x64.exe
  *   macOS:   IMI-LAN-<ver>-mac-arm64.dmg
  * Returns null in a plain browser — the caller falls back to the Release page.
+ *
+ * Security: tag 与资产 URL 必须都落在「本仓库 / 该 tag 的 releases/download 目录」，
+ * 不能只校验 `https://github.com/` 前缀——否则被控镜像返回
+ * `https://github.com/attacker/repo/releases/download/x/xxx.exe` 就能让
+ * 桌面端把任意仓库的可执行文件当成本项目的更新包打开。
  */
-export function pickPlatformAsset(assets) {
+export function pickPlatformAsset(assets, tag) {
   if (!Array.isArray(assets)) return null;
+  if (typeof tag !== 'string' || !TAG_RE.test(tag)) return null;
   const platform = desktopPlatform();
   const suffix = platform === 'win32' ? /\.exe$/i : platform === 'darwin' ? /\.dmg$/i : null;
   if (!suffix) return null;
+  const ver = tag.replace(/^v/i, '');
+  const prefix = `https://github.com/${REPO}/releases/download/${tag}/`;
   const files = assets.filter((a) => (
     typeof a?.name === 'string'
+    && !/[\\/]/.test(a.name)
     && suffix.test(a.name)
+    && a.name.includes(ver)
     && typeof a.browser_download_url === 'string'
-    && /^https:\/\/github\.com\//i.test(a.browser_download_url)
+    && a.browser_download_url.startsWith(prefix)
   ));
   if (!files.length) return null;
   const preferred = platform === 'win32'
@@ -212,8 +229,8 @@ async function fetchFromSource(prefix) {
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     const tag = String(data.tag_name || '').trim();
-    if (!tag) throw new Error('empty tag');
-    return { tag, asset: pickPlatformAsset(data.assets) };
+    if (!TAG_RE.test(tag)) throw new Error('bad tag');
+    return { tag, asset: pickPlatformAsset(data.assets, tag) };
   } finally { clearTimeout(timer); }
 }
 

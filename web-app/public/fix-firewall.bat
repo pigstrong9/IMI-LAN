@@ -4,7 +4,9 @@ setlocal EnableExtensions
 rem Request administrator rights
 net session >nul 2>&1
 if errorlevel 1 (
-  powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
+  rem 经环境变量传路径：安装路径含撇号/引号时不会破坏 PowerShell 命令行
+  set "IMI_SELF=%~f0"
+  powershell -NoProfile -Command "Start-Process -FilePath $env:IMI_SELF -Verb RunAs"
   exit /b
 )
 

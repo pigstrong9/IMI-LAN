@@ -29,6 +29,7 @@ class DownloadBridge(private val ctx: Context) {
         val out: OutputStream,
         val mime: String,
         val name: String,
+        var bytes: Long = 0,
     )
 
     private val sessions = ConcurrentHashMap<String, Session>()
@@ -53,6 +54,7 @@ class DownloadBridge(private val ctx: Context) {
 
     @JavascriptInterface
     fun beginDownload(name: String, mime: String): String {
+        if (sessions.size >= MAX_SESSIONS) abortAll()
         val id = "d" + seq.incrementAndGet()
         val file = File(ctx.cacheDir, "imi-dl-$id.bin")
         val session = Session(
@@ -69,7 +71,14 @@ class DownloadBridge(private val ctx: Context) {
     fun appendDownload(id: String, base64: String) {
         val session = sessions[id] ?: return
         try {
-            session.out.write(Base64.decode(base64, Base64.DEFAULT))
+            val chunk = Base64.decode(base64, Base64.DEFAULT)
+            if (session.bytes + chunk.size > MAX_BYTES) {
+                Log.w(TAG, "download exceeds ${MAX_BYTES} bytes, aborting")
+                abort(id)
+                return
+            }
+            session.out.write(chunk)
+            session.bytes += chunk.size
         } catch (t: Throwable) {
             Log.w(TAG, "append failed", t)
             abort(id)
@@ -171,5 +180,7 @@ class DownloadBridge(private val ctx: Context) {
 
     companion object {
         private const val TAG = "IMI-Download"
+        private const val MAX_SESSIONS = 3
+        private const val MAX_BYTES = 64L * 1024 * 1024 // 单次录屏/截图上传上限，防止页面无限占满缓存
     }
 }

@@ -2,7 +2,10 @@
 export function loadJSON(key, fallback) {
   try {
     const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
+    if (raw == null) return fallback;
+    const value = JSON.parse(raw);
+    // 存的是字符串 "null" 或 JSON null 时回退默认值，避免 "null"/数字让调用方崩溃
+    return value == null ? fallback : value;
   } catch {
     return fallback;
   }
@@ -44,7 +47,8 @@ export const DEFAULT_SETTINGS = {
 
 export function initialSettings() {
   const stored = loadJSON('imi.settings', {});
-  return { ...DEFAULT_SETTINGS, ...stored };
+  const safe = stored && typeof stored === 'object' && !Array.isArray(stored) ? stored : {};
+  return { ...DEFAULT_SETTINGS, ...safe };
 }
 
 export function saveSettings(settings) {

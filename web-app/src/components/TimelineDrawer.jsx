@@ -84,6 +84,13 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
     return () => { body.style.zoom = prev; };
   }, [calendarOpen]);
 
+  // 关闭抽屉/切换摄像头时复位日历弹层：组件常驻挂载（isOpen=false 只是 return null），
+  // 不复位的话 zoom effect 不会 cleanup，body.style.zoom 会永久停在内联 1（平板 1.15/uiScale 失效），
+  // 下次打开抽屉还会自动弹出日历。
+  useEffect(() => {
+    if (!isOpen) setCalendarOpen(false);
+  }, [isOpen, name]);
+
   // Refs keep async callbacks from depending on stale props/state.
   const nameRef = useRef(name);
   nameRef.current = name;
@@ -587,7 +594,7 @@ export default function TimelineDrawer({ isOpen = false, onClose, name, displayN
                 <Alert.Indicator />
                 <Alert.Content>
                   <Alert.Title>SD 卡上没有录像</Alert.Title>
-                  <Alert.Description>请确认摄像头已插入存储卡，并已在米家开启卡录。</Alert.Description>
+                  <Alert.Description>请确认摄像头已插入存储卡，并已在手机 App 开启卡录。</Alert.Description>
                 </Alert.Content>
               </Alert>
             )}

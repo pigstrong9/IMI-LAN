@@ -48,7 +48,7 @@ fpk/dist/imi-lan_1.0.2_x86.fpk.sha256
 
 构建脚本做了这些事：
 
-1. 下载固定版本 go2rtc 1.10.0（校验 SHA-256），按 `xiaomi-login.patch` → `xiaomi-control.patch` 的顺序应用补丁；
+1. 下载固定版本 go2rtc 1.10.0（校验 SHA-256），按 `fpk/build.py::PATCH_ORDER` 的顺序应用全部 10 个补丁（`xiaomi-login` → `android-webrtc-net` → `xiaomi-control` → `credential-redaction` → `decode-inplace` → `h265-compat` → `sd-playback` → `timeline-cache` → `timeline-cache2` → `cloud-events`），并用源码标记核对每个补丁确实生效；
 2. 交叉编译 `linux/amd64` 的 go2rtc 和 `fpk/gateway` 网关；
 3. 把 `web/`、`qr-login.js`、两个二进制、图标和生命周期脚本打进 fpk；
 4. 校验 `app.tgz` 的 MD5、ELF 架构和必要文件。
@@ -130,8 +130,8 @@ python fpk/build.py --go /path/to/go --ffmpeg /path/to/ffmpeg
 
 ## 安全说明
 
-- 网关只监听 `1984`，扫码助手和 go2rtc API 都只监听回环地址；
-- 访问密码是唯一凭据：拿到密码的人可以打开网页，也可以通过 `/api/config` 读到 `go2rtc.yaml` 里的登录令牌。只把密码给信任的人；
+- 网关只监听 `1984`，扫码助手和 go2rtc API 都只监听回环地址；go2rtc API 启用 Basic Auth（随机令牌 `$TRIM_PKGETC/api.secret`，权限 600，网关与助手都从文件读取），不把「回环」当安全边界；
+- 访问密码是唯一凭据：拿到密码的人可以打开网页并操作设备。`/api/config` 对凭据类字段（passToken / serviceToken / ssecurity 等）做了脱敏，不再回显 `go2rtc.yaml` 里的登录令牌；
 - 访问密码只保存在 `$TRIM_PKGETC/access.pass`（权限 600），Cookie 用 `access.secret` 做 HMAC 签名；
 - 修改密码会让旧 Cookie 失效；
 - 摄像头音视频仍然只在飞牛和摄像头之间走局域网，不经过网关中转；

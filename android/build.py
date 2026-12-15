@@ -190,17 +190,16 @@ def run_gradle(gradle: str, sdk: str, jdk: str | None, tasks: list[str],
         die(f"gradle {' '.join(tasks)} failed")
 
 
-def warn_release_signing() -> None:
-    """--release 但没配置签名时 Gradle 会退回 debug 签名，产物无法被正式包覆盖安装。"""
-    if (ANDROID / "keystore.properties").is_file():
-        return
-    print(
-        "[android] WARNING: --release 但没有 android/keystore.properties，"
-        "Gradle 会退回 debug 签名。\n"
-        "[android] WARNING: 这样的包以后无法被正式签名的版本覆盖安装，只能卸载重装。",
-        file=sys.stderr,
-        flush=True,
-    )
+def require_release_signing() -> None:
+    """--release 必须有 android/keystore.properties；缺了直接失败，杜绝 debug 签名包流出。"""
+    props = ANDROID / "keystore.properties"
+    if not props.is_file():
+        die("--release 需要 android/keystore.properties（唯一发布 keystore），拒绝回退 debug 签名")
+    text = props.read_text(encoding="utf-8")
+    m = re.search(r"^storeFile\s*=\s*(.+)$", text, flags=re.M)
+    store = m.group(1).strip() if m else ""
+    if not store or not (ANDROID / store).is_file():
+        die("keystore.properties 指向的 storeFile 不存在，拒绝回退 debug 签名")
 
 
 def collect_apks(build_type: str, abis: list[str], version: str) -> list[Path]:
@@ -291,7 +290,7 @@ def main() -> None:
     gradle = find_gradle(args.gradle)
     build_type = "release" if args.release else "debug"
     if args.release:
-        warn_release_signing()
+        require_release_signing()
     tasks = [f"assemble{build_type.capitalize()}"]
     if not args.no_clean:
         # Gradle 增量打包会在 APK 里留下上一次的填充；clean 后体积才正常。

@@ -796,6 +796,8 @@ func (s *qrService) saveToken(user string, cred credential) error {
 		return err
 	}
 	_ = os.WriteFile(s.configPath+".bak", original, 0o600)
+	// 已存在的 .bak 不会被 WriteFile 收紧权限，这里显式 chmod 防止历史宽松权限残留
+	_ = os.Chmod(s.configPath+".bak", 0o600)
 
 	lines, eol := splitConfig(string(original))
 	if next, ok := upsertFlatEntry(lines, reXiaomiHeader, user, cred.PassToken); ok {
@@ -1575,10 +1577,16 @@ func (s *qrService) registerLog(mux *http.ServeMux) {
 		if s.logPath != "" {
 			gw = s.maskLogSecrets(logFileTail(filepath.Join(filepath.Dir(s.logPath), "gateway.log"), maxBytes))
 		}
+		logDir := ""
+		if s.logPath != "" {
+			logDir = filepath.Dir(s.logPath)
+		}
 		s.sendJSON(w, r, 200, map[string]any{
 			"ok":      true,
 			"qr":      qr,
 			"gateway": gw,
+			// 空串表示未配置日志目录（-log-dir），前端据此提示而不是显示空白
+			"logDir": logDir,
 		})
 	})
 }
@@ -1666,9 +1674,14 @@ func (s *qrService) register(mux *http.ServeMux) {
 		tokens := s.readXiaomiTokens()
 		user := r.URL.Query().Get("id")
 		if user == "" {
+			// 稳定排序后取第一个，避免多账号时随机挑账号导致结果不可复现
+			keys := make([]string, 0, len(tokens))
 			for k := range tokens {
-				user = k
-				break
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			if len(keys) > 0 {
+				user = keys[0]
 			}
 		}
 		region := r.URL.Query().Get("region")

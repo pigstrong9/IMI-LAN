@@ -30,7 +30,7 @@ export default function AppHeader({
   };
 
   const logout = async () => {
-    try { await fetch('/__imi/logout', { cache: 'no-store' }); } catch { /* noop */ }
+    try { await fetch('/__imi/logout', { method: 'POST', cache: 'no-store' }); } catch { /* noop */ }
     location.reload();
   };
 

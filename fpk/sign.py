@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -37,6 +38,24 @@ DIST = FPK / "dist"
 def die(msg: str) -> None:
     print(f"[sign] ERROR: {msg}", file=sys.stderr, flush=True)
     raise SystemExit(1)
+
+
+def verify_signed(path: Path, version: str) -> None:
+    """签名后回读校验：META-INF 签名块齐全、manifest 版本正确，拒绝把错包覆盖进 dist。"""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            names = set(zf.namelist())
+            for need in ("META-INF/signature.json", "META-INF/checksums.json", "META-INF/developer.crt"):
+                if need not in names:
+                    die(f"signed package missing {need}: {path.name}")
+            manifest = zf.read("manifest").decode("utf-8", errors="replace")
+    except zipfile.BadZipFile as exc:
+        die(f"signed package is not a valid SPK/zip: {exc}")
+    m = re.search(r"^version\s*=\s*(\S+)\s*$", manifest, flags=re.M)
+    if not m or m.group(1) != version:
+        die(f"signed manifest version {m.group(1) if m else '?'} != expected {version}")
+    if path.stat().st_size == 0:
+        die("signed package is empty")
 
 
 def main() -> None:
@@ -97,6 +116,10 @@ def main() -> None:
                 tf.extractall(proj / "app", members=members)
 
         print(f"[sign] signing {src.name} with {cert.name}", flush=True)
+        signed = ROOT / "imi-lan.fpk"
+        # 先清掉根目录可能残留的旧产物，避免 fnpack 失败/未产出时误拿旧文件覆盖 dist
+        if signed.exists():
+            signed.unlink()
         res = subprocess.run(
             [fnpack, "build", "--directory", str(proj), "--key", str(key), "--cert", str(cert)],
             cwd=ROOT,
@@ -104,9 +127,10 @@ def main() -> None:
         if res.returncode != 0:
             die("fnpack build failed")
 
-        signed = ROOT / "imi-lan.fpk"
         if not signed.is_file():
             die(f"fnpack output not found: {signed}")
+
+        verify_signed(signed, version)
 
         backup = src.with_suffix(".fpk.unsigned.bak")
         if not backup.exists():

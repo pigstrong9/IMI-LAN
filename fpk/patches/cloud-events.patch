@@ -2,7 +2,7 @@ diff --git a/internal/xiaomi/events.go b/internal/xiaomi/events.go
 new file mode 100644
 --- /dev/null
 +++ b/internal/xiaomi/events.go
-@@ -0,0 +1,1055 @@
+@@ -0,0 +1,1087 @@
 +package xiaomi
 +
 +import (
@@ -29,6 +29,7 @@ new file mode 100644
 +	"time"
 +
 +	"github.com/AlexxIT/go2rtc/internal/api"
++	"github.com/AlexxIT/go2rtc/internal/ffmpeg"
 +	"github.com/AlexxIT/go2rtc/pkg/xiaomi"
 +)
 +
@@ -62,6 +63,9 @@ new file mode 100644
 +	eventSegMu   sync.Mutex
 +	eventSegMap  = make(map[string]*cloudSegEntry)
 +	eventSegKeys []string
++
++	// 限制并发片段下载/解密数，避免并行长录像请求打满 NAS 内存
++	eventSegSem = make(chan struct{}, 3)
 +
 +	eventImgMu    sync.Mutex
 +	eventImgCache = make(map[string][]byte)
@@ -770,6 +774,20 @@ new file mode 100644
 +	})
 +}
 +
++// validHostHeader 只接受合法的主机名/IP/端口字符，防止把任意 Host 头原样反射进 m3u8。
++func validHostHeader(h string) bool {
++	if h == "" || len(h) > 255 {
++		return false
++	}
++	for _, c := range h {
++		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
++			c == '.' || c == '-' || c == ':' || c == '[' || c == ']') {
++			return false
++		}
++	}
++	return true
++}
++
 +func apiCloudEventM3U8(w http.ResponseWriter, r *http.Request) {
 +	q := r.URL.Query()
 +	userID := strings.TrimSpace(q.Get("id"))
@@ -835,8 +853,13 @@ new file mode 100644
 +		return
 +	}
 +
++	// HTTPS 反代后不能硬编码 http://（否则播放列表产生混合内容）；Host 只接受合法字符
++	scheme := "http"
++	if r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
++		scheme = "https"
++	}
 +	host := r.Host
-+	if host == "" {
++	if !validHostHeader(host) {
 +		host = "127.0.0.1:1984"
 +	}
 +
@@ -892,7 +915,8 @@ new file mode 100644
 +				UserID:    userID,
 +				CreatedAt: time.Now(),
 +			})
-+			out.WriteString("http://")
++			out.WriteString(scheme)
++			out.WriteString("://")
 +			out.WriteString(host)
 +			out.WriteString("/api/xiaomi/events/seg?tok=")
 +			out.WriteString(tok)
@@ -935,7 +959,8 @@ new file mode 100644
 +	_ = out.Close()
 +	defer os.Remove(outName)
 +
-+	cmd := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
++	// 用 go2rtc 自己配置的 ffmpeg.bin（fnOS 随包 ffmpeg 在 ${APP}/bin 不在 PATH）
++	cmd := exec.CommandContext(ctx, ffmpeg.Bin(), "-hide_banner", "-loglevel", "error", "-y",
 +		"-i", in.Name(),
 +		"-vf", "scale=1280:-2", "-c:v", "libx264", "-preset", "ultrafast", "-crf", "28",
 +		"-c:a", "aac", "-movflags", "+faststart",
@@ -968,6 +993,13 @@ new file mode 100644
 +	}
 +
 +	if len(cached) == 0 {
++		select {
++		case eventSegSem <- struct{}{}:
++		default:
++			http.Error(w, "too many concurrent segment requests", http.StatusTooManyRequests)
++			return
++		}
++		defer func() { <-eventSegSem }()
 +		cloud, err := getCloudFn(entry.UserID)
 +		if err != nil {
 +			http.Error(w, err.Error(), http.StatusBadGateway)
@@ -1425,3 +1457,26 @@ index 5f8cbb8..0b1e7ed 100644
 +		t.Fatal("empty nonce")
 +	}
 +}
+diff --git a/internal/ffmpeg/ffmpeg.go b/internal/ffmpeg/ffmpeg.go
+--- a/internal/ffmpeg/ffmpeg.go
++++ b/internal/ffmpeg/ffmpeg.go
+@@ -55,8 +55,19 @@ func Init() {
+ 
+ 	device.Init(defaults["bin"])
+ 	hardware.Init(defaults["bin"])
+ }
+ 
++// Bin returns the configured ffmpeg executable (config key ffmpeg.bin, default "ffmpeg").
++// Added by IMI-LAN cloud-events patch: call sites outside this package (cloud event
++// H.264 transcoding) must use the same binary go2rtc itself runs, otherwise a bundled
++// ffmpeg that is not on PATH (fnOS ships bin/ffmpeg) would never be found.
++func Bin() string {
++	if b := defaults["bin"]; b != "" {
++		return b
++	}
++	return "ffmpeg"
++}
++
+ var defaults = map[string]string{
+ 	"bin":     "ffmpeg",
+ 	"global":  "-hide_banner",

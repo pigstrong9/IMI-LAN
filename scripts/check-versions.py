@@ -32,6 +32,8 @@ VERSION_RE = re.compile(r"^\d+(\.\d+)*$")
 # 误报成「检查通过」，门禁形同虚设。
 REQUIRED_SOURCES = (
     "desktop/package.json",
+    "desktop/package-lock.json",
+    "desktop/package-lock.json (packages[''])",
     "fpk/manifest",
     "fnpack.json (最新 release)",
 )
@@ -136,8 +138,10 @@ def main() -> int:
         return 1
 
     for name, ver in found.items():
-        flag = "" if VERSION_RE.match(ver) else "  ⚠ 不是纯数字点分版本"
-        ok(f"{name}: {ver}{flag}", quiet)
+        if not VERSION_RE.match(ver):
+            fail(f"{name}: {ver} 不是纯数字点分版本")
+        else:
+            ok(f"{name}: {ver}", quiet)
 
     missing = [name for name in REQUIRED_SOURCES if name not in found]
     for name in missing:
@@ -157,7 +161,8 @@ def main() -> int:
         version, url = rel
         m = re.search(r"/download/v?(\d+(?:\.\d+)*)/", url or "")
         if not m:
-            print(f"  ⚠ fnpack.json 最新条目的 download_url 无法识别版本：{url or '(空)'}", file=sys.stderr)
+            fail(f"fnpack.json 最新条目的 download_url 无法识别版本：{url or '(空)'}")
+            rc = 1
         elif m.group(1) != version:
             fail(f"fnpack.json 最新条目版本 {version} 与 download_url 的 tag "
                  f"v{m.group(1)} 不一致")

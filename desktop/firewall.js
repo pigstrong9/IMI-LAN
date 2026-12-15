@@ -84,7 +84,8 @@ Write-Output ('${CHECK_MARKER}' + ($result | ConvertTo-Json -Compress))
 }
 
 // 提权后执行：先按规则名删（清掉换过安装目录的旧规则和旧 bat 规则），
-// 再按程序路径删入站规则（清掉系统安全警报生成的阻止规则），最后重写。
+// 再按程序路径删「阻止」类入站规则（清掉系统安全警报生成的阻止规则）——只删 Block，
+// 不删同程序其它 Allow 规则，避免误删用户自建的端口级放行规则；最后重写。
 // 只 add 不 delete 时，阻止规则会压过允许规则，用户点过「取消」就会一直阻断。
 function buildFixScript(rules, legacyNames = LEGACY_RULE_NAMES) {
   const names = [...rules.map(rule => rule.name), ...legacyNames];
@@ -113,7 +114,7 @@ $filters = @(Get-NetFirewallApplicationFilter -ErrorAction SilentlyContinue | Wh
   $programs -contains ([string]$_.Program).Trim([char]34)
 })
 $filters | Get-NetFirewallRule -ErrorAction SilentlyContinue |
-  Where-Object { [string]$_.Direction -eq 'Inbound' } |
+  Where-Object { [string]$_.Direction -eq 'Inbound' -and [string]$_.Action -eq 'Block' } |
   Remove-NetFirewallRule -ErrorAction SilentlyContinue
 ${adds}
 `;

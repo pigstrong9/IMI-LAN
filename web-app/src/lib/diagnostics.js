@@ -173,7 +173,7 @@ const STREAM_RULES = [
     reason: '摄像头长时间运行后，云端分配的 P2P 标识（p2pid）失效，引擎无法建立取流连接。这是设备侧状态问题，不是账号凭据或局域网配置错误。',
     steps: [
       '把这台摄像头断电 30 秒后重新上电，等 1–2 分钟再试',
-      '在米家 App 里确认摄像头在线，并退出其它正在预览的播放器',
+      '在手机 App 里确认摄像头在线，并退出其它正在预览的播放器',
       '仍失败请用「复制诊断信息」反馈，不要发送 go2rtc.yaml 原文',
     ],
   },
@@ -218,7 +218,9 @@ function sanitize(value) {
     .replace(/([?&](?:did|user|uid|userId)=)[^&\s]+/gi, '$1***')
     .replace(/\b(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}\b/g, '$1.*')
     .replace(/\b([0-9a-f]{2}:){5}[0-9a-f]{2}\b/gi, '**:**:**:**:**:**')
-    .replace(/\b(V1:|passToken=|serviceToken=|ssecurity=)[^\s&]+/gi, '$1***');
+    .replace(/\b(V1:|passToken=|serviceToken=|ssecurity=)[^\s&]+/gi, '$1***')
+    // 本项目流名是 cam_<完整 did>（_ch2 为副镜头）；只保留后 4 位，与 ipCompareLines 口径一致
+    .replace(/\bcam_(\d{5,})/g, (m, did) => `cam_***${did.slice(-4)}`);
 }
 
 // sanitize() only knows URL-shaped secrets; engines log bare values ("did 1234567890",

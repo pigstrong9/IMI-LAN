@@ -17,6 +17,7 @@ import json
 import os
 import sys
 import urllib.request
+from xml.sax.saxutils import escape
 
 REPO = "pigstrong9/IMI-LAN"
 OUT_DIR = os.path.join(
@@ -32,6 +33,11 @@ def char_width(ch: str) -> float:
 
 
 def make_badge(label: str, value: str, value_color: str, path: str) -> None:
+    # SVG 文本必须 XML 转义，release 标签/数字里出现 & < > 时不会破坏 SVG
+    label_e = escape(label)
+    value_e = escape(value)
+    label_attr = escape(label, {'"': '&quot;'})
+    value_attr = escape(value, {'"': '&quot;'})
     label_w = int(sum(char_width(c) for c in label) + 12)
     value_w = int(sum(char_width(c) for c in value) + 12)
     total_w = label_w + value_w
@@ -40,7 +46,7 @@ def make_badge(label: str, value: str, value_color: str, path: str) -> None:
     label_len = int((label_w - 10) * 10)
     value_len = int((value_w - 10) * 10)
 
-    svg = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{total_w}" height="20" role="img" aria-label="{label}: {value}">
+    svg = f'''<svg xmlns="http://www.w3.org/2000/svg" width="{total_w}" height="20" role="img" aria-label="{label_attr}: {value_attr}">
   <linearGradient id="s" x2="0" y2="100%"><stop offset="0" stop-color="#bbb" stop-opacity=".1"/><stop offset="1" stop-opacity=".1"/></linearGradient>
   <clipPath id="r"><rect width="{total_w}" height="20" rx="3" fill="#fff"/></clipPath>
   <g clip-path="url(#r)">
@@ -49,10 +55,10 @@ def make_badge(label: str, value: str, value_color: str, path: str) -> None:
     <rect width="{total_w}" height="20" fill="url(#s)"/>
   </g>
   <g fill="#fff" text-anchor="middle" font-family="{FONT}" text-rendering="geometricPrecision" font-size="110">
-    <text aria-hidden="true" x="{label_x}" y="150" fill="#010101" fill-opacity=".3" transform="scale(.1)" textLength="{label_len}">{label}</text>
-    <text x="{label_x}" y="140" transform="scale(.1)" textLength="{label_len}">{label}</text>
-    <text aria-hidden="true" x="{value_x}" y="150" fill="#010101" fill-opacity=".3" transform="scale(.1)" textLength="{value_len}">{value}</text>
-    <text x="{value_x}" y="140" transform="scale(.1)" textLength="{value_len}">{value}</text>
+    <text aria-hidden="true" x="{label_x}" y="150" fill="#010101" fill-opacity=".3" transform="scale(.1)" textLength="{label_len}">{label_e}</text>
+    <text x="{label_x}" y="140" transform="scale(.1)" textLength="{label_len}">{label_e}</text>
+    <text aria-hidden="true" x="{value_x}" y="150" fill="#010101" fill-opacity=".3" transform="scale(.1)" textLength="{value_len}">{value_e}</text>
+    <text x="{value_x}" y="140" transform="scale(.1)" textLength="{value_len}">{value_e}</text>
   </g>
 </svg>
 '''
@@ -62,10 +68,20 @@ def make_badge(label: str, value: str, value_color: str, path: str) -> None:
 
 
 def fetch_release_data() -> tuple[str, int]:
-    url = f"https://api.github.com/repos/{REPO}/releases?per_page=100"
-    req = urllib.request.Request(url, headers={"User-Agent": "imi-lan-badge-updater"})
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        releases = json.load(resp)
+    # 分页拉取：单页 100 条上限会把下载总数静默少算
+    releases = []
+    for page in range(1, 11):
+        url = f"https://api.github.com/repos/{REPO}/releases?per_page=100&page={page}"
+        req = urllib.request.Request(url, headers={"User-Agent": "imi-lan-badge-updater"})
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            chunk = json.load(resp)
+        if not isinstance(chunk, list) or not chunk:
+            break
+        releases.extend(chunk)
+        if len(chunk) < 100:
+            break
+    if not releases:
+        raise SystemExit("no releases returned by GitHub API")
     latest = next((r for r in releases if not r.get("draft") and not r.get("prerelease")), releases[0])
     total = sum(a.get("download_count", 0) for r in releases for a in r.get("assets", []))
     return latest["tag_name"], total
