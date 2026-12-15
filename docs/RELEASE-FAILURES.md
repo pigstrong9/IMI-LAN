@@ -1,0 +1,153 @@
+# 发版失败原因清单
+
+> 每次发版失败后在这里追加一条。目的不是追责，是让**下一个发版的人（或代理）**
+> 不必再踩同一个坑。
+>
+> 配套工具：`python scripts/preflight-local.py` —— 把下面能自动化的检查前置到本地。
+
+## 为什么这份清单值得维护
+
+2026-12-15 发 2.1.9 时，一次发版连挂 3 次，每次都要重跑 6 分钟门禁 + 10 分钟 release，
+还刷屏失败邮件。**这 3 次失败全部可以在本地提前发现**——问题不在 CI 太严，
+在于本地没有对应的检查动作。
+
+历史统计（release.yml 前 13 次运行）：9 成功 / 3 失败 / 1 取消。3 次失败中有 2 次
+发生在同一天，且都是同一类根因（构建可复现性）。
+
+---
+
+## 已发生的失败
+
+### F1 · 工作区 CRLF 导致构建哈希与 CI 不一致（2026-12-15，2 次）
+
+**现象**
+```
+已提交的 web/ 与 npm run build:release 产物不一致，请本地执行 build:release 后提交 web/
+ M web/index.html
+```
+只有 `web/index.html` 的 `?v=` 版本戳不同（如 `6364d4c65a1d` vs `cc2108520f72`）。
+
+**根因**
+`web-app/src/main.jsx` 的**工作区字节是 CRLF，git 存储是 LF**（`.gitattributes`
+规定 `eol=lf`）。版本戳改成「源码内容哈希」后直接读工作区字节：
+- 本地（CRLF）→ 一个哈希
+- CI（checkout 后是 LF）→ 另一个哈希
+
+**为什么本地难发现**
+本地反复 `build:release` 都一致（始终读 CRLF），只有 Linux checkout 后才暴露。
+
+**修法**
+把该文件规范化为 LF：
+```bash
+python -c "import io;p='web-app/src/main.jsx';s=io.open(p,'rb').read();io.open(p,'wb').write(s.replace(b'\r\n',b'\n'))"
+```
+然后重新 `npm run build:release` 并提交 `web/`。
+
+**预防**
+- `scripts/preflight-local.py` 的 F1 检查：比对工作区字节与 git blob
+- 任何「读文件字节算哈希」的逻辑，都必须先确保工作区行尾与 `.gitattributes` 一致
+
+---
+
+### F2 · 版本戳用 `Date.now()` 导致构建不可复现（2026-12-15，1 次）
+
+**现象**
+同上，`web/index.html` 每次构建都变。
+
+**根因**
+`web-app/vite.config.js` 用 `String(Date.now())` 做 `?v=` 戳。每次构建都不同，
+「已提交 web/ 与现场构建一致」门禁**必然**失败。
+
+**为什么本地难发现**
+只跑一次构建看不出问题——必须**连续构建两次**并比对。
+
+**修法**
+改成源码内容哈希（sha256 前 12 位），保留 `IMI_BUILD_STAMP` 环境变量覆盖。
+
+**预防**
+- `scripts/preflight-local.py` 的 F2 检查：连续两次构建，要求 `git status -- web/` 为空
+
+---
+
+### F3 · `sha256sums` job 没有 checkout，`gh` 推断不出仓库（2026-12-05）
+
+**现象**
+```
+failed to run git: fatal: not a git repository (or any of the parent directories): .git
+##[error]Process completed with exit code 1.
+```
+
+**根因**
+该 job 没有 `actions/checkout`，`gh release download/delete-asset` 依赖 git 上下文
+推断仓库，推断失败。
+
+**修法**
+所有 `gh` 命令显式加 `--repo "${GITHUB_REPOSITORY}"`。已修复。
+
+**预防**
+新增的无 checkout job，凡是用 `gh` 都必须带 `--repo`。
+
+---
+
+## 高发风险点（尚未造成失败，但容易踩）
+
+| 风险 | 触发条件 | 预防 |
+|---|---|---|
+| Release 不存在 | 直接推 tag，preflight 的 `gh release view` 404 | 先 `gh release create`，再推 tag |
+| tag 指向旧提交 | 修完代码忘了移 tag | `git tag -f` + `git push --force origin <tag>` |
+| main 受保护推不上 | 直接 `git push origin main` | 走 PR；4 项必需检查通过后合并 |
+| fnpack 未回填 | 忘记 `verify.py --fpk` | 预检 F4 会 WARN；发布前必须回填 |
+| 生命周期脚本 CRLF | 在 Windows 编辑 `fpk/cmd/*`、`synology/scripts/*` | 预检 F8 检查；`bash -n` 无法发现 |
+| 补丁清单不一致 | 只改 `build-engine.sh` 或只改 `fpk/build.py` | CI preflight 有门禁，预检也应比对 |
+
+---
+
+## 标准发版流程（按顺序，别跳）
+
+```bash
+# 0. 在 main 上，工作区干净
+git checkout main && git pull
+
+# 1. 本地预检（快）
+python scripts/preflight-local.py --quick
+
+# 2. 完整预检（含构建可复现 + 单测，约 2 分钟）
+python scripts/preflight-local.py
+
+# 3. Headless UI 验证（CI 会跑，本地先跑省一轮往返，约 6 分钟）
+cd web-app && npm run verify && cd ..
+
+# 4. 提交所有改动（含 web/ 产物、fnpack.json、徽章）
+git add -A && git commit -m "chore(release): X.Y.Z"
+
+# 5. 走 PR 合入 main（main 受保护）
+gh pr create --base main --head <branch> ...
+gh pr checks <n>   # 等 6 项全 pass
+gh pr merge <n> --merge
+
+# 6. 创建 Release（preflight 要求它先存在）
+gh release create vX.Y.Z --target main --title "IMI-LAN X.Y.Z" --notes "发布中"
+
+# 7. 打 tag 并推送（触发构建）
+git tag vX.Y.Z -m "IMI-LAN X.Y.Z" && git push origin vX.Y.Z
+
+# 8. 等 CI（约 9 分钟），确认 6 项产物齐全
+gh release view vX.Y.Z --json assets
+
+# 9. 生成 release notes（含国内镜像）并覆盖
+python scripts/gen-release-notes.py --version X.Y.Z --body /tmp/body.md --out /tmp/notes.md
+gh release edit vX.Y.Z --notes-file /tmp/notes.md
+
+# 10. 刷新徽章（走 PR，因为 main 受保护）
+python scripts/update-badges.py
+```
+
+---
+
+## 记一条新失败时，请包含
+
+1. **现象**：CI 报错原文（不要只写"失败了"）
+2. **根因**：为什么发生，不是"哪个文件改了"
+3. **为什么本地没发现**：这一栏最重要，决定预防措施
+4. **修法**：可直接复制的命令或 diff
+5. **预防**：能否加进 `preflight-local.py`？加不了就写清人工检查点
