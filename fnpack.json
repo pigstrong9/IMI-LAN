@@ -148,7 +148,9 @@
           "changelog": "新增群晖 DSM 7 原生套件：提供 x86_64 与 ARMv8 两套 .spk 安装包，套件中心手动安装后访问 http://<群晖IP>:1984，首次安装会在完成页显示初始访问密码；需 DSM 7.2+ 与官方 Node.js v22 套件，未签名包安装前需将套件中心信任级别设为「任何发行者」；飞牛应用中心「更新说明」改为随包写入。",
           "packages": {
             "x86": {
-              "download_url": "https://github.com/pigstrong9/IMI-LAN/releases/download/v2.1.8/imi-lan_2.1.8_x86.fpk"
+              "download_url": "https://github.com/pigstrong9/IMI-LAN/releases/download/v2.1.8/imi-lan_2.1.8_x86.fpk",
+              "sha256": "6358cb68e971e3a944c8edba34aeea953861a71d11fbf061b34224794354c98b",
+              "size": 11726328
             }
           }
         }
