@@ -28,6 +28,7 @@ export const DEFAULT_SETTINGS = {
   bgSleep: true,
   keepScreen: true,
   pinCardControls: true,
+  sidebarCollapsed: false,
   quality: 'sd',
   theme: 'auto',
   cameraOrder: [],

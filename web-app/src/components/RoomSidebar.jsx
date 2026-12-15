@@ -3,6 +3,7 @@ import { Button } from '@heroui/react';
 import { useApp } from '../state/AppContext.jsx';
 import {
   IconAuto, IconExpand, IconMoon, IconMute,
+  IconPanelLeftClose, IconPanelLeftOpen,
   IconSettings, IconSort, IconSun,
   roomIcon,
 } from './Icons.jsx';
@@ -17,6 +18,8 @@ export default function RoomSidebar({
   onToggleWall,
   onSettings,
   hasUpdate = false,
+  collapsed = false,
+  onToggleCollapse,
 }) {
   const { state, dispatch, themeMode, cycleTheme } = useApp();
   const hasAudio = !!state.audioName;
@@ -30,14 +33,38 @@ export default function RoomSidebar({
   const singleLayout = state.settings.layout === '1x1';
 
   return (
-    <aside className="sidebar">
+    <aside className={`sidebar${collapsed ? ' collapsed' : ''}`}>
       <div className="sidebar-section">
-        <div className="side-label">我的房间</div>
+        {collapsed ? (
+          <button
+            type="button"
+            className="room-item sidebar-expand-btn"
+            aria-label="展开侧边栏"
+            title="展开侧边栏"
+            onClick={onToggleCollapse}
+          >
+            <span className="room-ico"><IconPanelLeftOpen size={18} /></span>
+          </button>
+        ) : (
+          <div className="sidebar-top">
+            <div className="side-label">我的房间</div>
+            <button
+              type="button"
+              className="sidebar-collapse-btn"
+              aria-label="收起侧边栏"
+              title="收起侧边栏"
+              onClick={onToggleCollapse}
+            >
+              <IconPanelLeftClose size={17} />
+            </button>
+          </div>
+        )}
         <div className="room-list">
           <button
             type="button"
             className={`room-item${scopeAll ? ' on' : ''}`}
             aria-current={scopeAll ? 'true' : 'false'}
+            title={`全部摄像头 · ${cameras.length} 台`}
             data-room=""
             onClick={() => onSelectRoom?.('')}
           >

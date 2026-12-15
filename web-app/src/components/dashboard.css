@@ -88,11 +88,9 @@
 .win-controls.mac .win-min:hover { background: #febc2e; }
 .win-controls.mac .win-max:hover { background: #28c840; }
 .win-controls.mac button:hover { filter: brightness(.9); }
-/* Desktop toolbar: transparent icon-only buttons, matching the native
-   macOS toolbar look. Text labels and chevrons are hidden but aria-label /
-   title remain on the buttons; mobile keeps full labels for touch targets. */
-body.is-electron .app-header .layout-trigger-btn,
-body.is-electron .app-header .add-camera-btn,
+/* Desktop toolbar: keep the native look ONLY for the window controls and the
+   logout icon. Layout / add-camera stay fully labelled like the browser (fnOS)
+   build — the text buttons read better than a bare icon row on Windows. */
 body.is-electron .app-header .logout-btn {
   width: 34px !important; min-width: 34px !important; height: 34px !important;
   padding: 0 !important; border: 0 !important;
@@ -100,16 +98,9 @@ body.is-electron .app-header .logout-btn {
   background: transparent !important; box-shadow: none !important;
   color: var(--muted) !important; justify-content: center;
 }
-body.is-electron .app-header .layout-trigger-label,
-body.is-electron .app-header .layout-trigger-chevron,
-body.is-electron .app-header .add-camera-label { display: none !important; }
-body.is-electron .app-header .layout-trigger-btn:hover,
-body.is-electron .app-header .add-camera-btn:hover,
 body.is-electron .app-header .logout-btn:hover {
   background: var(--surface-2) !important; color: var(--foreground) !important;
 }
-body.is-electron .app-header .add-camera-btn { color: var(--accent) !important; }
-body.is-electron .app-header .add-camera-btn:hover { color: var(--accent) !important; }
 
 body.is-electron .app-header { -webkit-app-region: drag; }
 body.is-electron .app-header button,
@@ -128,6 +119,20 @@ body.is-electron .viewer { -webkit-app-region: no-drag; }
   font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase;
   color: var(--muted); padding: 0 10px; margin-bottom: 10px;
 }
+.sidebar-top {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  margin-bottom: 10px;
+}
+.sidebar-top .side-label { margin-bottom: 0; }
+.sidebar-collapse-btn {
+  display: inline-flex; align-items: center; justify-content: center; flex: none;
+  width: 28px; height: 28px; padding: 0;
+  border: 0; border-radius: var(--r-md);
+  background: transparent; color: var(--muted);
+  cursor: pointer; transition: background .16s, color .16s;
+}
+.sidebar-collapse-btn:hover { background: var(--surface-2); color: var(--foreground); }
+.sidebar-expand-btn { margin-bottom: 2px; }
 .room-list { display: flex; flex-direction: column; gap: 3px; }
 .room-item {
   display: flex; align-items: center; gap: 11px; width: 100%;
@@ -525,6 +530,25 @@ body.is-electron .viewer { -webkit-app-region: no-drag; }
 
   .grid-empty { padding: 24px 18px; }
   .grid-empty h2 { font-size: 16px; }
+}
+
+/* ---- Collapsible sidebar ----
+   Desktop and tablet only: the sidebar shrinks to an icon rail so the camera
+   grid gets the space back. Phones keep their bottom action bar (the room list
+   lives in the header there), so the collapse control never applies to them. */
+@media (min-width: 641px), (pointer: fine) {
+  .app-shell.sidebar-collapsed .app-body { grid-template-columns: 48px minmax(0, 1fr); }
+  .app-shell.sidebar-collapsed .sidebar { padding: 12px 6px; align-items: center; gap: 12px; }
+  .app-shell.sidebar-collapsed .sidebar-section,
+  .app-shell.sidebar-collapsed .room-list,
+  .app-shell.sidebar-collapsed .sidebar-foot { width: 100%; }
+  .app-shell.sidebar-collapsed .room-item { justify-content: center; padding: 0; min-height: 40px; }
+  .app-shell.sidebar-collapsed .room-item b,
+  .app-shell.sidebar-collapsed .room-item em { display: none; }
+  .app-shell.sidebar-collapsed .room-subs { display: none; }
+  .app-shell.sidebar-collapsed .sidebar-icon-row { grid-template-columns: 1fr; }
+  .app-shell.sidebar-collapsed .sidebar-actions { display: none; }
+  .app-shell.sidebar-collapsed .sidebar-expand-btn { margin-bottom: 3px; }
 }
 
 /* Wall mode: fill the screen with exactly as many cells as there are cameras
