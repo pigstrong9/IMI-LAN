@@ -58,6 +58,8 @@ MIRRORS = [
 # 资产 → 平台。顺序即表格顺序。匹配用正则作用于资产名。
 PLATFORMS = [
     ('fnos', 'fnOS（飞牛 · x86）', r'\.fpk$'),
+    ('synology-x86_64', '群晖 DSM 7（x86_64）', r'_x86_64\.spk$'),
+    ('synology-armv8', '群晖 DSM 7（ARMv8）', r'_armv8\.spk$'),
     ('win', 'Windows（x64 安装包）', r'-win-x64\.exe$'),
     ('mac', 'macOS（Apple Silicon）', r'-mac-arm64\.dmg$'),
     ('android', 'Android（arm64-v8a）', r'arm64_release\.apk$'),

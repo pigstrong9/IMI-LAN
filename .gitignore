@@ -38,6 +38,10 @@ fpk/developer.key
 fpk/developer.csr
 fpk/gateway/gateway.exe
 
+# 群晖 SPK 构建产物与缓存（dpkg 目录与编译中间件，不入库）
+synology/.build/
+synology/dist/
+
 # Android 构建产物与本地配置
 android/local.properties
 android/.gradle/
