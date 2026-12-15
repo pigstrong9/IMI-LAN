@@ -14,6 +14,15 @@ on:
       - "qr-login.js"
       - ".github/workflows/synology.yml"
       - ".github/workflows/release.yml"
+  # PR 阶段也验证群晖构建；与 push 同一套 paths 过滤，不碰这些路径的 PR 不跑
+  pull_request:
+    paths:
+      - "synology/**"
+      - "fpk/**"
+      - "web/**"
+      - "qr-login.js"
+      - ".github/workflows/synology.yml"
+      - ".github/workflows/release.yml"
 
 permissions:
   contents: read
@@ -22,6 +31,7 @@ jobs:
   build:
     name: Build ${{ matrix.arch }} SPK
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -33,8 +43,9 @@ jobs:
           python-version: "3.12"
       - uses: actions/setup-go@v5
         with:
-          go-version: "stable"
-          check-latest: true
+          # 与 ci.yml / release.yml 对齐，避免 stable 随上游漂移
+          go-version: "1.26.x"
+          cache: false
       - name: Install build dependencies
         run: |
           sudo apt-get update
