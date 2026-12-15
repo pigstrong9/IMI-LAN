@@ -1,6 +1,8 @@
 #!/bin/bash
 # 安装完成后：补执行权限、生成 go2rtc 配置和访问密码
 set -u
+# 凭据/配置从诞生起就是 0600，不存在「先 0644 再 chmod」的可读窗口
+umask 077
 
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
@@ -58,6 +60,23 @@ fi
 [ -s "${PASS_FILE}" ] || fail "访问密码写入失败"
 [ -s "${SECRET_FILE}" ] || fail "网关密钥生成失败"
 
+# 引擎 API 认证用的随机令牌（0600）。fnOS 是多用户 NAS，回环 127.0.0.1:1986 对所有本机
+# 账号可达，不能把「只监听回环」当安全边界；网关/助手都从该文件读，不经 argv 外泄。
+API_USER="imi-api"
+API_SECRET_FILE="${ETC}/api.secret"
+if [ ! -s "${API_SECRET_FILE}" ]; then
+    if command -v openssl >/dev/null 2>&1; then
+        openssl rand -hex 24 > "${API_SECRET_FILE}.tmp"
+    else
+        head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "${API_SECRET_FILE}.tmp"
+    fi
+    chmod 600 "${API_SECRET_FILE}.tmp" 2>/dev/null || true
+    mv -f "${API_SECRET_FILE}.tmp" "${API_SECRET_FILE}"
+fi
+[ -s "${API_SECRET_FILE}" ] || fail "引擎 API 密钥生成失败"
+chmod 600 "${API_SECRET_FILE}" 2>/dev/null || true
+API_SECRET="$(cat "${API_SECRET_FILE}")"
+
 if [ ! -s "${CONFIG}" ]; then
     FFMPEG_BIN="ffmpeg"
     if [ -x "${APP}/bin/ffmpeg" ]; then
@@ -67,6 +86,9 @@ if [ ! -s "${CONFIG}" ]; then
 api:
   listen: "127.0.0.1:1986"
   static_dir: ""
+  local_auth: true
+  username: "${API_USER}"
+  password: "${API_SECRET}"
 
 rtsp:
   listen: "127.0.0.1:8554"
@@ -86,6 +108,26 @@ xiaomi:
 streams:
 EOF
     chmod 600 "${CONFIG}" 2>/dev/null || true
+else
+    # 升级：旧配置的 api 段没有认证，就地补齐（幂等；已有 local_auth 则跳过）。
+    # 与 cmd/main 的 ensure_api_auth 等价，两处都做是为了覆盖「升级不跑 install_callback」的路径。
+    if ! grep -q '^  local_auth:' "${CONFIG}" 2>/dev/null && grep -q '^api:' "${CONFIG}" 2>/dev/null; then
+        TMP_CFG="${CONFIG}.tmp.$$"
+        if awk -v pw="${API_SECRET}" -v user="${API_USER}" '
+            { print }
+            /^api:[[:space:]]*$/ && !done {
+                print "  local_auth: true"
+                print "  username: \"" user "\""
+                print "  password: \"" pw "\""
+                done = 1
+            }
+        ' "${CONFIG}" > "${TMP_CFG}"; then
+            chmod 600 "${TMP_CFG}" 2>/dev/null || true
+            mv -f "${TMP_CFG}" "${CONFIG}"
+        else
+            rm -f "${TMP_CFG}" 2>/dev/null || true
+        fi
+    fi
 fi
 
 exit 0

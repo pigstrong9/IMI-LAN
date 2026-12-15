@@ -1,6 +1,8 @@
 #!/bin/bash
 # IMI-LAN fnOS 生命周期脚本：go2rtc + 二维码助手 + 单端口网关
 set -u
+# 日志/配置/pid 权限与凭据保持一致（仅应用用户可读）
+umask 077
 
 export PATH="/var/apps/nodejs_v22/target/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
@@ -12,6 +14,8 @@ LOG="${VAR}/imi-lan.log"
 CONFIG="${ETC}/go2rtc.yaml"
 PASS_FILE="${ETC}/access.pass"
 SECRET_FILE="${ETC}/access.secret"
+API_USER="imi-api"
+API_SECRET_FILE="${ETC}/api.secret"
 
 G2R_BIN="${APP}/server/go2rtc"
 GW_BIN="${APP}/server/imi-gateway"
@@ -102,6 +106,8 @@ start_helper() {
     IMI_HELPER_PORT="${HELPER_PORT}" \
     IMI_API_HOST=127.0.0.1 \
     IMI_API_PORT="${API_PORT}" \
+    IMI_API_USER="${API_USER}" \
+    IMI_API_PASS_FILE="${API_SECRET_FILE}" \
     IMI_RESTART_MODE=api \
     nohup "${node}" "${QR_JS}" >> "${VAR}/qr-login.log" 2>&1 &
     echo $! > "${VAR}/qr.pid"
@@ -131,12 +137,53 @@ stop_pid() {
     rm -f "${pidfile}"
 }
 
+# 保证 go2rtc API 启用 Basic Auth（幂等）。旧版本配置没有 api 认证、也没有 api.secret，
+# 升级后首次启动在这里补上：生成 api.secret（0600）并在 api: 段后插入三行。
+ensure_api_auth() {
+    [ -f "${CONFIG}" ] || return 0
+    if [ ! -s "${API_SECRET_FILE}" ]; then
+        local tmp
+        tmp="${API_SECRET_FILE}.tmp.$$"
+        if command -v openssl >/dev/null 2>&1; then
+            openssl rand -hex 24 > "${tmp}"
+        else
+            head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' > "${tmp}"
+        fi
+        chmod 600 "${tmp}" 2>/dev/null || true
+        mv -f "${tmp}" "${API_SECRET_FILE}"
+    fi
+    [ -s "${API_SECRET_FILE}" ] || fail "引擎 API 密钥缺失且无法生成"
+    chmod 600 "${API_SECRET_FILE}" 2>/dev/null || true
+    if ! grep -q '^  local_auth:' "${CONFIG}" 2>/dev/null && grep -q '^api:' "${CONFIG}" 2>/dev/null; then
+        local pw tmp
+        pw="$(cat "${API_SECRET_FILE}")"
+        tmp="${CONFIG}.tmp.$$"
+        if awk -v pw="${pw}" -v user="${API_USER}" '
+            { print }
+            /^api:[[:space:]]*$/ && !done {
+                print "  local_auth: true"
+                print "  username: \"" user "\""
+                print "  password: \"" pw "\""
+                done = 1
+            }
+        ' "${CONFIG}" > "${tmp}"; then
+            chmod 600 "${tmp}" 2>/dev/null || true
+            mv -f "${tmp}" "${CONFIG}"
+            log "enabled go2rtc API auth in ${CONFIG}"
+        else
+            rm -f "${tmp}" 2>/dev/null || true
+        fi
+    fi
+}
+
 start_all() {
     [ -x "${G2R_BIN}" ] || fail "引擎文件缺失：${G2R_BIN}，请重新安装应用"
     [ -x "${GW_BIN}" ] || fail "网关文件缺失：${GW_BIN}，请重新安装应用"
     [ -f "${CONFIG}" ] || fail "配置文件缺失：${CONFIG}，请重新安装应用"
     [ -s "${PASS_FILE}" ] || fail "访问密码缺失，请在应用设置里重新设置访问密码"
     [ -s "${SECRET_FILE}" ] || fail "网关密钥缺失，请重新安装应用"
+
+    ensure_api_auth
 
     if pid_alive "$(read_pid "${VAR}/go2rtc.pid")" "${G2R_BIN}"; then
         log "go2rtc already running"
@@ -160,7 +207,10 @@ start_all() {
             -listen "0.0.0.0:${WEB_PORT}" \
             -static "${WWW_DIR}" \
             -config "${CONFIG}" \
+            -log-dir "${VAR}" \
             -go2rtc "http://127.0.0.1:${API_PORT}" \
+            -go2rtc-user "${API_USER}" \
+            -go2rtc-pass-file "${API_SECRET_FILE}" \
             -helper "http://127.0.0.1:${HELPER_PORT}" \
             -user imi \
             -pass-file "${PASS_FILE}" \

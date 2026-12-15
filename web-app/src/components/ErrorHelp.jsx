@@ -1,10 +1,17 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Button, Spinner } from '@heroui/react';
 import { CAN_FIX_FIREWALL } from '../lib/platform.js';
 
 export default function ErrorHelp({ info, cameraName = '', onClose, onRetry, onRelogin, onDiagnose, diagnosing = false }) {
   const [fixing, setFixing] = useState(false);
   const [fixResult, setFixResult] = useState({ ok: false, text: '' });
+  // Esc 关闭：aria-modal 弹层不应只能靠鼠标点关闭
+  useEffect(() => {
+    if (!info) return undefined;
+    const onKey = (e) => { if (e.key === 'Escape') onClose?.(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [info, onClose]);
   if (!info) return null;
   // E-201 在 Windows 桌面版最常见的根因是防火墙拦了摄像头的 UDP 回包。
   // 把修复入口直接放进错误提示，用户不用自己去翻托盘菜单。

@@ -39,6 +39,38 @@ def die(msg: str) -> None:
     raise SystemExit(1)
 
 
+def verify_signed(path: Path, version: str) -> None:
+    """签名后回读校验：签名块齐全、manifest 版本正确，拒绝把错包覆盖进 dist。
+
+    注意：fnpack 产出的 .fpk 是 **tar.gz**（与 build.py 一致），不是 zip/SPK。
+    """
+    names: set[str] = set()
+    manifest = ""
+    try:
+        with tarfile.open(path, "r:gz") as tf:
+            names = {m.name.lstrip("./") for m in tf.getmembers() if m.isfile()}
+            try:
+                fh = tf.extractfile("manifest")
+                if fh:
+                    manifest = fh.read().decode("utf-8", errors="replace")
+            except KeyError:
+                die(f"signed package missing manifest: {path.name}")
+    except tarfile.TarError as exc:
+        die(f"signed package is not a valid tar.gz: {exc}")
+
+    # fnpack 的签名材料位置（存在即校验；不同版本命名略有差异，按前缀匹配）
+    signed_markers = [n for n in names if "sign" in n.lower() or "cert" in n.lower()]
+    if not signed_markers:
+        die(f"signed package has no signature material: {path.name} (files: {sorted(names)[:8]})")
+
+    m = re.search(r"^version\s*=\s*(\S+)\s*$", manifest, flags=re.M)
+    if not m or m.group(1) != version:
+        die(f"signed manifest version {m.group(1) if m else '?'} != expected {version}")
+    if path.stat().st_size == 0:
+        die("signed package is empty")
+    print(f"[sign] verify ok: {len(names)} files, signature={signed_markers[:3]}", flush=True)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--key", required=True, help="Developer private key (developer.key)")
@@ -97,6 +129,10 @@ def main() -> None:
                 tf.extractall(proj / "app", members=members)
 
         print(f"[sign] signing {src.name} with {cert.name}", flush=True)
+        signed = ROOT / "imi-lan.fpk"
+        # 先清掉根目录可能残留的旧产物，避免 fnpack 失败/未产出时误拿旧文件覆盖 dist
+        if signed.exists():
+            signed.unlink()
         res = subprocess.run(
             [fnpack, "build", "--directory", str(proj), "--key", str(key), "--cert", str(cert)],
             cwd=ROOT,
@@ -104,9 +140,10 @@ def main() -> None:
         if res.returncode != 0:
             die("fnpack build failed")
 
-        signed = ROOT / "imi-lan.fpk"
         if not signed.is_file():
             die(f"fnpack output not found: {signed}")
+
+        verify_signed(signed, version)
 
         backup = src.with_suffix(".fpk.unsigned.bak")
         if not backup.exists():

@@ -20,13 +20,15 @@ diff --git a/internal/streams/stream.go b/internal/streams/stream.go
 index 984c73e..3aa6ff2 100644
 --- a/internal/streams/stream.go
 +++ b/internal/streams/stream.go
-@@ -47,6 +47,18 @@ func NewStream(source any) *Stream {
+@@ -47,6 +47,20 @@ func NewStream(source any) *Stream {
  	}
  }
  
 +// Conns 返回当前已连上的底层连接。命令类接口（如厂商云台）需要拿到具体的
 +// 协议实现，这里不做类型判断，交给调用方断言。
 +func (s *Stream) Conns() []core.Producer {
++	s.mu.Lock()
++	defer s.mu.Unlock()
 +	conns := make([]core.Producer, 0, len(s.producers))
 +	for _, prod := range s.producers {
 +		if conn := prod.Conn(); conn != nil {

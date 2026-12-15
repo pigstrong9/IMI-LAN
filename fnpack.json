@@ -153,6 +153,17 @@
               "size": 11726328
             }
           }
+        },
+        "2.1.9": {
+          "updated_at": "2026-12-15T17:40:00+08:00",
+          "changelog": "修复群晖套件默认配置与权限（WebRTC 监听 0.0.0.0、api 认证、凭据属主）；加固更新校验（仅信任本仓库该 tag 的资产）；网关同源校验、fnOS 日志目录与引擎 API 认证修复；桌面端引擎补足全部补丁并支持 macOS 引擎进程管理；发布门禁接入版本检查、补丁清单一致性、web 产物一致性与前端单测。",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/pigstrong9/IMI-LAN/releases/download/v2.1.9/imi-lan_2.1.9_x86.fpk",
+              "sha256": "c516a46c37ea0e54606b6d3a1e68bc4af5f21706d79283848a63aa9fae94df02",
+              "size": 12244581
+            }
+          }
         }
       }
     }

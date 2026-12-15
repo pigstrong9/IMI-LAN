@@ -4,6 +4,7 @@ const path = require('path');
 const fs = require('fs');
 const http = require('http');
 const net = require('net');
+const crypto = require('crypto');
 const { createFirewall, psQuote, RULE_NAMES } = require('./firewall');
 
 const IS_WIN = process.platform === 'win32';
@@ -123,7 +124,7 @@ const QR_PORT = 19841;
 const PROBE = process.argv.includes('--probe');
 
 function appUrl() {
-  return `${API_URL}/?app=1&appVer=${encodeURIComponent(app.getVersion())}${ctlPort ? `&ctl=${ctlPort}` : ''}&t=${Date.now()}`;
+  return `${API_URL}/?app=1&appVer=${encodeURIComponent(app.getVersion())}${ctlPort ? `&ctl=${ctlPort}&ct=${ctlToken}` : ''}&t=${Date.now()}`;
 }
 
 // 引擎未就绪时先给窗口一个轻量加载页：用户点图标立刻有反馈，
@@ -270,17 +271,24 @@ function portOpen(port) {
 
 function portPid(port) {
   try {
-    const out = execFileSync('netstat', ['-ano', '-p', 'tcp'], {
-      encoding: 'utf8',
-      windowsHide: true,
-    });
-    for (const line of out.split(/\r?\n/)) {
-      if (line.includes(':' + port) && /LISTENING/i.test(line)) {
-        const parts = line.trim().split(/\s+/);
-        const pid = parseInt(parts[parts.length - 1], 10);
-        if (pid) return pid;
+    if (IS_WIN) {
+      const out = execFileSync('netstat', ['-ano', '-p', 'tcp'], {
+        encoding: 'utf8',
+        windowsHide: true,
+      });
+      for (const line of out.split(/\r?\n/)) {
+        if (line.includes(':' + port) && /LISTENING/i.test(line)) {
+          const parts = line.trim().split(/\s+/);
+          const pid = parseInt(parts[parts.length - 1], 10);
+          if (pid) return pid;
+        }
       }
+      return 0;
     }
+    // macOS / Linux：只认监听该端口的进程
+    const out = execFileSync('lsof', ['-nP', `-iTCP:${port}`, '-sTCP:LISTEN', '-t'], { encoding: 'utf8' });
+    const pid = parseInt(out.trim().split(/\s+/)[0], 10);
+    return Number.isFinite(pid) ? pid : 0;
   } catch {}
   return 0;
 }
@@ -288,12 +296,16 @@ function portPid(port) {
 // 端口可能被无关服务接手（当初就是因为 1984 被串流软件占用才迁到 19840）。
 // 杀之前必须确认这个 PID 真的是 go2rtc，不能按端口盲杀。
 function pidIsEngine(pid) {
-  if (!IS_WIN || !pid) return false;
+  if (!pid) return false;
   try {
-    const out = execFileSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], {
-      encoding: 'utf8',
-      windowsHide: true,
-    });
+    if (IS_WIN) {
+      const out = execFileSync('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], {
+        encoding: 'utf8',
+        windowsHide: true,
+      });
+      return /go2rtc/i.test(out);
+    }
+    const out = execFileSync('ps', ['-p', String(pid), '-o', 'comm='], { encoding: 'utf8' });
     return /go2rtc/i.test(out);
   } catch {
     return false;
@@ -301,10 +313,33 @@ function pidIsEngine(pid) {
 }
 
 function killPortOwner() {
-  if (!IS_WIN) return;
   const pid = portPid(API_PORT);
   if (!pidIsEngine(pid)) return;
-  try { execFileSync('taskkill', ['/PID', String(pid), '/F'], { windowsHide: true }); } catch {}
+  try {
+    if (IS_WIN) execFileSync('taskkill', ['/PID', String(pid), '/F'], { windowsHide: true });
+    else process.kill(pid, 'SIGTERM');
+  } catch {}
+}
+
+// go2rtc 的 /api 会返回带 version 的 JSON；只认这个形状，避免把占用同端口的
+// 任意本地服务当成引擎载入带 preload 的主窗口（ND-10）。
+function engineApiOk(port) {
+  return new Promise(resolve => {
+    const req = http.get({ host: '127.0.0.1', port, path: '/api', timeout: 1500 }, res => {
+      if (res.statusCode !== 200) { res.resume(); resolve(false); return; }
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => { if (body.length < 4096) body += c; });
+      res.on('end', () => {
+        try {
+          const info = JSON.parse(body);
+          resolve(!!info && typeof info === 'object' && typeof info.version === 'string');
+        } catch { resolve(false); }
+      });
+    });
+    req.on('timeout', () => { req.destroy(); resolve(false); });
+    req.on('error', () => resolve(false));
+  });
 }
 
 function httpOk(url) {
@@ -324,12 +359,23 @@ function httpOk(url) {
 // 页面通过 URL 里的 ctl 端口按需唤醒二维码助手：只有扫码登录、读设备、
 // 手动刷新房间时才拉起，空闲 5 分钟后助手自己退出，平时不占那 70MB。
 let ctlPort = 0;
+let ctlToken = '';
 function startControl() {
   return new Promise(resolve => {
     const origin = new URL(API_URL).origin;
+    // 无 Origin 的请求（curl / 本机其它进程 / 无 Sec-Fetch 的旧客户端）也能触发
+    // wake/sleep，所以再加一次性令牌：只有主窗口页面（URL 里带 ?ctl=<port>&ct=<token>）知道它。
+    ctlToken = crypto.randomBytes(16).toString('hex');
     const srv = http.createServer(async (req, res) => {
       const from = req.headers.origin;
       if (from && from !== origin) {
+        res.writeHead(403);
+        res.end();
+        return;
+      }
+      let got = '';
+      try { got = new URL(req.url, origin).searchParams.get('ct') || ''; } catch { /* noop */ }
+      if (!got || got !== ctlToken) {
         res.writeHead(403);
         res.end();
         return;
@@ -365,7 +411,7 @@ function startControl() {
 async function waitEngine(ms) {
   const end = Date.now() + ms;
   while (Date.now() < end) {
-    if (await httpOk(API_URL + '/api')) return true;
+    if (await engineApiOk(API_PORT)) return true;
     await sleep(500);
   }
   return false;
@@ -419,6 +465,11 @@ function spawnEngine() {
 
 async function startEngine() {
   if (await portOpen(API_PORT)) {
+    // 端口上必须是 go2rtc（/api 返回带 version 的 JSON），否则按端口占用处理
+    if (!(await engineApiOk(API_PORT))) {
+      dialog.showErrorBox('端口被占用', `端口 ${API_PORT} 已被其他程序占用，无法启动引擎。请关闭该程序后重启 IMI-LAN。`);
+      return false;
+    }
     engineOwned = false;
     engineUp = true;
     return true;
@@ -448,6 +499,12 @@ async function restartEngine() {
     for (let i = 0; i < 40; i++) {
       if (!(await portOpen(API_PORT))) break;
       await sleep(250);
+    }
+    if (await portOpen(API_PORT)) {
+      // 端口没释放就 spawn 会 bind 失败，且 waitEngine 会被旧引擎的 /api 应答骗过「重启成功」
+      logHelper(`restartEngine: port ${API_PORT} still open after kill, abort`);
+      engineUp = false;
+      return false;
     }
     spawnEngine();
     const ok = await waitEngine(20000);
@@ -673,16 +730,30 @@ function sameAppOrigin(url) {
 
 // 网页自绘窗口按钮的 IPC：只在这里注册一次，createWindow 可能被托盘反复调用。
 // 最大化状态变化推给网页，让按钮图标跟着切。
-ipcMain.on('win:minimize', () => win?.minimize());
-ipcMain.on('win:maximize', () => {
-  if (!win) return;
+// 只接受主窗口自己的框架发来的消息：iframes / 被劫持的子框架不应能关窗、提权修防火墙。
+function fromMainFrame(ev) {
+  try {
+    if (!win || ev.sender !== win.webContents) return false;
+    const frame = ev.senderFrame;
+    if (!frame) return false;
+    // 顶层框架的 parent 为 null
+    return !frame.parent;
+  } catch {
+    return false;
+  }
+}
+
+ipcMain.on('win:minimize', (ev) => { if (fromMainFrame(ev)) win?.minimize(); });
+ipcMain.on('win:maximize', (ev) => {
+  if (!fromMainFrame(ev) || !win) return;
   if (win.isMaximized()) win.unmaximize(); else win.maximize();
 });
-ipcMain.on('win:close', () => win?.close());
+ipcMain.on('win:close', (ev) => { if (fromMainFrame(ev)) win?.close(); });
 ipcMain.handle('win:isMaximized', () => !!win?.isMaximized());
 // E-201 引导弹窗里的「修复网络权限」按钮：网页只能经 preload 触发，实际
 // 还是走同一个 UAC 提权副本，失败时返回 false 让页面给出提示。
-ipcMain.handle('win:repairFirewall', async () => {
+ipcMain.handle('win:repairFirewall', async (ev) => {
+  if (!fromMainFrame(ev)) throw new Error('forbidden');
   if (!IS_WIN || !app.isPackaged) return false;
   const ok = await elevateFirewallFix();
   logHelper(`firewall: page repair ${ok ? 'ok' : 'failed'}`);

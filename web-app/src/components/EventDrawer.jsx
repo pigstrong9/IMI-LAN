@@ -11,6 +11,7 @@ import {
   supportsHevc,
 } from '../lib/events.js';
 import './events.css';
+import { useModalFocus } from '../lib/useModalFocus.js';
 
 function EventThumb({ url }) {
   const [src, setSrc] = useState('');
@@ -18,13 +19,16 @@ function EventThumb({ url }) {
     if (!url) return undefined;
     const controller = new AbortController();
     let objectUrl = '';
+    let alive = true;
     loadEventThumb(url, controller.signal)
       .then((blob) => {
+        if (!alive || controller.signal.aborted) return; // 已卸载/切换：绝不创建无人回收的 object URL
         objectUrl = URL.createObjectURL(blob);
         setSrc(objectUrl);
       })
       .catch(() => {});
     return () => {
+      alive = false;
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
@@ -74,9 +78,13 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
   const [volume, setVolume] = useState(0);
 
   const videoRef = useRef(null);
+  const drawerRef = useRef(null);
+  useModalFocus(isOpen, drawerRef);
   const blobUrlRef = useRef('');
   const loadSeqRef = useRef(0);
   const segCacheRef = useRef(new Map());
+  const segIndexRef = useRef(0);
+  segIndexRef.current = segIndex;
   const segFetchesRef = useRef(new Map());
   const rateRef = useRef(1);
   const mutedRef = useRef(true);
@@ -213,6 +221,15 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
       if (controller.signal.aborted) throw new DOMException('Aborted', 'AbortError');
       const objectUrl = URL.createObjectURL(blob);
       segCacheRef.current.set(index, objectUrl);
+      // 上限 6 段：超出时逐出最早且当前未在播放的片段并释放 objectURL，
+      // 否则长事件顺序播放/拖进度会把整段录像的 Blob 全留在内存里
+      while (segCacheRef.current.size > 6) {
+        const oldest = segCacheRef.current.keys().next().value;
+        if (oldest === index || oldest === segIndexRef.current) break;
+        const oldUrl = segCacheRef.current.get(oldest);
+        segCacheRef.current.delete(oldest);
+        if (oldUrl) URL.revokeObjectURL(oldUrl);
+      }
       return objectUrl;
     })();
     entry.promise = promise;
@@ -377,7 +394,7 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
   const volumePct = Math.round((muted ? 0 : volume) * 100);
 
   return (
-    <div className="event-page" role="dialog" aria-modal="true" aria-label={`云端事件 ${displayName || name || ''}`}>
+    <div className="event-page" role="dialog" aria-modal="true" aria-label={`云端事件 ${displayName || name || ''}`} ref={drawerRef} tabIndex={-1}>
       <header className="event-page-head">
         <div className="event-page-title">
           <span>云端事件</span>
@@ -540,7 +557,7 @@ export default function EventDrawer({ isOpen = false, onClose, name, displayName
                 <Alert.Indicator />
                 <Alert.Content>
                   <Alert.Title>{day ? '这一天没有事件' : '最近没有云端事件'}</Alert.Title>
-                  <Alert.Description>可尝试在米家中开启事件录像/消息提醒。</Alert.Description>
+                  <Alert.Description>可尝试在手机 App 中开启事件录像/消息提醒。</Alert.Description>
                 </Alert.Content>
               </Alert>
             )}

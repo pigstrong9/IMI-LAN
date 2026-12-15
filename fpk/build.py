@@ -98,6 +98,8 @@ def extract_source(src_tar: Path) -> Path:
             parts = Path(m.name).parts
             if m.name.startswith("/") or ".." in parts:
                 die(f"unsafe tar member: {m.name}")
+            if m.issym() or m.islnk():
+                die(f"unsafe tar member (link): {m.name}")
             members.append(m)
         try:
             tf.extractall(dest, members=members, filter="data")
@@ -120,16 +122,19 @@ PATCH_ORDER = [
     "timeline-cache.patch",
     "timeline-cache2.patch",
     "cloud-events.patch",
-    "wan-p2p-relay.patch",
 ]
 
 
 def patch_files() -> list[Path]:
-    """按 PATCH_ORDER 返回补丁；未列出的补丁按文件名追加，便于临时调试。"""
+    """严格按 PATCH_ORDER 返回补丁；未列入或缺失的补丁都直接失败，防止顺序静默漂移。"""
     files = {p.name: p for p in (FPK / "patches").glob("*.patch")}
-    ordered = [files.pop(name) for name in PATCH_ORDER if name in files]
-    ordered.extend(sorted(files.values(), key=lambda p: p.name))
-    return ordered
+    unknown = sorted(set(files) - set(PATCH_ORDER))
+    if unknown:
+        die(f"fpk/patches 存在未列入 PATCH_ORDER 的补丁：{unknown}")
+    missing = [name for name in PATCH_ORDER if name not in files]
+    if missing:
+        die(f"PATCH_ORDER 列出的补丁不存在：{missing}")
+    return [files[name] for name in PATCH_ORDER]
 
 
 # Marker strings that must exist in the prepared tree after each patch is

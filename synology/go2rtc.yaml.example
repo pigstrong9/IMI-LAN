@@ -1,18 +1,28 @@
+# 群晖 DSM 7 套件默认配置（postinst 首次安装时复制到 $SYNOPKG_PKGVAR/config/go2rtc.yaml）
+# 网关（1984）反代 go2rtc API/WS；WebRTC 媒体由浏览器直连 8555，必须监听 LAN 可达地址。
 api:
   listen: "127.0.0.1:1986"
-  static_dir: "www"
+  # 网页静态文件由网关 -static $PKGDEST/www 提供；不要写相对目录 "www"（那是桌面端布局）
+  static_dir: ""
 
 rtsp:
   listen: "127.0.0.1:8554"
 
 webrtc:
-  listen: "127.0.0.1:8555"
+  # 必须与 synology/imi-lan.sc 的 dst.ports 8555/tcp,8555/udp 对应；
+  # 写 127.0.0.1 只能本机播放，局域网浏览器会一直转圈/黑屏
+  listen: ":8555"
 
 log:
   level: info
 
 h265:
   skip_aggregation: false
+
+# 可选：部分浏览器无法原生解 H.265 时，服务端转码需要 Linux ffmpeg。
+# 本套件不随包附带 ffmpeg，请把可执行文件放到 $SYNOPKG_PKGDEST/bin/ffmpeg 后取消注释：
+# ffmpeg:
+#   bin: "/var/packages/imi-lan/target/bin/ffmpeg"
 
 xiaomi:
 

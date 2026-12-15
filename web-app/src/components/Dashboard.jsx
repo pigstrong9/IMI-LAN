@@ -123,6 +123,16 @@ export default function Dashboard() {
   }, [state.settings.cameraOrder, state.settings.hideBattery]);
   useAppEngine(onStreams);
 
+  // onStreams 只在 2s 轮询回调里跑；排序/隐藏电池变化后要立即重排一次，
+  // 否则用户点完「完成」最多要等 2s 才看到顺序变化（verify 的排序断言只等 700ms）。
+  const streamsRef = useRef(null);
+  streamsRef.current = state.streams;
+  useEffect(() => {
+    if (streamsRef.current) onStreams(streamsRef.current);
+    // 仅在排序相关设置变化时重排；streams 自身变化由轮询驱动
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state.settings.cameraOrder, state.settings.hideBattery]);
+
   // Background sleep/wake: stop all players after 2min hidden, resume on return.
   const onBgSleep = useCallback(() => {
     if (state.settings.bgSleep === false) return;
@@ -752,10 +762,10 @@ export default function Dashboard() {
     toast('已删除摄像头');
   }, [stateRef, dispatch, toast]);
 
-  const askDeleteCamera = (cam) => askConfirm(
-    `确定删除「${state.meta[cam.name]?.name || cam.name}」？`,
+  const askDeleteCamera = useCallback((cam) => askConfirm(
+    `确定删除「${stateRef.current.meta[cam.name]?.name || cam.name}」？`,
     () => doDeleteCamera(cam),
-  );
+  ), [stateRef, askConfirm, doDeleteCamera]);
 
   // Remember one layout per room (legacy rememberLayout/savedLayoutFor).
   const selectRoom = useCallback((name) => {
@@ -852,7 +862,7 @@ export default function Dashboard() {
     // 真机反馈过「进了墙模式还是横屏桌面界面」——那份安装包里的 app.js 比
     // style.css 新（有 wall-exit 按钮但卡栏/侧栏还在），只靠样式表取胜就会被
     // 旧 CSS 拖回去。不渲染 + 内联 grid 列数，不依赖任何样式表版本。
-    <div className={`app-shell${wall ? ' wall' : ''}${state.settings.pinCardControls === false ? ' no-pin' : ''}`}>
+    <div className={`app-shell${wall ? ' wall' : ''}${state.settings.pinCardControls === false ? ' no-pin' : ''}${state.settings.sidebarCollapsed && !wall ? ' sidebar-collapsed' : ''}`}>
       {!wall && (
         <AppHeader
           title={headerTitle}
@@ -875,6 +885,8 @@ export default function Dashboard() {
             onToggleWall={toggleWall}
             onSettings={() => setShowSettings(true)}
             hasUpdate={!!updateInfo?.available}
+            collapsed={!!state.settings.sidebarCollapsed}
+            onToggleCollapse={() => dispatch({ type: 'settings', patch: { sidebarCollapsed: !state.settings.sidebarCollapsed } })}
           />
         )}
         <section className={`stage${effectiveLayout === '1x1' ? ' single' : ''}`}>

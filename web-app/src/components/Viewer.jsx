@@ -14,6 +14,7 @@ import { useApp } from '../state/AppContext.jsx';
 import { usePtzProbe } from '../state/useAppEngine.js';
 import { useZoom } from '../state/useZoom.js';
 import { IconMute, IconVolume, IconShot, IconCamera } from './Icons.jsx';
+import { useModalFocus } from '../lib/useModalFocus.js';
 
 function isCardVideoLive(v) {
   return !!(v && v.isConnected && v.readyState >= 2 && v.videoWidth > 0 && !v.paused && !v.ended);
@@ -565,8 +566,11 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
     toggleMini();
   };
 
+  const viewerRef = useRef(null);
+  useModalFocus(!miniPlayer, viewerRef);
+
   return (
-    <div className={`viewer${miniPlayer ? ' is-mini' : ''}${pipMode ? ' is-pip' : ''}${timelineOpen ? ' timeline-open' : ''}`} role="dialog" aria-modal={miniPlayer ? 'false' : 'true'} aria-label={`查看 ${displayName}`} data-testid="viewer">
+    <div ref={viewerRef} tabIndex={-1} className={`viewer${miniPlayer ? ' is-mini' : ''}${pipMode ? ' is-pip' : ''}${timelineOpen ? ' timeline-open' : ''}`} role="dialog" aria-modal={miniPlayer ? 'false' : 'true'} aria-label={`查看 ${displayName}`} data-testid="viewer">
       <div
         ref={bindStage}
         className="viewer-stage"

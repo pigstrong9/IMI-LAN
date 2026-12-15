@@ -20,6 +20,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -56,6 +57,11 @@ var (
 	password    []byte
 	cookieValue string
 )
+
+func fileExists(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir()
+}
 
 func readSecret(path string) []byte {
 	raw, err := os.ReadFile(path)
@@ -226,6 +232,21 @@ func purgeAttemptsLocked(now time.Time) {
 			delete(loginAttempts, k)
 		}
 	}
+	// 清理过期项后仍到上限（例如 -trust-proxy 下伪造 XFF 灌入新键）时逐出最久未见的一条，
+	// 保证 map 大小有界，不会被灌到无界增长。
+	for len(loginAttempts) >= attemptMaxKeys {
+		var oldestKey string
+		var oldest time.Time
+		for k, a := range loginAttempts {
+			if oldestKey == "" || a.lastSeen.Before(oldest) {
+				oldestKey, oldest = k, a.lastSeen
+			}
+		}
+		if oldestKey == "" {
+			break
+		}
+		delete(loginAttempts, oldestKey)
+	}
 }
 
 func loginAllowed(r *http.Request) bool {
@@ -280,7 +301,12 @@ func loginHandler(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, "/login?e=rate", http.StatusSeeOther)
 		return
 	}
-	_ = r.ParseForm()
+	// 未认证接口：限制请求体大小，避免 10MB 放大与 ParseForm 静默忽略错误
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
 	if subtle.ConstantTimeCompare([]byte(r.FormValue("password")), currentPassword()) != 1 {
 		recordLoginFailure(r)
 		http.Redirect(w, r, "/login?e=1", http.StatusSeeOther)
@@ -368,6 +394,9 @@ func securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		// 禁止被第三方站点 iframe 嵌套（点击劫持）；同源自嵌套保留
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'")
 		next.ServeHTTP(w, r)
 	})
 }
@@ -427,29 +456,66 @@ func isWSUpgrade(r *http.Request) bool {
 //
 // go2rtc 的 /api/ws 要求 Origin 的 host 等于 Host，经 fnOS 反代或外部门户转发后
 // 两者必然不一致，所以网关必须改写。但「无条件改写」等于替所有来源关掉引擎的同源
-// 校验：用户正在浏览的别的网站也能直连本网关建立 WS（经典 CSWSH）。目前只有 cookie
-// 的 SameSite=Lax 在兜底，一旦改成 None 就被击穿。
+// 校验：用户正在浏览的别的网站也能直连本网关建立 WS（经典 CSWSH）。
 //
-// 收紧规则（只认能证明「前面还有一跳反代」的请求）：
-//   - 带任何 X-Forwarded-*/Forwarded —— 浏览器给 WS 握手加不了自定义头，
-//     直连的跨站握手带不上这些头，所以有头就说明经过反代；
-//   - 或者 Origin 为空（非浏览器客户端，本来没有同源语义）；
-//   - 或者 Origin 的 host 已经等于入站 Host（本来就是同源）。
+// 判定顺序（越靠前越不可由页面脚本伪造）：
+//  1. Sec-Fetch-Site：浏览器强制添加、JS 改不了。cross-site 一律拒绝。
+//  2. Origin 为空：非浏览器客户端，没有同源语义。
+//  3. Origin 的 host 等于入站 Host：本来就同源。
+//  4. Origin 的 host 等于反代声明的外部 Host（X-Forwarded-Host 第一跳 /
+//     Forwarded 的 host= 参数）。
+//
+// 注意：X-Forwarded-For / X-Forwarded-Proto 会被几乎所有反代无条件附加，
+// 不能作为「请求可信」的证据——否则反代之后跨站 WS 会全部被放行。
 func wsOriginTrusted(r *http.Request) bool {
-	for _, h := range []string{"X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-For", "Forwarded"} {
-		if r.Header.Get(h) != "" {
-			return true
-		}
+	if site := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); site == "cross-site" {
+		return false
 	}
+	return wsOriginMatchesKnownHost(r)
+}
+
+func wsOriginMatchesKnownHost(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
 	if origin == "" {
 		return true
 	}
 	u, err := url.Parse(origin)
-	if err != nil {
+	if err != nil || u.Host == "" {
 		return false
 	}
-	return strings.EqualFold(u.Host, r.Host)
+	if strings.EqualFold(u.Host, r.Host) {
+		return true
+	}
+	for _, h := range forwardedHosts(r) {
+		if strings.EqualFold(u.Host, h) {
+			return true
+		}
+	}
+	return false
+}
+
+// forwardedHosts 取反代声明的外部 Host：X-Forwarded-Host 取第一跳，Forwarded 取 host= 参数。
+func forwardedHosts(r *http.Request) []string {
+	var out []string
+	if xfh := r.Header.Get("X-Forwarded-Host"); xfh != "" {
+		if i := strings.IndexByte(xfh, ','); i >= 0 {
+			xfh = xfh[:i]
+		}
+		if xfh = strings.TrimSpace(xfh); xfh != "" {
+			out = append(out, xfh)
+		}
+	}
+	for _, part := range strings.Split(r.Header.Get("Forwarded"), ",") {
+		for _, kv := range strings.Split(part, ";") {
+			kv = strings.TrimSpace(kv)
+			if len(kv) > 5 && strings.EqualFold(kv[:5], "host=") {
+				if h := strings.Trim(strings.TrimSpace(kv[5:]), `"`); h != "" {
+					out = append(out, h)
+				}
+			}
+		}
+	}
+	return out
 }
 
 // wsOriginGuard 在转发前挡掉直连的跨站 WS 握手（见 wsOriginTrusted）。
@@ -515,6 +581,7 @@ func main() {
 		go2rtcAddr = flag.String("go2rtc", "http://127.0.0.1:1986", "go2rtc upstream")
 		go2rtcUser = flag.String("go2rtc-user", "", "basic auth user for the go2rtc API (when local_auth is on)")
 		go2rtcPass = flag.String("go2rtc-pass", "", "basic auth password for the go2rtc API")
+		go2rtcPassFile = flag.String("go2rtc-pass-file", "", "file containing the go2rtc API pass (preferred over -go2rtc-pass: argv is visible in ps)")
 		helperAddr = flag.String("helper", "http://127.0.0.1:1985", "qr-login helper upstream")
 		user       = flag.String("user", "imi", "internal user for the cookie MAC (not shown to users)")
 		passPath   = flag.String("pass-file", "", "file containing the access password")
@@ -558,6 +625,9 @@ func main() {
 		cookieValue = cookieFor(username, password, secret)
 	}
 
+	if *go2rtcPassFile != "" {
+		*go2rtcPass = string(readSecret(*go2rtcPassFile))
+	}
 	go2rtcProxy := newProxy(*go2rtcAddr, *go2rtcUser, *go2rtcPass, 0)
 	streamProxy := newProxy(*go2rtcAddr, *go2rtcUser, *go2rtcPass, -1)
 	// 流路径里有 /api/ws：直连的跨站握手在转发前就被挡掉（wsOriginGuard）。
@@ -574,6 +644,14 @@ func main() {
 	static := http.FileServer(http.Dir(*staticDir))
 	staticHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-cache")
+		// 禁止目录列表：以 / 结尾且目录内没有 index.html 时返回 404（http.FileServer 默认会列目录）
+		if strings.HasSuffix(r.URL.Path, "/") {
+			clean := path.Clean("/" + r.URL.Path)
+			if st, err := os.Stat(filepath.Join(*staticDir, filepath.FromSlash(clean), "index.html")); err != nil || st.IsDir() {
+				http.NotFound(w, r)
+				return
+			}
+		}
 		static.ServeHTTP(w, r)
 	})
 
@@ -589,6 +667,11 @@ func main() {
 		})
 	})
 	mux.HandleFunc("/__imi/logout", func(w http.ResponseWriter, r *http.Request) {
+		// 有副作用的操作不接受 GET（<img> 即可让用户被登出）
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
 		http.SetCookie(w, &http.Cookie{
 			Name:     cookieName,
 			Value:    "",
@@ -608,9 +691,11 @@ func main() {
 	// 诊断日志接口：不依赖 -qr/-config，任何网关模式都能返回网关日志尾部，
 	// 供「复制诊断信息」定位云端设备列表 5xx（该文件不在 go2rtc 的 /api/log 里）。
 	logSvc := &qrService{configPath: *configPath}
-	if *logDir != "" {
+	switch {
+	case *logDir != "":
 		logSvc.logPath = filepath.Join(*logDir, "qr-login.log")
-	} else if *configPath != "" {
+	case *configPath != "" && fileExists(filepath.Join(filepath.Dir(*configPath), "qr-login.log")):
+		// 兼容桌面/开发部署：日志与配置同目录
 		logSvc.logPath = filepath.Join(filepath.Dir(*configPath), "qr-login.log")
 	}
 	logSvc.registerLog(mux)

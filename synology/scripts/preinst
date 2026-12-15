@@ -6,9 +6,6 @@ case "$ARCH" in
   aarch64|arm64) EXPECTED="armv8" ;;
   *) echo "Unsupported CPU architecture: $ARCH" > "${SYNOPKG_TEMP_LOGFILE:-/dev/null}"; exit 1 ;;
 esac
-# The SPK INFO arch family is checked by DSM itself. Here we only verify that
-# the running kernel architecture matches the binary family in this package.
-case "$EXPECTED" in
-  x86_64) [ "$ARCH" = "x86_64" ] || [ "$ARCH" = "amd64" ] ;;
-  armv8) [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ] ;;
-esac
+# The SPK INFO arch family is checked by DSM itself; EXPECTED above only
+# rejects unsupported kernels (anything not x86_64/amd64 or aarch64/arm64).
+echo "IMI-LAN preinst: arch=$ARCH expected=$EXPECTED" > "${SYNOPKG_TEMP_LOGFILE:-/dev/null}" || true

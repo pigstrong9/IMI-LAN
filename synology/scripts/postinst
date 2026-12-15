@@ -3,15 +3,26 @@ set -eu
 
 PKGVAR="${SYNOPKG_PKGVAR}"
 PKGDEST="${SYNOPKG_PKGDEST}"
+PKG_U="imi_lan"
+PKG_G="imi_lan"
 
+# 只建目录，不在这里 chown：下面的配置文件/凭据都要等创建完成后再统一归属，
+# 否则 chown 之后新建的文件（0600）会归 root，以 package 用户运行的网关/助手读不到。
 mkdir -p "$PKGVAR/config" "$PKGVAR/log" "$PKGVAR/run"
-chown -R imi_lan:imi_lan "$PKGVAR"
 chmod 700 "$PKGVAR/config" "$PKGVAR/run"
 
 CONFIG="$PKGVAR/config/go2rtc.yaml"
 if [ ! -f "$CONFIG" ]; then
   cp "$PKGDEST/share/go2rtc.yaml.example" "$CONFIG"
-  chmod 600 "$CONFIG"
+fi
+
+# 2.1.8 及更早版本的默认配置把 WebRTC 绑在 127.0.0.1、static_dir 指向不存在的 "www"。
+# 升级时就地修正这两行（仅当仍是旧默认值时才改，不动用户自定义配置）。
+if grep -q '^  listen: "127\.0\.0\.1:8555"' "$CONFIG" 2>/dev/null; then
+  sed -i 's|^  listen: "127\.0\.0\.1:8555"|  listen: ":8555"|' "$CONFIG"
+fi
+if grep -q '^  static_dir: "www"' "$CONFIG" 2>/dev/null; then
+  sed -i 's|^  static_dir: "www"|  static_dir: ""|' "$CONFIG"
 fi
 
 PASS_FILE="$PKGVAR/config/access.pass"
@@ -19,16 +30,20 @@ SECRET_FILE="$PKGVAR/config/access.secret"
 
 # Generate credentials only when they do not already exist. This preserves
 # the password and secret across upgrades and reinstalls with retained data.
+# umask 只作用于写入动作，保证凭据从诞生起就是 0600（没有「先 0644 再 chmod」的窗口）。
 if [ ! -s "$PASS_FILE" ]; then
-  PASS="$(openssl rand -hex 12)"
-  printf '%s' "$PASS" > "$PASS_FILE"
-  chmod 600 "$PASS_FILE"
+  ( umask 077; openssl rand -hex 12 > "$PASS_FILE" )
 fi
 
 if [ ! -s "$SECRET_FILE" ]; then
-  openssl rand -hex 32 > "$SECRET_FILE"
-  chmod 600 "$SECRET_FILE"
+  ( umask 077; openssl rand -hex 32 > "$SECRET_FILE" )
 fi
+
+# 收尾统一修正属主/权限：覆盖全新安装（root 执行）与从 2.1.8 升级（旧文件 root 属主）。
+# 若 postinst 以 imi_lan 身份执行，chown 到自身同名用户/组同样成立。
+chown -R "$PKG_U:$PKG_G" "$PKGVAR"
+chmod 600 "$CONFIG" "$PASS_FILE" "$SECRET_FILE"
+chmod 700 "$PKGVAR/config" "$PKGVAR/run"
 
 # DSM Package Center displays the contents of SYNOPKG_TEMP_LOGFILE after
 # postinst. Read the password outside the creation block so retained passwords

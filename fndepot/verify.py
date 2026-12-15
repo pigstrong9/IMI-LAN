@@ -165,13 +165,18 @@ def fill_fpk(data: dict, fpk: Path) -> None:
     version = next(reversed(app["releases"]))
     if fields.get("appname") != appname:
         fail(f"FPK appname={fields.get('appname')!r} 与 fnpack.json 键名 {appname!r} 不一致")
+        return None
     if fields.get("version") != version:
         fail(f"FPK version={fields.get('version')!r} 与最新版本 {version!r} 不一致")
+        return None
     arch = fields.get("platform")
     pkg = app["releases"][version]["packages"].get(arch)
     if pkg is None:
         fail(f"FPK platform={arch!r} 在 packages 中没有对应分支")
-        return
+        return None
+    if errors:
+        # 本轮校验已有错误时不写回，避免「先改写 fnpack.json 再报错」留下脏数据
+        return None
 
     pkg["sha256"] = digest
     pkg["size"] = len(payload)

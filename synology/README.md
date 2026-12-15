@@ -32,7 +32,7 @@ Output is written to `synology/dist/`. The build script imports the existing `fp
 - Program files: DSM package target directory (read-only during normal operation).
 - Mutable configuration, credentials, and logs: `SYNOPKG_PKGVAR`.
 - Web entry: `http://<NAS-LAN-IP>:1984`.
-- go2rtc API and QR helper are bound to loopback; only the gateway is exposed on the LAN.
+- go2rtc API (1986), RTSP (8554) and the QR helper (1985) are bound to loopback. Exposed on the LAN are the gateway on `1984/tcp` and WebRTC media on `8555/tcp` + `8555/udp` (browsers connect to WebRTC directly; the gateway only proxies HTTP/WS signalling).
 
 ### Initial password shown in Package Center
 

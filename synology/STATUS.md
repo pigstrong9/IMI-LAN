@@ -26,4 +26,4 @@ This was a cross-build/structural validation only. Neither artifact has yet been
 
 ## CI trigger check
 
-A documentation-only commit on `feature/synology-dsm7` is used to verify that the Synology package workflow starts on push. It does not change package contents or claim hardware validation.
+`.github/workflows/synology.yml` triggers on pushes to `main` (path-filtered), pull requests touching the same paths, a daily schedule and `workflow_dispatch`; feature branches no longer trigger it on push.

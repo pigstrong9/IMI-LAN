@@ -266,6 +266,10 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
   const newQr = async () => {
     clearTimer();
     const seq = ++seqRef.current;
+    // 覆盖 sidRef 前先取消旧会话，避免 helper 端旧二维码会话继续存活可被扫
+    const oldSid = sidRef.current;
+    sidRef.current = '';
+    if (oldSid) fetch(QR_ORIGIN + '/qr/cancel?sid=' + encodeURIComponent(oldSid), { cache: 'no-store' }).catch(() => {});
     setQr({ src: '', status: '正在获取二维码…', error: false, ok: false });
     try {
       const data = await qrApi('/qr/new');
@@ -505,7 +509,14 @@ export function AddCameraModal({ onClose, onDone, initialStep = 'login', initial
             </div>
             <div className="set-tabs">
               <button type="button" className={tab === 'qr' ? 'on' : ''} onClick={() => { setTab('qr'); newQr(); }}>扫码登录</button>
-              <button type="button" className={tab === 'pass' ? 'on' : ''} onClick={() => { setTab('pass'); seqRef.current += 1; clearTimer(); }}>账号密码</button>
+              <button type="button" className={tab === 'pass' ? 'on' : ''} onClick={() => {
+                setTab('pass');
+                seqRef.current += 1;
+                clearTimer();
+                const oldSid = sidRef.current;
+                sidRef.current = '';
+                if (oldSid) fetch(QR_ORIGIN + '/qr/cancel?sid=' + encodeURIComponent(oldSid), { cache: 'no-store' }).catch(() => {});
+              }}>账号密码</button>
             </div>
             {tab === 'qr' ? (
               <div className="qr-pane">

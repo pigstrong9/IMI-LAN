@@ -163,8 +163,19 @@ object Engine {
         }
     }
 
+    private fun isListening(port: Int): Boolean = try {
+        Socket().use { it.connect(InetSocketAddress("127.0.0.1", port), 200) }
+        true
+    } catch (_: Throwable) {
+        false
+    }
+
     /**
      * 拉一次 go2rtc 并等它监听；失败返回 -1。调用方负责重试/报错。
+     *
+     * 端口被其他应用占用时（waitPort 第一次连就会成功、新进程还没退出），不能把它当作
+     * 启动成功：先要求端口空闲，再要求「本次拉起的进程在监听后仍存活 300ms」。
+     * 失败返回 -1 后调用方才会走 rewritePorts 换端口重试。
      */
     private fun launch(
         ctx: Context,
@@ -176,9 +187,24 @@ object Engine {
     ): Int {
         val port = readApiPort(cfg)
         if (port <= 0) return -1
+        if (isListening(port)) {
+            Log.w(TAG, "port $port already in use before spawn")
+            return -1
+        }
         engine = spawn(bin, listOf("-config", cfg.absolutePath), File(dir, "engine.log"), dir, env)
         savePids(ctx)
-        if (waitPort(port, timeoutMs) && engine?.isAlive == true) return port
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val p = engine
+            if (p == null || !p.isAlive) break
+            if (isListening(port)) {
+                // 监听出现后再等 300ms 确认进程没有随即退出（bind 失败会在毫秒级退出）
+                Thread.sleep(300)
+                if (engine?.isAlive == true) return port
+                break
+            }
+            Thread.sleep(200)
+        }
         engine?.let { kill(it) }
         engine = null
         savePids(ctx)

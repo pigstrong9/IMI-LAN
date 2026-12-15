@@ -64,6 +64,15 @@ function migrateLegacyApiPort() {
 
 migrateLegacyApiPort();
 const API_PORT = Number(process.env.IMI_API_PORT || readApiPortFromConfig() || 19840);
+// go2rtc API Basic Auth（fnOS/安卓在 local_auth: true 下连回环也要认证）。
+// 密码从文件读，不走 argv/环境变量明文；桌面端未设置这些变量时保持无认证。
+const API_USER = process.env.IMI_API_USER || '';
+const API_PASS_FILE = process.env.IMI_API_PASS_FILE || '';
+let API_PASS = process.env.IMI_API_PASS || '';
+if (!API_PASS && API_PASS_FILE) {
+  try { API_PASS = fs.readFileSync(API_PASS_FILE, 'utf8').trim(); } catch { /* ignore */ }
+}
+const API_AUTH = API_PASS ? 'Basic ' + Buffer.from(`${API_USER}:${API_PASS}`).toString('base64') : '';
 const HELPER_HOST = process.env.IMI_HELPER_HOST || '127.0.0.1';
 const HELPER_PORT = Number(process.env.IMI_HELPER_PORT || 19841);
 // NAS 版由同一容器里的网关启动引擎，重启走 go2rtc 自带的 /api/restart
@@ -195,9 +204,14 @@ function portPid(port) {
 
 function apiUp() {
   return new Promise(resolve => {
-    const req = http.get(`http://${API_HOST}:${API_PORT}/api`, res => {
+    const req = http.get({
+      host: API_HOST,
+      port: API_PORT,
+      path: '/api',
+      headers: API_AUTH ? { Authorization: API_AUTH } : {},
+    }, res => {
       res.resume();
-      resolve(true);
+      resolve(res.statusCode < 300);
     });
     req.setTimeout(1000, () => { req.destroy(); resolve(false); });
     req.on('error', () => resolve(false));
@@ -221,9 +235,10 @@ function apiPost(path) {
       port: API_PORT,
       path,
       method: 'POST',
+      headers: API_AUTH ? { Authorization: API_AUTH } : {},
     }, res => {
       res.resume();
-      res.on('end', () => resolve(res.statusCode < 500));
+      res.on('end', () => resolve(res.statusCode < 300));
     });
     req.setTimeout(2000, () => { req.destroy(); resolve(false); });
     req.on('error', () => resolve(false));
@@ -995,8 +1010,9 @@ function cors(req, res) {
   if (!origin) return;
   try {
     const u = new URL(origin);
-    const host = String(req.headers.host || '').replace(/:\d+$/, '');
-    if (u.hostname === host || ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(u.hostname)) {
+    // 只对回环来源放开 CORS：NAS/网关场景是同源代理，不需要 CORS；
+    // 不再按 Origin hostname == Host 放行（DNS rebinding 可伪造该相等）。
+    if (['127.0.0.1', 'localhost', '[::1]', '::1'].includes(u.hostname)) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Vary', 'Origin');
       res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
@@ -1042,6 +1058,13 @@ const server = http.createServer(async (req, res) => {
     cors(req, res);
     res.writeHead(204, { 'Content-Length': 0 });
     res.end();
+    return;
+  }
+
+  // 浏览器跨站请求一律拒绝：本助手只服务本机页面 / NAS 同源网关，
+  // 避免 /qr/new、/qr/cancel 这类有副作用的 GET 被第三方页面触发。
+  if (String(req.headers['sec-fetch-site'] || '').toLowerCase() === 'cross-site') {
+    sendJSON(req, res, 403, { ok: false, error: 'cross-site request not allowed' });
     return;
   }
 

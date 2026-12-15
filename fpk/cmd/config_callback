@@ -1,6 +1,7 @@
 #!/bin/bash
 # 应用设置里修改访问密码；留空表示保持原密码
 set -u
+umask 077
 
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 

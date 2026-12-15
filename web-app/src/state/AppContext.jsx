@@ -16,13 +16,16 @@ function initialState() {
   // Legacy migration runs at provider init, not at module import, so merely
   // importing this module stays side-effect-free (test/SSR friendly).
   migrateLegacySettings();
+  const storedMeta = loadJSON('imi.meta', {});
+  const storedPaused = loadJSON('imi.paused', []);
   return {
     engine: null,
     engineOK: false,
     gateway: false,
     streams: {},
     reloadEpoch: 0,       // bumped when stream config changes, forces player reconnect
-    meta: loadJSON('imi.meta', {}),
+    // 持久化数据形状兜底：损坏的 localStorage 只退回默认值，不让 useReducer 初始化抛错白屏
+    meta: storedMeta && typeof storedMeta === 'object' && !Array.isArray(storedMeta) ? storedMeta : {},
     region: loadString('imi.region', 'cn'),
     user: loadString('imi.user', ''),
     audioName: null,        // exclusive audio: only this camera negotiates audio
@@ -30,7 +33,7 @@ function initialState() {
     pageHidden: false,
     devices: [],
     viewer: null,
-    paused: new Set(loadJSON('imi.paused', [])),
+    paused: new Set(Array.isArray(storedPaused) ? storedPaused.filter((n) => typeof n === 'string') : []),
     settings: initialSettings(),
     streamUrls: {},
     roomData: cachedRooms(),

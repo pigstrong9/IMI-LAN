@@ -1,4 +1,8 @@
-import {VideoRTC} from './video-rtc.js?v=20261130a';
+// 继承 video-stream.js?v=<发布戳> 的查询串加载 video-rtc.js，避免二级 import 写死旧戳
+// 导致浏览器长期沿用旧版播放器补丁（dispose / 去 STUN / MSE 生命周期）。
+// 顶层 await 是 ES2022，Chromium/Edge/WebView 均支持；video-stream.js 以 type=module 加载。
+const stamp = new URL(import.meta.url).search;
+const {VideoRTC} = await import('./video-rtc.js' + stamp);
 
 /**
  * This is example, how you can extend VideoRTC player for your app.

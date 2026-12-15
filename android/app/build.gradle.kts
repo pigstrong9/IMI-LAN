@@ -7,8 +7,17 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val versionNameArg = (project.findProperty("imiVersionName") as String?) ?: "1.0.1"
-val versionCodeArg = ((project.findProperty("imiVersionCode") as String?) ?: "101").toInt()
+// 直接跑 gradle 时的默认版本也从 fpk/manifest 读（唯一版本源），避免退回写死的旧版本
+val manifestVersion: String = rootProject.file("../fpk/manifest").takeIf { it.isFile }
+    ?.readLines()
+    ?.firstNotNullOfOrNull { line ->
+        Regex("^version\\s*=\\s*(\\S+)\\s*$").find(line)?.groupValues?.get(1)
+    } ?: "0.0.0"
+val manifestParts = manifestVersion.split(".").mapNotNull { it.toIntOrNull() }
+val manifestVersionCode = (manifestParts.getOrNull(0) ?: 0) * 10000 +
+    (manifestParts.getOrNull(1) ?: 0) * 100 + (manifestParts.getOrNull(2) ?: 0)
+val versionNameArg = (project.findProperty("imiVersionName") as String?) ?: manifestVersion
+val versionCodeArg = ((project.findProperty("imiVersionCode") as String?) ?: manifestVersionCode.toString()).toInt()
 
 // 发布签名：在 android/keystore.properties 里配置（不入库）
 val keystoreProps = Properties().apply {
@@ -51,7 +60,9 @@ android {
         release {
             isMinifyEnabled = false
             isShrinkResources = false
-            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
+            // 绝不允许 release 退到 debug 签名：缺 keystore 时 release 任务会在下方
+            // taskGraph 检查里直接失败（不在这里 throw，否则无 keystore 的 debug 构建也会配置失败）
+            signingConfig = signingConfigs.findByName("release")
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
@@ -68,7 +79,7 @@ android {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "x86_64")
+            include("arm64-v8a")
             isUniversalApk = false
         }
     }
@@ -104,4 +115,19 @@ tasks.register<Sync>("syncWebAssets") {
 
 tasks.named("preBuild") {
     dependsOn("syncWebAssets")
+}
+
+// 缺 android/keystore.properties（或 storeFile 不存在）时，任何 release 打包任务必须失败。
+// 只拦 release 任务，不影响无 keystore 的 debug 构建（CI 的编译检查走 debug）。
+gradle.taskGraph.whenReady {
+    val wantsRelease = allTasks.any {
+        val n = it.name
+        (n.startsWith("assemble") || n.startsWith("bundle") || n.startsWith("package")) && n.contains("Release")
+    }
+    if (wantsRelease && android.signingConfigs.findByName("release") == null) {
+        throw GradleException(
+            "release 构建缺少 android/keystore.properties（或 storeFile 不存在）；" +
+                "正式包只能用 imi-lan-release.jks，禁止 debug 签名兜底"
+        )
+    }
 }

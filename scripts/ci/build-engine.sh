@@ -28,25 +28,59 @@ mkdir -p "$TMP/src"
 tar -xzf "$TGZ" -C "$TMP/src"
 SRC="$TMP/src/go2rtc-${VERSION}"
 
-# 顺序固定：xiaomi-control 依赖 xiaomi-login 引入的凭据结构
+# 与 fpk/build.py::PATCH_ORDER / PATCH_MARKERS 一一对应（顺序敏感：xiaomi-control 依赖
+# xiaomi-login 引入的凭据结构）。新增补丁必须同步这里，CI preflight 有一致性门禁。
+# 注意：不用关联数组（declare -A），macOS 自带 bash 3.2 不支持。
+PATCH_ORDER=(
+  xiaomi-login
+  android-webrtc-net
+  xiaomi-control
+  credential-redaction
+  decode-inplace
+  h265-compat
+  sd-playback
+  timeline-cache
+  timeline-cache2
+  cloud-events
+)
+patch_marker() {
+  case "$1" in
+    xiaomi-login)       echo 'func NewCloudWithCredentials(' ;;
+    android-webrtc-net) echo 'type androidNet struct {' ;;
+    xiaomi-control)     echo 'func sendStreamCommand(' ;;
+    credential-redaction) echo 'func restoreRedactedConfig(' ;;
+    decode-inplace)     echo 'func DecodeInPlace(' ;;
+    h265-compat)        echo 'func applyH265Tuning(' ;;
+    sd-playback)        echo 'func defaultLookupPlayback(' ;;
+    timeline-cache)     echo 'type timelineStore struct {' ;;
+    timeline-cache2)    echo 'filepath.Base(filepath.Dir(appRoot)) == "@appcenter"' ;;
+    cloud-events)       echo 'func isSmartCameraURL(' ;;
+    *) echo '' ;;
+  esac
+}
+
+for name in "${PATCH_ORDER[@]}"; do
+  p="$ROOT/fpk/patches/$name.patch"
+  [ -f "$p" ] || { echo "::error::缺少补丁 $p"; exit 1; }
+  ( cd "$SRC" && git apply -p1 --whitespace=nowarn "$p" )
+done
+
+# 与 fpk/build.py::verify_patches 等价：git apply / patch 退出 0 不等于每个 hunk 都生效，
+# 按源码标记再核一遍，避免编出「只打了一半补丁」的引擎。
+for name in "${PATCH_ORDER[@]}"; do
+  marker="$(patch_marker "$name")"
+  if [ -z "$marker" ] || ! grep -RqF -- "$marker" "$SRC"; then
+    echo "::error::$name.patch 未生效（源码缺少标记：$marker）"
+    exit 1
+  fi
+done
+
+# 相对路径输出，避免把 POSIX 绝对路径传给 Windows 的 go.exe
 (
   cd "$SRC"
-  git apply -p1 --whitespace=nowarn "$ROOT/fpk/patches/xiaomi-login.patch"
-  git apply -p1 --whitespace=nowarn "$ROOT/fpk/patches/xiaomi-control.patch"
-  # 相对路径输出，避免把 POSIX 绝对路径传给 Windows 的 go.exe
   CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
     go build -trimpath -ldflags "-s -w" -o engine-out .
 )
 
 mkdir -p "$(dirname "$OUT")"
 cp "$SRC/engine-out" "$OUT"
-
-# 补丁没进去就直接失败，避免发出行为不一致的包
-if ! grep -qa 'xiaomi-credentials' "$OUT"; then
-  echo "::error::go2rtc 没有打上 fpk/patches/xiaomi-login.patch"
-  exit 1
-fi
-if ! grep -qa 'api/xiaomi/command' "$OUT"; then
-  echo "::error::go2rtc 没有打上 fpk/patches/xiaomi-control.patch"
-  exit 1
-fi

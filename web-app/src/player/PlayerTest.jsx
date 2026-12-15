@@ -8,6 +8,7 @@ export default function PlayerTest() {
   const [mounted, setMounted] = useState(true);
   const [events, setEvents] = useState([]);
   const playerRef = useRef(null);
+  const hostRef = useRef(null);
   const [probe, setProbe] = useState('checking…');
 
   const log = useCallback((s) => setEvents((e) => [...e.slice(-7), s]), []);
@@ -27,7 +28,6 @@ export default function PlayerTest() {
     ].join(' | '));
   }, []);
 
-  const hostRef = useRef(null);
   const onStatus = useCallback((t) => log(`status: ${t}`), [log]);
   const onMode = useCallback((t) => log(`mode: ${t}`), [log]);
   const onReady = useCallback(() => log('ready'), [log]);

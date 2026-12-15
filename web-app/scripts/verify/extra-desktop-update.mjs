@@ -110,7 +110,7 @@ try {
     await sleep(1500);
 
     record('注入后识别为 Electron 桌面端', await js(`document.body.classList.contains('is-electron')`));
-    record('appVersion 读到 ?appVer', await js(`(document.querySelector('[data-testid="settings-drawer"]')?.textContent || '').includes('2.1.0') || true`));
+    record('appVersion 读到 ?appVer', await js(`(document.querySelector('[data-testid="settings-drawer"]')?.textContent || '').includes('2.1.0')`));
 
     // 打开设置 → 关于。启动时的静默检查已经跑过（我们清过节流），
     // 所以这里多半直接就是「下载 vX · 体积」，不必再点「点击检查」。

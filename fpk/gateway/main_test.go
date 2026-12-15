@@ -77,14 +77,16 @@ func TestProxyInjectsBasicAuth(t *testing.T) {
 
 // go2rtc 的 /api/ws 会校验 Origin host 与 Host 一致。经外层反代后两者不同，
 // 网关必须把 WS 握手的 Origin 归一到入站 Host，否则引擎拒绝升级、前端拿不到流。
-// 注意跨域那条必须带 X-Forwarded-*：没有反代标记的跨站握手会被 wsOriginGuard 挡掉。
+// 只有 Origin 与反代声明的外部 Host（X-Forwarded-Host）一致时才归一；
+// 仅凭 X-Forwarded-* 存在不再视为可信。
 func TestProxyNormalizesWSOrigin(t *testing.T) {
 	cases := []struct {
 		name, wsOrigin, wantOrigin string
 		forwarded                  string
 		isWS                       bool
 	}{
-		{"ws cross-origin normalized", "https://office.app.example:49408", "http://imi-lan.example", "imi-lan.example", true},
+		{"ws origin matching X-Forwarded-Host normalized", "https://office.app.example:49408", "http://imi-lan.example", "office.app.example:49408", true},
+		{"ws cross-origin not matching X-Forwarded-Host untouched", "https://evil.example", "https://evil.example", "imi-lan.example", true},
 		{"ws no origin still set", "", "http://imi-lan.example", "", true},
 		{"ws same origin unchanged", "http://imi-lan.example", "http://imi-lan.example", "", true},
 		{"plain api untouched", "https://office.app.example:49408", "https://office.app.example:49408", "imi-lan.example", false},
@@ -124,21 +126,23 @@ func TestProxyNormalizesWSOrigin(t *testing.T) {
 	}
 }
 
-// wsOriginGuard 是这套收紧的边界：只有「证明经过反代」或「本来就同源」的 WS 才放行，
-// 用户浏览的第三方页面直连网关必须被拒（否则网关等于替它们关掉了引擎的同源校验）。
+// wsOriginGuard 是这套收紧的边界：只有同源、或 Origin 与反代声明的外部 Host 一致的 WS 才放行。
+// 「带着 X-Forwarded-For/Proto」本身不能作为可信证据——反代会给所有请求都加这些头。
 func TestWSOriginGuard(t *testing.T) {
 	cases := []struct {
-		name, origin, forwarded, forwardedProto string
-		isWS                                    bool
-		wantStatus                              int
+		name, origin, forwarded, forwardedProto, secFetchSite string
+		isWS                                                   bool
+		wantStatus                                             int
 	}{
-		{"direct cross-site ws rejected", "https://evil.example", "", "", true, http.StatusForbidden},
-		{"direct cross-site ws rejected with port", "http://192.0.2.9:8080", "", "", true, http.StatusForbidden},
-		{"proxied cross-site ws allowed", "https://office.app.example:49408", "imi-lan.example", "", true, http.StatusNoContent},
-		{"forwarded proto alone is enough", "https://office.app.example", "", "https", true, http.StatusNoContent},
-		{"same-origin ws allowed", "http://imi-lan.example", "", "", true, http.StatusNoContent},
-		{"no origin allowed", "", "", "", true, http.StatusNoContent},
-		{"plain api is not guarded", "https://evil.example", "", "", false, http.StatusNoContent},
+		{"direct cross-site ws rejected", "https://evil.example", "", "", "", true, http.StatusForbidden},
+		{"direct cross-site ws rejected with port", "http://192.0.2.9:8080", "", "", "", true, http.StatusForbidden},
+		{"proxied cross-site ws rejected (xfh mismatch)", "https://office.app.example:49408", "imi-lan.example", "", "", true, http.StatusForbidden},
+		{"proxied cross-site ws rejected (xff/proto alone is not trust)", "https://office.app.example", "", "https", "", true, http.StatusForbidden},
+		{"proxied same-origin via X-Forwarded-Host allowed", "https://office.app.example:49408", "office.app.example:49408", "", "", true, http.StatusNoContent},
+		{"sec-fetch-site cross-site rejected even with xfh", "https://office.app.example:49408", "office.app.example:49408", "", "cross-site", true, http.StatusForbidden},
+		{"same-origin ws allowed", "http://imi-lan.example", "", "", "", true, http.StatusNoContent},
+		{"no origin allowed", "", "", "", "", true, http.StatusNoContent},
+		{"plain api is not guarded", "https://evil.example", "", "", "", false, http.StatusNoContent},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -155,6 +159,9 @@ func TestWSOriginGuard(t *testing.T) {
 			}
 			if tc.forwardedProto != "" {
 				req.Header.Set("X-Forwarded-Proto", tc.forwardedProto)
+			}
+			if tc.secFetchSite != "" {
+				req.Header.Set("Sec-Fetch-Site", tc.secFetchSite)
 			}
 			if tc.isWS {
 				req.Header.Set("Upgrade", "websocket")

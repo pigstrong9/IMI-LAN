@@ -17,7 +17,14 @@ export const QR_ORIGIN = IS_TAURI
     : '');
 
 // Desktop helper is on-demand; the main process passes its control port.
-export const CTL_PORT = IS_TAURI ? '' : (params.get('ctl') || '');
+// 只接受合法的纯数字端口，防止 ?ctl=1234@evil/ 之类的 URL userinfo 注入把请求改道外部主机。
+const rawCtl = params.get('ctl') || '';
+export const CTL_PORT = (!IS_TAURI && /^\d{1,5}$/.test(rawCtl) && Number(rawCtl) >= 1 && Number(rawCtl) <= 65535)
+  ? String(Number(rawCtl))
+  : '';
+// 主进程为 ctl 服务生成的一次性令牌（?ct=），防止本机其它进程无凭据触发 wake/sleep
+const rawCt = params.get('ct') || '';
+export const CTL_TOKEN = /^[0-9a-f]{8,64}$/i.test(rawCt) ? rawCt : '';
 
 // Desktop page carries ?app=1 to tailor hints (tray restart vs running the bat).
 export const IS_APP = params.has('app');
@@ -76,7 +83,7 @@ export async function wakeHelper() {
   if (Date.now() - helperWakeAt < 4000) return;
   helperWakeAt = Date.now();
   try {
-    await fetch(`http://127.0.0.1:${CTL_PORT}/helper/wake`, {
+    await fetch(new URL(`/helper/wake?ct=${encodeURIComponent(CTL_TOKEN)}`, `http://127.0.0.1:${CTL_PORT}`), {
       cache: 'no-store',
       signal: timeoutSignal(6000),
     });
@@ -86,7 +93,7 @@ export async function wakeHelper() {
 export function sleepHelper() {
   if (!CTL_PORT) return;
   helperWakeAt = 0;
-  fetch(`http://127.0.0.1:${CTL_PORT}/helper/sleep`, {
+  fetch(new URL(`/helper/sleep?ct=${encodeURIComponent(CTL_TOKEN)}`, `http://127.0.0.1:${CTL_PORT}`), {
     cache: 'no-store',
     signal: timeoutSignal(2000),
   }).catch(() => {});
@@ -114,6 +121,7 @@ export function exitWebFullscreen() {
    ------------------------------------------------------------------ */
 let landscapeHolds = 0;
 let landscapeOwnsFs = false;
+let landscapeGen = 0; // 代次：释放时 ++ 作废在途的 requestFullscreen
 
 function applyLandscape(on) {
   if (window.IMIShell?.setOrientation) {
@@ -121,16 +129,30 @@ function applyLandscape(on) {
   }
   try {
     if (!on) {
+      landscapeGen += 1; // 作废在途的进入请求
       screen.orientation?.unlock?.();
       if (landscapeOwnsFs && document.fullscreenElement) exitWebFullscreen();
       landscapeOwnsFs = false;
       return;
     }
+    const gen = ++landscapeGen;
     const el = document.documentElement;
     const enter = (!document.fullscreenElement && el.requestFullscreen)
-      ? el.requestFullscreen({ navigationUI: 'hide' }).then(() => { landscapeOwnsFs = true; }, () => {})
-      : Promise.resolve();
-    enter.then(() => screen.orientation?.lock?.('landscape')).catch(() => { /* gesture denied */ });
+      ? el.requestFullscreen({ navigationUI: 'hide' }).then(() => {
+          if (gen !== landscapeGen) {
+            // 已释放或又切换过一次：把这次迟到的全屏撤回去
+            if (document.fullscreenElement) exitWebFullscreen();
+            return false;
+          }
+          landscapeOwnsFs = true;
+          return true;
+        }, () => false)
+      : Promise.resolve(true);
+    enter.then((mine) => {
+      if (!mine || gen !== landscapeGen) return;
+      screen.orientation?.lock?.('landscape')?.catch?.(() => {});
+      return undefined;
+    }).catch(() => { /* gesture denied */ });
   } catch { /* no Screen Orientation API */ }
 }
 
