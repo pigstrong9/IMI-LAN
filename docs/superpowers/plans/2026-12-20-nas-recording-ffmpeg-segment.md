@@ -254,6 +254,11 @@ $TRIM_PKGETC/recording.json            # 设置，0600，tmp+rename 原子写
   - Task 2 完成（`9e1eb7e`）：`recording_settings.go` + 测试（13 个用例/子用例）——默认值、校验、损坏备份、0600 原子写、`parseEnvCandidates`（`filepath.SplitList` 兼容 Linux 冒号与 Windows 分号、跳过不存在/重复、标签区分应用文件/已授权/应用数据）、`resolveSettingsDir`（fnOS 仅候选集合；桌面 `allowedAnyDir` 黑名单；写探测）；`go test` 全绿。
   - Task 3 完成（`d9ecd5e`）：`recording_files.go` + 测试——分片命名解析、倒序列表、`prunableSegments`（保留天数 + 全局容量参数、永不删 active/未来分片、最旧优先）、`dirUsageBytes`、`segmentFilePath` 白名单+符号链接拒绝；`go test` 全绿。
   - 备注：Task 3 的 `recordingSegment` 额外带 `Camera` 字段，供 Task 5/6 做跨摄像头全局容量清理。
+  - 2026-12-20 真机验证（飞牛 192.168.2.2，经 SSH 临时上传到 /tmp 与 home，测完已清理）：
+    - 随包 LGPL ffmpeg 在 fnOS 上可执行（`ffmpeg version N-130365-g34cdb7c1ee-20261220`），`rtsp` demuxer、`mp4`/`segment` muxer、`tcp`/`rtp` 协议齐全；H.264 编码器有 `libopenh264` 与硬件编码器（无 `libx264`/`libx265`）。
+    - 经 go2rtc API 临时注册 `_imi_rtsp_test`（`ffmpeg:virtual?video=testsrc2&size=640x360#video=h264`），用随包 ffmpeg 从 `rtsp://127.0.0.1:8554/_imi_rtsp_test` 以 `-c:v copy -f segment -segment_time 4` 录 12 秒：生成 3 个 mp4，`ffprobe` 均为 h264 640x360，时长 5.96 / 4.00 / 2.12s（按关键帧切分，首片略长）；删除测试流后原 4 路 stream 配置无差异。日志出现一次 `Timestamps are unset in a packet... deprecated` 警告（虚拟源场景），输出正常。
+    - **真实摄像头流当前在飞牛上拉起失败**：go2rtc 日志 4 路均报 `/v2/device/miss_get_vendor: 401 Unauthorized`（疑似小米登录 token 失效，需要重新扫码）；因此真实机型 RTSP 拉流与「转码开启时命中哪个 producer」仍未真机确认。代码阅读结论：RTSP 默认 `default_query = video&audio`（无编码限制），`addConsumer` 按 producer 顺序取首个匹配，xiaomi 源排首位时应命中原始 H.265 流（待真机确认）。
+    - 尚未安装整包 fpk：Task 1–3 阶段录像管理器与 `/recording/*` 路由未接线，替换整包不会产生可测新功能；等 Task 6/7 完成再热部署整包验收。
 
 ---
 
