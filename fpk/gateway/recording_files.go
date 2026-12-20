@@ -83,21 +83,29 @@ func listRecordingSegments(dir, camera string) ([]recordingSegment, error) {
 // segs 需按开始时间倒序；activeName 永不删除；开始时间在未来的分片也保留。
 // 先按保留天数挑出超龄分片，再对剩余分片按总容量 maxBytes（0=不限）从最旧删到不超限。
 func prunableSegments(segs []recordingSegment, now time.Time, retentionDays int, maxBytes int64, activeName string) []recordingSegment {
+	return prunableSegmentsEx(segs, now, retentionDays, maxBytes, func(s recordingSegment) bool {
+		return activeName != "" && s.Name == activeName
+	})
+}
+
+// prunableSegmentsEx 与 prunableSegments 相同，但由调用方判定分片是否为「当前活动分片」。
+func prunableSegmentsEx(segs []recordingSegment, now time.Time, retentionDays int, maxBytes int64, isActive func(recordingSegment) bool) []recordingSegment {
 	if retentionDays < 0 {
 		retentionDays = 0
 	}
+	key := func(s recordingSegment) string { return s.Camera + "\x00" + s.Name }
 	var keepAlive []recordingSegment
 	var remove []recordingSegment
 	removedSet := map[string]bool{}
 	cutoff := now.Add(-time.Duration(retentionDays) * 24 * time.Hour)
 	for _, s := range segs {
-		if s.Name == activeName || s.Start.After(now) {
+		if isActive(s) || s.Start.After(now) {
 			keepAlive = append(keepAlive, s)
 			continue
 		}
 		if retentionDays > 0 && s.Start.Before(cutoff) {
 			remove = append(remove, s)
-			removedSet[s.Name] = true
+			removedSet[key(s)] = true
 			continue
 		}
 		keepAlive = append(keepAlive, s)
@@ -107,22 +115,19 @@ func prunableSegments(segs []recordingSegment, now time.Time, retentionDays int,
 		for _, s := range keepAlive {
 			total += s.Size
 		}
-		// oldest first: keepAlive is newest-first (relative order preserved)
 		for i := len(keepAlive) - 1; i >= 0 && total > maxBytes; i-- {
 			s := keepAlive[i]
-			if s.Name == activeName || s.Start.After(now) || removedSet[s.Name] {
+			if isActive(s) || s.Start.After(now) || removedSet[key(s)] {
 				continue
 			}
 			remove = append(remove, s)
-			removedSet[s.Name] = true
+			removedSet[key(s)] = true
 			total -= s.Size
 		}
 	}
-	// oldest first output
 	sort.SliceStable(remove, func(i, j int) bool {
 		return remove[i].Start.Before(remove[j].Start)
 	})
-	_ = keepAlive
 	return remove
 }
 
