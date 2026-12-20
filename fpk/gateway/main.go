@@ -592,7 +592,14 @@ func main() {
 		enableQR   = flag.Bool("qr", false, "serve built-in QR login instead of proxying to the node helper")
 		configPath = flag.String("config", "", "go2rtc.yaml path (required with -qr; enables PTZ otherwise)")
 		logDir     = flag.String("log-dir", "", "directory for qr-login.log (default: next to -config)")
+
+		ffmpegPath        = flag.String("ffmpeg", "", "ffmpeg binary for recording (default: auto-detect)")
+		recordingConfig   = flag.String("recording-config", "", "recording settings JSON path; enables /recording API when non-empty")
+		recordingDir      = flag.String("recording-dir", "", "fallback recording dir (used when no share/authorized dir is provided)")
+		recordingAllowAny = flag.Bool("recording-allow-any-dir", false, "allow any writable recording dir (desktop mode)")
 	)
+	var recordingCandidates stringListFlag
+	flag.Var(&recordingCandidates, "recording-candidate", "extra recording directory candidate (repeatable)")
 	// 限速键选择：仅在可信反向代理后才按 X-Forwarded-For 限速（见 trustProxy 注释）。
 	flag.BoolVar(&trustProxy, "trust-proxy", false, "rate-limit by X-Forwarded-For (only behind a trusted reverse proxy)")
 	flag.Parse()
@@ -628,6 +635,17 @@ func main() {
 	if *go2rtcPassFile != "" {
 		*go2rtcPass = string(readSecret(*go2rtcPassFile))
 	}
+
+	var recSvc *recordingService
+	if *recordingConfig != "" {
+		svc, err := newRecordingService(*recordingConfig, *recordingDir, recordingCandidates, *recordingAllowAny,
+			*ffmpegPath, *go2rtcAddr, *go2rtcUser, *go2rtcPass)
+		if err != nil {
+			log.Fatalf("recording service: %v", err)
+		}
+		recSvc = svc
+	}
+
 	go2rtcProxy := newProxy(*go2rtcAddr, *go2rtcUser, *go2rtcPass, 0)
 	streamProxy := newProxy(*go2rtcAddr, *go2rtcUser, *go2rtcPass, -1)
 	// 流路径里有 /api/ws：直连的跨站握手在转发前就被挡掉（wsOriginGuard）。
@@ -656,12 +674,17 @@ func main() {
 	})
 
 	mux := http.NewServeMux()
+	if recSvc != nil {
+		recSvc.register(mux)
+	}
 	mux.HandleFunc("/__imi/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"ok": true, "service": "imi-gateway", "instance": *instanceID,
 			// 前端据此区分「局域网带密码网关」与安卓壳的 no-auth 网关
 			"auth": !*noAuth,
+			// 前端据此判断是否显示录像入口
+			"recording": recSvc != nil,
 			// 应用版本：fnOS / 浏览器没有 ?appVer 和安卓 UA，靠这里自报才能比对更新
 			"version": version,
 		})
@@ -769,4 +792,7 @@ func main() {
 	// 注意 /api/ws 这类被 hijack 的长连接不计入 Shutdown 的活跃请求，
 	// 视频流会随进程退出一起结束；这里不强求等它们自然断开。
 	<-shutdownDone
+	if recSvc != nil {
+		recSvc.close()
+	}
 }

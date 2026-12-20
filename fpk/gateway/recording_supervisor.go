@@ -748,6 +748,15 @@ func (m *recordingManager) snapshotLocked() ([]cameraStatus, int64, bool) {
 	return out, usage, m.diskLow
 }
 
+func (m *recordingManager) fullSnapshot() (cameras []cameraStatus, usage int64, diskLow bool, dir, dirLabel, dirError string, dirWritable bool, free, total uint64) {
+	m.call(func() {
+		cameras, usage, diskLow = m.snapshotLocked()
+		dir, dirLabel, dirError, dirWritable = m.effectiveDir, m.dirLabel, m.dirError, m.dirWritable
+		free, total = m.freeBytes, m.totalBytes
+	})
+	return
+}
+
 func (m *recordingManager) statusDetails() (dir, dirLabel, dirError string, dirWritable bool, free, total uint64, streamsError string) {
 	m.call(func() {
 		dir, dirLabel, dirError, dirWritable = m.effectiveDir, m.dirLabel, m.dirError, m.dirWritable
