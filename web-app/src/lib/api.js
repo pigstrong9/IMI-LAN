@@ -2,6 +2,17 @@
 import { timeoutSignal } from './utils.js';
 import { setGatewayVersion } from './runtimeVersion.js';
 
+// 最近一次 /__imi/health 快照（供 lib/recording.js 做能力判断，不额外发请求）。
+let lastGatewayHealth = null;
+
+export function gatewayCapability(name) {
+  return !!(lastGatewayHealth && lastGatewayHealth[name] === true);
+}
+
+export function gatewayHealthSnapshot() {
+  return lastGatewayHealth;
+}
+
 /** Detect fnOS gateway mode (gateway sets service=imi-gateway & auth=true). */
 export async function detectGatewayMode() {
   try {
@@ -9,13 +20,18 @@ export async function detectGatewayMode() {
       cache: 'no-store',
       signal: timeoutSignal(2500),
     });
-    if (!res.ok) return false;
+    if (!res.ok) {
+      lastGatewayHealth = null;
+      return false;
+    }
     const data = await res.json();
+    lastGatewayHealth = data;
     // Same response carries the app version; recording it here costs no extra
     // request and lets fnOS update checks work (see lib/runtimeVersion.js).
     setGatewayVersion(data?.version);
     return data?.service === 'imi-gateway' && data?.auth === true;
   } catch {
+    lastGatewayHealth = null;
     return false;
   }
 }

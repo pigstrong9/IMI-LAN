@@ -1413,6 +1413,71 @@ async function s_events() {
   record('云端事件页可关闭', await session.waitFor(`!document.querySelector('.event-page')`, 4000));
 }
 
+async function s_recording() {
+  await resetMock(true);
+  await api('/__mock/gateway?enabled=1');
+  await api('/__mock/recording?enabled=1');
+  await seed();
+  await openSettings();
+  const hasTab = await clickTab('录像');
+  record('网关录像模式显示录像 tab', hasTab === true);
+  await sleep(600);
+  const panelText = await js(`document.querySelector('[data-testid="recording-panel"]')?.textContent || ''`);
+  record('录像面板显示状态与存储位置', /录像中（1\/1 路）/.test(panelText) && /应用文件 · 录像/.test(panelText), panelText.slice(0, 90));
+  if (!hasTab) { await resetMock(true); return; }
+
+  const seq = await maxSeq();
+  await js(`(() => {
+    const p = document.querySelector('[data-testid="recording-panel"]');
+    const b = p && [...p.querySelectorAll('.seg button')].find((x) => x.textContent.trim() === '14 天');
+    if (!b) return false; b.click(); return true;
+  })()`);
+  await sleep(700);
+  const puts = (await logSince(seq)).filter((e) => e.method === 'PUT' && e.path === '/recording/settings');
+  record('修改保留天数提交 PUT', puts.length === 1 && /"retention_days":14/.test(puts[0].body || ''), puts[0]?.body || '');
+
+  const openedFiles = await js(`(() => {
+    const p = document.querySelector('[data-testid="recording-panel"]');
+    const b = p && [...p.querySelectorAll('button')].find((x) => x.textContent.includes('查看录像文件'));
+    if (!b) return false; b.click(); return true;
+  })()`);
+  record('点击查看录像文件', openedFiles === true);
+  record('录像文件抽屉打开', await session.waitFor(`!!document.querySelector('[data-testid="recording-drawer"]')`, 4000));
+  await sleep(600);
+  const rows = await js(`document.querySelectorAll('[data-testid="recording-drawer"] .rec-file-row').length`);
+  const chipGroups = await js(`[...document.querySelectorAll('[data-testid="recording-drawer"] .rec-chips')].map((c) => c.querySelectorAll('button').length)`);
+  record('录像文件按日期分组列出', rows === 2 && chipGroups[1] === 2, `rows=${rows} chips=${JSON.stringify(chipGroups)}`);
+  await session.screenshot(resolve(SHOTS, '13-recording.png'));
+
+  const seq2 = await maxSeq();
+  await js(`(() => {
+    const d = document.querySelector('[data-testid="recording-drawer"]');
+    const b = d && [...d.querySelectorAll('.rec-file-row button')].find((x) => x.textContent.trim() === '删除');
+    if (!b) return false; b.click(); return true;
+  })()`);
+  await session.waitFor(`!!document.querySelector('.confirm-card')`, 3000);
+  await js(`(() => {
+    const b = [...document.querySelectorAll('.confirm-card button')].find((x) => x.textContent.trim() === '确定');
+    if (!b) return false; b.click(); return true;
+  })()`);
+  await sleep(700);
+  const dels = (await logSince(seq2)).filter((e) => e.method === 'DELETE' && e.path === '/recording/file');
+  const rowsAfter = await js(`document.querySelectorAll('[data-testid="recording-drawer"] .rec-file-row').length`);
+  record('删除录像提交 DELETE 并刷新列表', dels.length === 1 && rowsAfter === 1, `dels=${dels.length} rows=${rowsAfter}`);
+  await js(`document.querySelector('[data-testid="recording-drawer"] [aria-label="关闭"]')?.click()`);
+  await sleep(300);
+
+  await api('/__mock/recording?enabled=0');
+  await api('/__mock/gateway?enabled=0');
+  await seed();
+  await openSettings();
+  const noTab = await clickTab('录像');
+  const tabLabels = await js(`[...document.querySelectorAll('[data-testid="settings-drawer"] [role="tab"]')].map((x) => x.textContent.trim())`);
+  record('非录像网关隐藏录像 tab', noTab === false && !tabLabels.includes('录像'), JSON.stringify(tabLabels));
+  await closeDialog();
+  await resetMock(true);
+}
+
 const ONLY = (process.env.VERIFY_ONLY || '').split(',').map((s) => s.trim()).filter(Boolean);
 const scenarios = [
   ['mount', s_mount],
@@ -1446,6 +1511,7 @@ const scenarios = [
   ['relogin', s_relogin],
   ['copy text', s_copy],
   ['gateway', s_gateway],
+  ['recording', s_recording],
   ['clear', s_clear],
   ['reimport', s_reimport],
   ['reimport applies rename', s_reimport_applies_rename],

@@ -41,11 +41,32 @@ function initialStreams() {
   };
 }
 
+function initialRecordingSettings() {
+  return {
+    enabled: false, dir: '', segment_secs: 300, retention_days: 7, max_bytes: 0,
+    cameras: { cam_1001: { enabled: true }, cam_1002: { enabled: false } },
+  };
+}
+
+function initialRecordingFiles() {
+  return {
+    cam_1001: [
+      { name: '20261220-230500.mp4', start: 1797782700, size: 8000000 },
+      { name: '20261220-230000.mp4', start: 1797782400, size: 9000000, duration: 300 },
+      { name: '20261219-100000.mp4', start: 1797693600, size: 7000000 },
+    ],
+    cam_1002: [],
+  };
+}
+
 const state = {
   streams: initialStreams(),
   rooms: true,
   roomMode: 'default',
   gateway: false,
+  recording: false,
+  recordingSettings: initialRecordingSettings(),
+  recordingFiles: initialRecordingFiles(),
   dual: false, // append the dual-lens fixture to /api/xiaomi sources
   user: true, // false: GET /api/xiaomi without id returns [] (reaches the login step)
   xiaomiFails: 0, // next N id-based /api/xiaomi GETs answer 500 (engine restart window)
@@ -58,6 +79,9 @@ function reset() {
   state.rooms = true;
   state.roomMode = 'default';
   state.gateway = false;
+  state.recording = false;
+  state.recordingSettings = initialRecordingSettings();
+  state.recordingFiles = initialRecordingFiles();
   state.dual = false;
   state.user = true;
   state.xiaomiFails = 0;
@@ -158,6 +182,11 @@ function startWeb() {
           return send(res, 200, 'application/json', JSON.stringify({ renamed: hit, to }));
         }
         if (p === '/__mock/gateway') { state.gateway = url.searchParams.get('enabled') !== '0'; return send(res, 200, 'application/json', JSON.stringify({ gateway: state.gateway })); }
+        if (p === '/__mock/recording') {
+          state.recording = url.searchParams.get('enabled') !== '0';
+          state.recordingSettings.enabled = state.recording;
+          return send(res, 200, 'application/json', JSON.stringify({ recording: state.recording }));
+        }
         if (p === '/__mock/user') { state.user = url.searchParams.get('enabled') !== '0'; return send(res, 200, 'application/json', JSON.stringify({ enabled: state.user })); }
         if (p === '/__mock/dual') {
           state.dual = url.searchParams.get('enabled') !== '0';
@@ -170,6 +199,85 @@ function startWeb() {
         if (p === '/__mock/log') return send(res, 200, 'application/json', JSON.stringify(state.log));
         if (p === '/__mock/clear') { state.log = []; return send(res, 200, 'application/json', '{"ok":true}'); }
         return send(res, 404, 'application/json', '{"ok":false}');
+      }
+      if (p.startsWith('/recording/')) {
+        if (p === '/recording/status' && req.method === 'GET') {
+          logRequest('engine', req, url);
+          const st = state.recordingSettings;
+          const cams = ['cam_1001', 'cam_1002'].map((name) => {
+            const enabled = !!st.cameras?.[name]?.enabled;
+            const on = state.recording && enabled;
+            return {
+              name, enabled, state: on ? 'recording' : (enabled ? 'idle' : 'disabled'),
+              since: '2026-12-20T23:00:00+08:00', last_error: '', restarts: 0,
+              active_file: on ? '20261220-231500.mp4' : '',
+            };
+          });
+          return send(res, 200, 'application/json', JSON.stringify({
+            available: true, ffmpeg_version: 'ffmpeg version verify', ffmpeg_error: '',
+            enabled: state.recording,
+            dir: '/vol1/@appshare/imi-lan/recordings', dir_label: '应用文件 · 录像',
+            dirs: [{ path: '/vol1/@appshare/imi-lan/recordings', label: '应用文件 · 录像' }],
+            dir_writable: true, dir_error: '',
+            free_bytes: 50 * 1024 ** 3, total_bytes: 100 * 1024 ** 3,
+            usage_bytes: 12 * 1024 ** 2, disk_low: false,
+            cameras: cams, allow_any_dir: false,
+          }));
+        }
+        if (p === '/recording/settings' && req.method === 'GET') {
+          logRequest('engine', req, url);
+          return send(res, 200, 'application/json', JSON.stringify({
+            ...state.recordingSettings,
+            enabled: state.recording,
+            candidates: [{ path: '/vol1/@appshare/imi-lan/recordings', label: '应用文件 · 录像' }],
+            effective_dir: '/vol1/@appshare/imi-lan/recordings',
+            dir_label: '应用文件 · 录像', allow_any_dir: false,
+          }));
+        }
+        if (p === '/recording/settings' && req.method === 'PUT') {
+          let body = '';
+          req.on('data', (c) => { body += c; });
+          req.on('end', () => {
+            let patch = {};
+            try { patch = JSON.parse(body || '{}'); } catch { patch = {}; }
+            if (typeof patch.enabled === 'boolean') {
+              state.recording = patch.enabled;
+              state.recordingSettings.enabled = patch.enabled;
+            }
+            for (const k of ['dir', 'segment_secs', 'retention_days', 'max_bytes']) {
+              if (patch[k] !== undefined) state.recordingSettings[k] = patch[k];
+            }
+            if (patch.cameras && typeof patch.cameras === 'object') {
+              for (const [name, v] of Object.entries(patch.cameras)) {
+                const enabled = typeof v === 'boolean' ? v : !!v?.enabled;
+                state.recordingSettings.cameras = { ...state.recordingSettings.cameras, [name]: { enabled } };
+              }
+            }
+            state.log.push({ seq: ++logSeq, t: Date.now(), source: 'engine', method: 'PUT', path: p, query: url.search, body });
+            send(res, 200, 'application/json', '{"ok":true}');
+          });
+          return;
+        }
+        if (p === '/recording/files' && req.method === 'GET') {
+          logRequest('engine', req, url);
+          const cam = url.searchParams.get('camera') || '';
+          const files = (state.recordingFiles[cam] || []).slice();
+          return send(res, 200, 'application/json', JSON.stringify({ camera: cam, files }));
+        }
+        if (p === '/recording/file') {
+          if (req.method === 'DELETE') {
+            const cam = url.searchParams.get('camera') || '';
+            const name = url.searchParams.get('name') || '';
+            state.log.push({ seq: ++logSeq, t: Date.now(), source: 'engine', method: 'DELETE', path: p, query: url.search, body: '' });
+            state.recordingFiles[cam] = (state.recordingFiles[cam] || []).filter((f) => f.name !== name);
+            res.writeHead(204, { 'Cache-Control': 'no-store' });
+            res.end();
+            return;
+          }
+          logRequest('engine', req, url);
+          return send(res, 200, 'video/mp4', Buffer.alloc(0));
+        }
+        return send(res, 404, 'application/json', '{"error":"not found"}');
       }
       if (p === '/api') return send(res, 200, 'application/json', JSON.stringify({ version: '1.10.0-verify' }));
       if (p === '/api/config') return send(res, 200, 'text/yaml; charset=utf-8', configText());
@@ -254,7 +362,7 @@ function startWeb() {
       }
       if (p === '/__imi/health') {
         logRequest('engine', req, url);
-        return send(res, 200, 'application/json', JSON.stringify({ ok: true, service: state.gateway ? 'imi-gateway' : 'go2rtc', auth: state.gateway }));
+        return send(res, 200, 'application/json', JSON.stringify({ ok: true, service: state.gateway ? 'imi-gateway' : 'go2rtc', auth: state.gateway, recording: state.recording }));
       }
       if (p === '/__imi/logout') { logRequest('engine', req, url); return send(res, 200, 'application/json', '{"ok":true}'); }
       if (p === '/ptz') { logRequest('engine', req, url); return send(res, 200, 'application/json', '{"ok":true}'); }

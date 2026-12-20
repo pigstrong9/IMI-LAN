@@ -2,6 +2,7 @@ import React, { Suspense, lazy } from 'react';
 import { Button, Card, Chip } from '@heroui/react';
 import Dashboard from './components/Dashboard.jsx';
 import './components/dashboard.css';
+import './components/recording.css';
 import './components/viewer.css';
 import './components/tv.css';
 import { AppProvider, useApp } from './state/AppContext.jsx';

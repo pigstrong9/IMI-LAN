@@ -1,0 +1,235 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { Button, Switch } from '@heroui/react';
+import { useApp } from '../state/AppContext.jsx';
+import { formatBytes } from '../lib/storage.js';
+import {
+  fetchRecordingSettings,
+  fetchRecordingStatus,
+  recordingStateText,
+  saveRecordingSettings,
+} from '../lib/recording.js';
+
+const SEG_OPTIONS = [[60, '1 分钟'], [300, '5 分钟'], [600, '10 分钟'], [1800, '30 分钟']];
+const RET_OPTIONS = [[1, '1 天'], [3, '3 天'], [7, '7 天'], [14, '14 天'], [30, '30 天']];
+const CAP_OPTIONS = [[0, '不限'], [10, '10 GB'], [50, '50 GB'], [100, '100 GB'], [200, '200 GB']];
+const GIB = 1024 ** 3;
+
+function Toggle({ label, checked, onChange, disabled = false }) {
+  return (
+    <Switch size="sm" isSelected={!!checked} isDisabled={disabled} onChange={onChange} aria-label={label}>
+      <Switch.Content>
+        <Switch.Control>
+          <Switch.Thumb />
+        </Switch.Control>
+      </Switch.Content>
+    </Switch>
+  );
+}
+
+function Seg({ value, options, onChange, label, disabled = false }) {
+  return (
+    <div className="seg" role="group" aria-label={label}>
+      {options.map(([v, text]) => (
+        <button key={String(v)} type="button" disabled={disabled} className={value === v ? 'on' : ''}
+          onClick={() => onChange(v)}>{text}</button>
+      ))}
+    </div>
+  );
+}
+
+function lastSeg(p) {
+  return String(p || '').split(/[\\/]/).filter(Boolean).pop() || p || '';
+}
+
+export default function RecordingPanel({ support, onOpenFiles }) {
+  const { toast } = useApp();
+  const [status, setStatus] = useState(null);
+  const [settings, setSettings] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  const reload = useCallback(async (quiet = false) => {
+    try {
+      const [st, se] = await Promise.all([
+        fetchRecordingStatus(support),
+        fetchRecordingSettings(support),
+      ]);
+      setStatus(st);
+      setSettings(se);
+      setError('');
+    } catch (e) {
+      if (!quiet) setError(e?.message || '读取录像状态失败');
+    }
+  }, [support]);
+
+  useEffect(() => {
+    let off = false;
+    const load = async (quiet = false) => {
+      try {
+        const [st, se] = await Promise.all([
+          fetchRecordingStatus(support),
+          fetchRecordingSettings(support),
+        ]);
+        if (off) return;
+        setStatus(st);
+        setSettings(se);
+        setError('');
+      } catch (e) {
+        if (!off && !quiet) setError(e?.message || '读取录像状态失败');
+      }
+    };
+    load();
+    const timer = setInterval(() => {
+      if (document.visibilityState === 'visible') load(true);
+    }, 15000);
+    return () => { off = true; clearInterval(timer); };
+  }, [support]);
+
+  const apply = useCallback(async (patch) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await saveRecordingSettings(support, patch);
+      toast('已保存');
+      await reload(true);
+    } catch (e) {
+      toast(e?.message || '保存失败', true);
+    } finally {
+      setBusy(false);
+    }
+  }, [busy, reload, support, toast]);
+
+  const pickDesktopDir = useCallback(async () => {
+    const api = window.imiDesktopRecording;
+    if (!api?.pickDir) return;
+    try {
+      const dir = await api.pickDir();
+      if (dir) await apply({ dir });
+    } catch (e) {
+      toast(e?.message || '选择文件夹失败', true);
+    }
+  }, [apply, toast]);
+
+  if (error && !status) {
+    return (
+      <div className="rec-panel">
+        <p className="rec-error">{error}</p>
+        <Button size="sm" variant="outline" onPress={() => reload()}>重试</Button>
+      </div>
+    );
+  }
+  if (!status || !settings) {
+    return <div className="rec-panel"><p className="set-hint">正在读取录像状态…</p></div>;
+  }
+
+  const s = settings;
+  const dirs = status.dirs || s.candidates || [];
+  const currentDir = status.dir || s.effective_dir || '';
+  const enabledCameras = (status.cameras || []).filter((c) => c.enabled).length;
+  const capGb = Math.round((Number(s.max_bytes) || 0) / GIB);
+  const capValue = CAP_OPTIONS.some(([v]) => v === capGb) ? capGb : null;
+
+  return (
+    <div className="rec-panel" data-testid="recording-panel">
+      <section className="set-sec">
+        <label className="set-label">状态</label>
+        <div className="rec-status">
+          <b className={status.enabled && status.dir_writable && !status.disk_low ? 'rec-ok' : ''}>{recordingStateText(status)}</b>
+          {error && <span className="rec-error">{error}</span>}
+          {status.ffmpeg_version && <span className="rec-meta">{status.ffmpeg_version}</span>}
+          {status.ffmpeg_error && <span className="rec-error">{status.ffmpeg_error}</span>}
+          <span className="rec-meta">
+            已用 {formatBytes(status.usage_bytes)} · 剩余 {formatBytes(status.free_bytes)}
+            {status.total_bytes ? ` / 共 ${formatBytes(status.total_bytes)}` : ''}
+          </span>
+          {status.dir_error && <span className="rec-error">{status.dir_error}</span>}
+        </div>
+      </section>
+
+      <section className="set-sec">
+        <div className="settings-row">
+          <span>启用连续录像</span>
+          <Toggle label="启用连续录像" checked={s.enabled} disabled={busy}
+            onChange={(v) => apply({ enabled: !!v })} />
+        </div>
+        <p className="set-hint">开启后，选中的摄像头会持续分段录制并保存到所选目录；关闭后立即停止。</p>
+      </section>
+
+      <section className="set-sec">
+        <label className="set-label">保存位置</label>
+        {support.desktop ? (
+          <div className="rec-dir-desktop">
+            <span className="rec-meta rec-dir-path">{currentDir || '未设置'}</span>
+            {window.imiDesktopRecording?.pickDir && (
+              <Button size="sm" variant="outline" isDisabled={busy} onPress={pickDesktopDir}>选择文件夹…</Button>
+            )}
+          </div>
+        ) : dirs.length === 0 ? (
+          <p className="rec-error">没有可用的录像目录（需要应用设置里授权目录，或系统创建应用共享目录）。</p>
+        ) : (
+          <div className="rec-dirs" role="group" aria-label="保存位置">
+            {dirs.map((d) => (
+              <button key={d.path} type="button" disabled={busy}
+                className={`rec-dir-btn${currentDir === d.path ? ' on' : ''}`}
+                onClick={() => apply({ dir: d.path })}>
+                <b>{d.label}</b>
+                <span>{lastSeg(d.path)}</span>
+              </button>
+            ))}
+          </div>
+        )}
+        <p className="set-hint">
+          {support.desktop
+            ? '录像仅在应用运行时进行；默认保存在系统「视频/影片」目录下的 IMI-LAN 文件夹。'
+            : '「应用文件 · 录像」位于飞牛「文件管理 → 应用文件」，可在其他设备直接查看与下载；如需放到已有共享文件夹，请在飞牛应用设置里授权该目录后回到此处选择。'}
+        </p>
+      </section>
+
+      <section className="set-sec">
+        <div className="settings-row">
+          <span>分片时长</span>
+          <Seg label="分片时长" disabled={busy} value={s.segment_secs} options={SEG_OPTIONS}
+            onChange={(v) => apply({ segment_secs: v })} />
+        </div>
+        <div className="settings-row">
+          <span>保留时间</span>
+          <Seg label="保留时间" disabled={busy} value={s.retention_days} options={RET_OPTIONS}
+            onChange={(v) => apply({ retention_days: v })} />
+        </div>
+        <div className="settings-row">
+          <span>容量上限</span>
+          <Seg label="容量上限" disabled={busy} value={capValue ?? -1} options={CAP_OPTIONS}
+            onChange={(v) => apply({ max_bytes: v * GIB })} />
+        </div>
+        <p className="set-hint">
+          超过保留时间或容量上限的最旧分片会被自动清理（正在写入的分片不删）；磁盘剩余空间低于 1 GB 时会自动暂停录像。
+        </p>
+      </section>
+
+      <section className="set-sec">
+        <label className="set-label">摄像头（{enabledCameras}/{status.cameras?.length || 0} 路已启用）</label>
+        {(!status.cameras || status.cameras.length === 0) ? (
+          <p className="set-hint">还没有检测到可录制的摄像头流。</p>
+        ) : (
+          <div className="settings-list">
+            {status.cameras.map((c) => (
+              <div className="settings-row rec-cam-row" key={c.name}>
+                <div className="rec-cam-info">
+                  <b>{c.name}</b>
+                  <span className="rec-meta">{c.state === 'recording' ? '录制中' : c.last_error || (c.enabled ? '等待中' : '未启用')}</span>
+                </div>
+                <Toggle label={`录制 ${c.name}`} checked={c.enabled} disabled={busy}
+                  onChange={(v) => apply({ cameras: { [c.name]: !!v } })} />
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <div className="settings-actions">
+        <Button size="sm" variant="outline" onPress={onOpenFiles}>查看录像文件</Button>
+        <Button size="sm" variant="ghost" isDisabled={busy} onPress={() => reload()}>刷新状态</Button>
+      </div>
+    </div>
+  );
+}

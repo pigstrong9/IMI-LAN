@@ -13,6 +13,8 @@ import { formatBytes } from '../lib/storage.js';
 import { THEME_ORDER } from '../lib/theme.js';
 import { useFocusTrap } from '../state/useAppFeatures.js';
 import { LAYOUT_ICONS, IconRefresh } from './Icons.jsx';
+import RecordingPanel from './RecordingPanel.jsx';
+import { recordingSupport } from '../lib/recording.js';
 import { LAYOUT_KEYS, LAYOUT_LABELS } from '../lib/layout.js';
 
 const TABS = [
@@ -97,9 +99,11 @@ function NativeUpdateControl({ st }) {
   return <button type="button" className="link-btn" onClick={() => nativeCheck(true)}>点击检查</button>;
 }
 
-export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, onQuality, onTranscode, transcodeOn, onCheckUpdate, onRelogin, updateInfo }) {
+export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, onQuality, onTranscode, transcodeOn, onCheckUpdate, onRelogin, updateInfo, onOpenRecording }) {
   const { state, dispatch, applyTheme, toast } = useApp();
   const [tab, setTab] = useState(state.settings.setTab || 'display');
+  const recording = recordingSupport();
+  const tabs = recording ? [...TABS.slice(0, 3), { key: 'recording', label: '录像' }, TABS[3]] : TABS;
   const s = state.settings;
   const patch = (p) => dispatch({ type: 'settings', patch: p });
   const [pwd, setPwd] = useState({ cur: '', next: '', confirm: '', busy: false });
@@ -194,7 +198,7 @@ export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, o
           <Button isIconOnly variant="ghost" size="sm" aria-label="关闭" onPress={onClose}>✕</Button>
         </div>
         <div className="set-tabs" role="tablist">
-          {TABS.map((t) => (
+          {tabs.map((t) => (
             <button key={t.key} type="button" role="tab" aria-selected={tab === t.key}
               className={tab === t.key ? 'on' : ''} onClick={() => { setTab(t.key); patch({ setTab: t.key }); }}>
               {t.label}
@@ -325,6 +329,10 @@ export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, o
               </div>
             </div>
           </>}
+
+          {tab === 'recording' && recording && (
+            <RecordingPanel support={recording} onOpenFiles={onOpenRecording} />
+          )}
 
           {tab === 'more' && <>
             <div className="settings-list">
