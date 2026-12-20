@@ -32,6 +32,16 @@ GO2RTC_VERSION = "1.10.0"
 GO2RTC_URL = f"https://github.com/AlexxIT/go2rtc/archive/refs/tags/v{GO2RTC_VERSION}.tar.gz"
 GO2RTC_SHA256 = "b4b3dad1c46df3e470e12a73d02a0bfab1b7e90a6000081c17960faa4fdf8fb0"
 
+# ffmpeg 固定日期 autobuild 的 LGPL 静态构建（录像封装与可选转码兜底）。
+# 不得换成 GPL 构建；verify_ffmpeg() 会拒绝 --enable-gpl / --enable-nonfree。
+FFMPEG_VERSION = "N-130365-g34cdb7c1ee"
+FFMPEG_URL = (
+    "https://github.com/BtbN/FFmpeg-Builds/releases/download/"
+    "autobuild-2026-12-20-12-53/"
+    "ffmpeg-N-130365-g34cdb7c1ee-linux64-lgpl.tar.xz"
+)
+FFMPEG_SHA256 = "b4841a740445c833dcf8ed5238f4d878feff220601c5be820ed10d3052415f8d"
+
 ROOT = Path(__file__).resolve().parent.parent
 FPK = ROOT / "fpk"
 BUILD = FPK / ".build"
@@ -109,6 +119,93 @@ def extract_source(src_tar: Path) -> Path:
     if len(roots) != 1:
         die(f"unexpected go2rtc archive layout: {roots}")
     return roots[0]
+
+
+def download_ffmpeg() -> Path:
+    cache = BUILD / "cache"
+    cache.mkdir(parents=True, exist_ok=True)
+    target = cache / f"ffmpeg-{FFMPEG_VERSION}-linux64-lgpl.tar.xz"
+    if not target.exists() or sha256_file(target) != FFMPEG_SHA256:
+        info(f"downloading ffmpeg {FFMPEG_VERSION} (linux64-lgpl)")
+        tmp = target.with_suffix(".part")
+        with urllib.request.urlopen(FFMPEG_URL, timeout=300) as res, tmp.open("wb") as f:
+            shutil.copyfileobj(res, f)
+        got = sha256_file(tmp)
+        if got != FFMPEG_SHA256:
+            tmp.unlink(missing_ok=True)
+            die(f"ffmpeg archive sha256 mismatch: {got}")
+        tmp.replace(target)
+    return target
+
+
+def extract_ffmpeg(tar_path: Path) -> tuple[Path, Path]:
+    """从固定的 LGPL 归档中只取出 bin/ffmpeg 与 LICENSE.txt。"""
+    dest = BUILD / f"ffmpeg-{FFMPEG_VERSION}"
+    binary = dest / "ffmpeg"
+    license_file = dest / "LICENSE.txt"
+    if not (binary.is_file() and license_file.is_file()):
+        shutil.rmtree(dest, ignore_errors=True)
+        dest.mkdir(parents=True)
+        wanted = {
+            "bin/ffmpeg": binary,
+            "LICENSE.txt": license_file,
+        }
+        found: set[str] = set()
+        with tarfile.open(tar_path, "r:xz") as tf:
+            for m in tf.getmembers():
+                parts = Path(m.name).parts
+                if m.name.startswith("/") or ".." in parts:
+                    die(f"unsafe ffmpeg tar member: {m.name}")
+                if m.issym() or m.islnk():
+                    die(f"unsafe ffmpeg tar member (link): {m.name}")
+                if not m.isfile():
+                    continue
+                for suffix, out in wanted.items():
+                    if m.name.endswith("/" + suffix):
+                        with tf.extractfile(m) as src, out.open("wb") as dst:
+                            shutil.copyfileobj(src, dst)
+                        found.add(suffix)
+        missing = sorted(set(wanted) - found)
+        if missing:
+            die(f"ffmpeg archive missing: {missing}")
+        binary.chmod(0o755)
+    verify_ffmpeg(binary)
+    return binary, license_file
+
+
+def verify_ffmpeg(path: Path) -> None:
+    """校验 x86_64 ELF、非 GPL 配置；Linux 宿主上实测所需格式/协议能力。"""
+    if elf_machine(path) != 62:
+        die(f"{path} is not x86_64")
+    data = path.read_bytes()
+    for banned in (b"--enable-gpl", b"--enable-nonfree"):
+        if banned in data:
+            die(f"refusing non-LGPL ffmpeg build ({banned.decode()}) in {path}")
+    if not sys.platform.startswith("linux"):
+        info(f"skip ffmpeg runtime verification on {sys.platform} "
+             f"(ELF + license config check only)")
+        return
+
+    def run(*args: str) -> str:
+        res = subprocess.run([str(path), "-hide_banner", *args],
+                             capture_output=True, text=True, timeout=30)
+        if res.returncode != 0:
+            die(f"ffmpeg {' '.join(args)} failed: {res.stderr[-500:]}")
+        return res.stdout + res.stderr
+
+    ver = run("-version")
+    first = ver.splitlines()[0] if ver.splitlines() else ""
+    if "ffmpeg version" not in first.lower():
+        die(f"unexpected ffmpeg -version output: {first!r}")
+    if " rtsp" not in run("-demuxers"):
+        die("bundled ffmpeg lacks rtsp demuxer")
+    muxers = run("-muxers")
+    for need in (" mp4", " segment"):
+        if need not in muxers:
+            die(f"bundled ffmpeg lacks muxer:{need.strip()}")
+    if " tcp" not in run("-protocols"):
+        die("bundled ffmpeg lacks tcp protocol")
+    info(f"ffmpeg verification ok: {first}")
 
 
 PATCH_ORDER = [
@@ -247,7 +344,8 @@ def copy_tree(src: Path, dst: Path) -> None:
             shutil.copy2(p, target)
 
 
-def stage_app(engine: Path, gateway: Path, ffmpeg: Path | None) -> Path:
+def stage_app(engine: Path, gateway: Path, ffmpeg: Path | None,
+              ffmpeg_license: Path | None = None) -> Path:
     stage = BUILD / "stage"
     if stage.exists():
         shutil.rmtree(stage)
@@ -264,6 +362,8 @@ def stage_app(engine: Path, gateway: Path, ffmpeg: Path | None) -> Path:
     if ffmpeg is not None:
         (app / "bin").mkdir()
         shutil.copy2(ffmpeg, app / "bin" / "ffmpeg")
+        if ffmpeg_license is not None:
+            shutil.copy2(ffmpeg_license, app / "bin" / "ffmpeg.LICENSE.txt")
         info(f"bundled ffmpeg: {ffmpeg}")
     return app
 
@@ -406,7 +506,8 @@ def elf_machine(path: Path) -> int:
     return struct.unpack_from("<H", head, 18)[0]
 
 
-def verify(fpk_path: Path, version: str, changelog: str) -> None:
+def verify(fpk_path: Path, version: str, changelog: str,
+           expect_ffmpeg: bool = True) -> None:
     info("verifying package")
     with tarfile.open(fpk_path, "r:gz") as tf:
         names = set(tf.getnames())
@@ -429,12 +530,15 @@ def verify(fpk_path: Path, version: str, changelog: str) -> None:
 
     with tarfile.open(fileobj=io.BytesIO(payload), mode="r:gz") as tf:
         names = set(tf.getnames())
-        for need in ("server/go2rtc", "server/imi-gateway", "server/qr-login.js",
-                     "www/index.html", "www/app.js", "ui/config"):
+        need_bins = ("server/go2rtc", "server/imi-gateway", "server/qr-login.js",
+                     "www/index.html", "www/app.js", "ui/config")
+        if expect_ffmpeg:
+            need_bins = need_bins + ("bin/ffmpeg",)
+        for need in need_bins:
             if need not in names:
                 die(f"missing {need} in app.tgz")
         for p in tf.getmembers():
-            if p.name in ("server/go2rtc", "server/imi-gateway"):
+            if p.name in ("server/go2rtc", "server/imi-gateway", "bin/ffmpeg"):
                 if elf_machine_from_member(tf, p) != 62:
                     die(f"{p.name} is not x86_64")
     info("verification ok")
@@ -454,12 +558,17 @@ def main() -> None:
                     help="Go executable (default: $GO or go in PATH)")
     ap.add_argument("--version", default=None, help="override manifest version")
     ap.add_argument("--ffmpeg", default=None,
-                    help="optional Linux ffmpeg binary to bundle for transcoding")
+                    help="override Linux ffmpeg binary to bundle (default: pinned LGPL build)")
+    ap.add_argument("--no-ffmpeg", action="store_true",
+                    help="debug only: do not bundle ffmpeg (recording disabled)")
     ap.add_argument("--prepare-only", action="store_true",
                     help="only download/extract/apply patches, then exit (for go test)")
     ap.add_argument("--reuse-source", action="store_true",
                     help="skip extract/patch and compile the already prepared source tree")
     args = ap.parse_args()
+
+    if args.no_ffmpeg and args.ffmpeg:
+        die("--ffmpeg and --no-ffmpeg are mutually exclusive")
 
     go = shutil.which(args.go) if not Path(args.go).is_file() else args.go
     if not go:
@@ -498,13 +607,22 @@ def main() -> None:
     if elf_machine(engine) != 62 or elf_machine(gateway) != 62:
         die("compiled binary is not x86_64")
 
-    ffmpeg = Path(args.ffmpeg).resolve() if args.ffmpeg else None
-    if ffmpeg is not None and not ffmpeg.is_file():
-        die(f"ffmpeg not found: {ffmpeg}")
+    ffmpeg: Path | None = None
+    ffmpeg_license: Path | None = None
+    if not args.no_ffmpeg:
+        if args.ffmpeg:
+            ffmpeg = Path(args.ffmpeg).resolve()
+            if not ffmpeg.is_file():
+                die(f"ffmpeg not found: {ffmpeg}")
+            verify_ffmpeg(ffmpeg)
+        else:
+            ffmpeg, ffmpeg_license = extract_ffmpeg(download_ffmpeg())
+    else:
+        info("warning: --no-ffmpeg set; package will not include recording ffmpeg")
 
     changelog = changelog_for_version(version)
     info(f"changelog ({len(changelog)} chars): {changelog[:60]}...")
-    app = stage_app(engine, gateway, ffmpeg)
+    app = stage_app(engine, gateway, ffmpeg, ffmpeg_license)
     payload = app_tgz(app)
     entries = outer_entries(version, payload, changelog)
 
@@ -513,7 +631,7 @@ def main() -> None:
     digest = sha256_file(out)
     (out.with_suffix(out.suffix + ".sha256")).write_text(
         f"{digest}  {out.name}\n", encoding="utf-8")
-    verify(out, version, changelog)
+    verify(out, version, changelog, expect_ffmpeg=not args.no_ffmpeg)
     info(f"built {out} ({out.stat().st_size / 1024 / 1024:.1f} MB)")
     info(f"sha256 {digest}")
 

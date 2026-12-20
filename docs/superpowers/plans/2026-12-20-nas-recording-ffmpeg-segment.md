@@ -249,6 +249,8 @@ $TRIM_PKGETC/recording.json            # 设置，0600，tmp+rename 原子写
 - 2026-12-20 v1：方案 A 初稿（假定可手填 `/vol` 路径、仅 fnOS）。
 - 2026-12-20 v2（本版）：按飞牛应用开放平台文档修订存储与权限模型——新增 `data-share` 共享目录声明作为默认录像位置，只允许候选目录（`TRIM_DATA_SHARE_PATHS` / `TRIM_DATA_ACCESSIBLE_PATHS` / `TRIM_PKGVAR/recordings`）；新增 Part B Windows/macOS 桌面端适配（回环 `-recording-only` 侧车、桌面 ffmpeg 分发、跨平台子进程收尾），明确安卓不做。待执行。
 - 2026-12-20 v3：用户确认范围收敛——**第一步只做连续录像**；「画面变动才录像（移动侦测事件录制）」功能上线后再单独立项/补充计划（设计要点已记录在 §9；当前设置结构预留按路扩展空间，本计划不实现、不提前在 UI/文档承诺）。Task 1–14 范围不变，待执行。
+- 2026-12-20 执行（分支 `feat/nas-recording`）：
+  - Task 1（部分完成）：选用 BtbN `autobuild-2026-12-20-12-53` 的 linux64 LGPL 归档（`N-130365-g34cdb7c1ee`，SHA256 `b4841a74…` 已实测匹配；解出 ffmpeg 147MB，fpk 从 11.4MB 增至 70.4MB）。二进制配置为 `--enable-version3`、无 `--enable-gpl`/`--enable-nonfree`、`--disable-libx264/--disable-libx265` → **LGPL-3.0-or-later**；`fpk/build.py` 已加默认打包、SHA 校验、ELF/禁用标志检查、`--ffmpeg` 覆盖、`--no-ffmpeg` 调试；`--reuse-source` 打包验证通过（含 `bin/ffmpeg` + `bin/ffmpeg.LICENSE.txt`）。Windows 宿主跳过 Linux runtime 能力检查（log 注明）；**待办：Linux 环境/CI 自动执行 `-version/-demuxers/-muxers/-protocols` 检查；真机/g0162rtc 环境实测 RTSP 拉流与转码开启时是否命中转码源**（见 Task 1 Step 1 后半）。附带发现：go2rtc 转码默认依赖 libx264，而 LGPL 构建禁用 libx264/x265；开启 `ffmpeg:` 转码兜底时需实测或文档说明。`THIRD_PARTY_NOTICES.md` 已更新；`AGENTS.md` 本机已改但该文件被 `.gitignore` 忽略不入库。
 
 ---
 
@@ -265,7 +267,7 @@ $TRIM_PKGETC/recording.json            # 设置，0600，tmp+rename 原子写
 - Produces: `verify_ffmpeg(path: Path) -> None`（x86_64 ELF；Linux 宿主执行 `-version` / `-demuxers` / `-muxers` / `-protocols` 校验）
 - Produces: `--no-ffmpeg`（仅本地调试）
 
-- [ ] **Step 1: 选定并实测 Linux x64 LGPL 构建（结论写回进展记录）**
+- [ ] **Step 1: 选定并实测 Linux x64 LGPL 构建（结论写回进展记录）** — 资产选定/SHA/非 GPL 配置已在 Windows 侧核对（见进展记录）；**剩余**：Linux runtime 能力检查（CI fpk job 自动执行）与该验证（a）RTSP 拉流 /（b）转码开启时实际 producer。
 
 下载带日期 tag 的 BtbN LGPL 归档（`linux64-lgpl`，不要用 rolling latest），记录版本 / URL / SHA256 写入 `fpk/build.py`。在 Linux 环境执行：
 
@@ -278,8 +280,8 @@ $TRIM_PKGETC/recording.json            # 设置，0600，tmp+rename 原子写
 
 Expected：version 行可解析；configuration 无 `--enable-gpl`；`rtsp`、`mp4`、`segment`、`tcp` 均存在。另在真机 / 有 go2rtc 环境验证：(a) `ffmpeg -rtsp_transport tcp -i rtsp://127.0.0.1:8554/<name> -t 5 -map 0:v:0 -c copy -f null -` 出视频；(b) 直播开启服务端转码（`/api/streams` 有两条 producer）时该命令拿到原码流还是转码流 → 决定 §2 是否启用退路 ①/②。
 
-- [ ] **Step 2: 实现 ffmpeg 获取与校验**（缓存 `fpk/.build/ffmpeg-<ver>/`；SHA 不符 `die`；宿主 Linux 才执行能力检查，其他平台打印 skip；`verify()` 在未 `--no-ffmpeg` 时要求 `bin/ffmpeg` 存在；`stage_app` 照旧复制到 `app/bin/ffmpeg`）
-- [ ] **Step 3: 验证构建**
+- [x] **Step 2: 实现 ffmpeg 获取与校验**（缓存 `fpk/.build/ffmpeg-<ver>/`；SHA 不符 `die`；宿主 Linux 才执行能力检查，其他平台打印 skip；`verify()` 在未 `--no-ffmpeg` 时要求 `bin/ffmpeg` 存在；`stage_app` 照旧复制到 `app/bin/ffmpeg`；另把归档内 `LICENSE.txt` 作为 `app/bin/ffmpeg.LICENSE.txt` 随包）
+- [x] **Step 3: 验证构建**（已实测：默认构建 `--reuse-source` → 70.4MB 含 ffmpeg，SHA256 `53330f48…`；`--no-ffmpeg` → 11.4MB；互斥报错生效；`scripts/check-versions.py` 全绿）
 
 ```bash
 python fpk/build.py --go .tmp-debug/go-portable/go/bin/go.exe --no-ffmpeg
@@ -289,11 +291,11 @@ python scripts/check-versions.py
 
 Expected：前者打印 ffmpeg 跳过 warning；后者产物含 `bin/ffmpeg`；版本检查退出码 0。
 
-- [ ] **Step 4: 合规文档** — `THIRD_PARTY_NOTICES.md` 增加 ffmpeg（LGPL v2.1+，来源构建、对应源码地址、作为独立可执行文件随包分发、未启用 GPL 组件）；`AGENTS.md` 注明 fnOS fpk 随包附带 LGPL ffmpeg，仅用于录像封装。
-- [ ] **Step 5: Commit**
+- [x] **Step 4: 合规文档** — `THIRD_PARTY_NOTICES.md` 增加 ffmpeg（**实测为 LGPL-3.0-or-later**：`--enable-version3` 且无 GPL/nonfree、禁用 libx264/x265；来源构建、源码提交链接、独立进程调用、随包 `LICENSE.txt`）；`AGENTS.md` 注明 fnOS fpk 随包附带 LGPL ffmpeg、默认/覆盖/禁用参数（该文件被 gitignore，本地已改）。
+- [x] **Step 5: Commit**（已完成，见分支 `feat/nas-recording`；`AGENTS.md` 被 gitignore 不入库）
 
 ```bash
-git add fpk/build.py THIRD_PARTY_NOTICES.md AGENTS.md
+git add fpk/build.py THIRD_PARTY_NOTICES.md
 git commit -m "build(fpk): bundle pinned LGPL ffmpeg for NAS recording"
 ```
 
