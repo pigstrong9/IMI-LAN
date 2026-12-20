@@ -254,6 +254,13 @@ $TRIM_PKGETC/recording.json            # 设置，0600，tmp+rename 原子写
   - Task 2 完成（`9e1eb7e`）：`recording_settings.go` + 测试（13 个用例/子用例）——默认值、校验、损坏备份、0600 原子写、`parseEnvCandidates`（`filepath.SplitList` 兼容 Linux 冒号与 Windows 分号、跳过不存在/重复、标签区分应用文件/已授权/应用数据）、`resolveSettingsDir`（fnOS 仅候选集合；桌面 `allowedAnyDir` 黑名单；写探测）；`go test` 全绿。
   - Task 3 完成（`d9ecd5e`）：`recording_files.go` + 测试——分片命名解析、倒序列表、`prunableSegments`（保留天数 + 全局容量参数、永不删 active/未来分片、最旧优先）、`dirUsageBytes`、`segmentFilePath` 白名单+符号链接拒绝；`go test` 全绿。
   - 备注：Task 3 的 `recordingSegment` 额外带 `Camera` 字段，供 Task 5/6 做跨摄像头全局容量清理。
+- 2026-12-20 连续实现（用户许可自主推进；分支 `feat/nas-recording`）：
+  - Task 4 完成（`f34a010`）：`recording_ffmpeg.go`（ffmpeg 探测/分段参数/RTSP URL 构造）+ `recording_proc_{linux,darwin,windows,other}.go`（Linux 进程组/Pdeathsig；macOS 进程组；Windows 原生 syscall Job Object `KILL_ON_JOB_CLOSE`，零新 Go 依赖 + `TestWindowsJobKillsChildOnClose` 实测通过；`diskFreeBytes` 三平台实现与 `go vet`/三平台交叉编译通过）。
+  - Task 5 完成（`d1777b1`）：`recording_supervisor.go` 事件循环管理器（启动/停录/退避重启/稳定重置/源摘要变化重启/目录与分片时长变更重启/流移除转 idle/`/api/streams` 失败保持运行/磁盘低停录滞回恢复/保留清理与活动分片识别/错误与日志脱敏/`fullSnapshot`）+ 测试（`recording_file.go` 增 `prunableSegmentsEx` 支持多摄像头活动分片）。
+  - Task 6 完成（`907c50d`）：`recording.go`（`/recording/status|settings|files|file`、PUT 同源检查/字段校验/候选目录限制/写探测、Range 下载、活动分片删除 409、路径穿越拒绝、摘要汇总与时长推算）+ `main.go` flags/路由/health `recording`/优雅关闭 + `recording_http_test.go`。
+  - Task 7 完成（`33ba2fc`）：`fpk/config/resource` 新增 `data-share`（`imi-lan/recordings`，`permission.rw:["imi_lan"]`）；`cmd/main` 传 `-ffmpeg/-recording-config/-recording-dir` 并加 stop 兜底清理 `${APP}/bin/ffmpeg`；`uninstall_callback` 注释与 `fpk/README.md` 录制章节。
+  - Task 8-9 完成：前端 `api.js` 能力缓存、`lib/recording.js` + `scripts/recording.test.mjs`（6 组用例全绿）、`RecordingPanel.jsx`（设置→录像）、`RecordingDrawer.jsx`（摄像头/日期筛选、列表、播放/下载/删除、编码降级提示）、`CameraCard` 录制红点 + `Dashboard` 轮询、`recording.css`、mock-server 录像接口与 `s_recording` 场景；`npm test`（100+6）全绿，`npm run build:release` 更新 `web/`，`VERIFY_CDP_PORT=19555 npm run verify` 全量通过（含 `s_recording`）。
+  - 真机热部署验证（飞牛 192.168.2.2；先备份 257MB；`appcenter-cli stop/start imi-lan` + 覆盖 `server/imi-gateway`、`bin/ffmpeg`、`cmd/main`、`config/resource`、`www/`）：health 返回 `"recording":true`；PUT 开启 `cam_712371960`（60s 分片）后网关拉起 ffmpeg；生成 `20261221-000028.mp4`（hevc 2304x1296，62.32s，1.35MB）与停录后 `20261221-000138.mp4`（28.9s，可播）；files API 返回时长 70s；Range 206、`attachment`/`inline` 正确；活动分片 DELETE 409、已关闭分片 DELETE 204 且文件移除；路径穿越 400；停录时 ffmpeg 优雅收尾退出。录像为原始 H.265，**确认未命中转码 producer**（转码开启时 RTSP 默认返回 xiaomi 原源）。注意：`cam_448549397` 等 3 路当时 UDP 超时离线，`cam_712371960` 可录但会中途断流后自动续录；`data-share` 真实安装创建/ACL 未验证（热部署只覆盖了 resource 文件，候选目录当前仅「应用数据」）；磁盘低、保留清理、应用中心卸载等真机项仍待 Task 10 补验。
   - 2026-12-20 真机验证（飞牛 192.168.2.2，经 SSH 临时上传到 /tmp 与 home，测完已清理）：
     - 随包 LGPL ffmpeg 在 fnOS 上可执行（`ffmpeg version N-130365-g34cdb7c1ee-20261220`），`rtsp` demuxer、`mp4`/`segment` muxer、`tcp`/`rtp` 协议齐全；H.264 编码器有 `libopenh264` 与硬件编码器（无 `libx264`/`libx265`）。
     - 经 go2rtc API 临时注册 `_imi_rtsp_test`（`ffmpeg:virtual?video=testsrc2&size=640x360#video=h264`），用随包 ffmpeg 从 `rtsp://127.0.0.1:8554/_imi_rtsp_test` 以 `-c:v copy -f segment -segment_time 4` 录 12 秒：生成 3 个 mp4，`ffprobe` 均为 h264 640x360，时长 5.96 / 4.00 / 2.12s（按关键帧切分，首片略长）；删除测试流后原 4 路 stream 配置无差异。日志出现一次 `Timestamps are unset in a packet... deprecated` 警告（虚拟源场景），输出正常。
@@ -426,7 +433,7 @@ git commit -m "feat(gateway): recording segment index, retention and safe paths"
 - Produces: 平台函数：`configureChildProcess(cmd *exec.Cmd)`、`terminateProcess(p *os.Process, grace time.Duration)`（Linux/darwin：进程组 SIGINT→SIGKILL；Windows：`TerminateProcess` 由 Job 兜底）、`diskFreeBytes(path string) (free, total uint64, err error)`（Linux statfs；darwin/Windows 对应实现或返回 unsupported 使磁盘保护在桌面端降级为仅保留策略并记录日志）
 - Windows 额外：`newProcessJob() (*processJob, error)` / `(j *processJob) assign(cmd *exec.Cmd) error` / `(j *processJob) close()`（Job Object + KILL_ON_JOB_CLOSE）；单测以 Windows 条件编译编译即可，Linux 跑其他平台测试。
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```go
 func TestBuildSegmentArgs(t *testing.T) {
@@ -463,7 +470,7 @@ func TestDetectFFmpegMissing(t *testing.T) {
 }
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```bash
 cd fpk/gateway && ../../.tmp-debug/go-portable/go/bin/go.exe test ./... -run 'TestBuildSegmentArgs|TestDetectFFmpeg' -v
@@ -471,7 +478,7 @@ cd fpk/gateway && ../../.tmp-debug/go-portable/go/bin/go.exe test ./... -run 'Te
 
 Expected：编译失败。
 
-- [ ] **Step 3: 实现**
+- [x] **Step 3: 实现**
 
 ```text
 ffmpeg -hide_banner -loglevel warning -nostdin
@@ -484,7 +491,7 @@ ffmpeg -hide_banner -loglevel warning -nostdin
 
 （`-timeout` 选项名与单位以 Task 1 固定 ffmpeg 的 `-h demuxer=rtsp` 实测为准。）Linux：`SysProcAttr{Setpgid:true, Pdeathsig: syscall.SIGTERM}`；darwin：`Setpgid:true`；windows：`newProcessJob` + `assign`，网关 `close()` 时关闭 Job 句柄终止子进程；`_other.go` 提供编译桩，保证任意平台 `go test` 可编译。
 
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 4: 运行测试确认通过**
 
 ```bash
 cd fpk/gateway && ../../.tmp-debug/go-portable/go/bin/go.exe test ./... -run 'TestBuildSegmentArgs|TestDetectFFmpeg' -v
@@ -494,7 +501,7 @@ GOOS=darwin GOARCH=arm64 ../../.tmp-debug/go-portable/go/bin/go.exe build ./...
 
 Expected：PASS；两个交叉编译成功（验证 Task 11 所需的多平台可编译性）。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add fpk/gateway/recording_ffmpeg.go fpk/gateway/recording_proc_*.go fpk/gateway/recording_ffmpeg_test.go fpk/gateway/go.mod fpk/gateway/go.sum
@@ -534,8 +541,8 @@ git commit -m "feat(gateway): ffmpeg probe, segment args and cross-platform proc
 | `apply` 修改 `dir` / `segment_secs` | 所有启用流优雅重启到新参数 |
 | 目录写探测失败或磁盘低 | 停止录制，状态带 error；恢复后自动重新启动 |
 
-- [ ] **Step 1: 写失败测试**（`fakeProc` 用 channel 控制 `Wait` 返回并记录 Terminate；fake `listStreams`/`now`；`cameraStatus` 断言；断言日志不含 `secret-token`；Linux 可 `-race` 时跑）
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 1: 写失败测试**（`fakeProc` 用 channel 控制 `Wait` 返回并记录 Terminate；fake `listStreams`/`now`；`cameraStatus` 断言；断言日志不含 `secret-token`；Linux 可 `-race` 时跑）
+- [x] **Step 2: 运行测试确认失败**
 
 ```bash
 cd fpk/gateway && ../../.tmp-debug/go-portable/go/bin/go.exe test ./... -run 'TestRecorder|TestStreamSourceDigest' -v
@@ -543,8 +550,8 @@ cd fpk/gateway && ../../.tmp-debug/go-portable/go/bin/go.exe test ./... -run 'Te
 
 Expected：编译失败。
 
-- [ ] **Step 3: 实现**（每路 goroutine 管理 `startProc`→`Wait` chan→按当前期望/退避决策；5s 轮询 `/api/streams` 通知变化；`defaultRecorderDeps.listStreams` 解析 `map[string]struct{ Producers []struct{ URL string } }` 取首个 producer URL，**只做摘要不落日志、不回 API**；`ActiveFile` 由目录中最新的 mtime 在 2×segment 内的分片推断；go2rtc 地址/凭据复用网关 flags；PID 通过 `onProcPID` 交给进程清单/Job 逻辑）
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 3: 实现**（每路 goroutine 管理 `startProc`→`Wait` chan→按当前期望/退避决策；5s 轮询 `/api/streams` 通知变化；`defaultRecorderDeps.listStreams` 解析 `map[string]struct{ Producers []struct{ URL string } }` 取首个 producer URL，**只做摘要不落日志、不回 API**；`ActiveFile` 由目录中最新的 mtime 在 2×segment 内的分片推断；go2rtc 地址/凭据复用网关 flags；PID 通过 `onProcPID` 交给进程清单/Job 逻辑）
+- [x] **Step 4: 运行测试确认通过**
 
 ```bash
 cd fpk/gateway && ../../.tmp-debug/go-portable/go/bin/go.exe test ./... -run 'TestRecorder|TestStreamSourceDigest' -v
@@ -552,7 +559,7 @@ cd fpk/gateway && ../../.tmp-debug/go-portable/go/bin/go.exe test ./... -run 'Te
 
 Expected：PASS。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add fpk/gateway/recording_supervisor.go fpk/gateway/recording_supervisor_test.go
@@ -584,7 +591,7 @@ git commit -m "feat(gateway): per-camera recorder supervisor with backoff and so
 - 后台调度（每 60s）：保留清理（5 分钟一次）+ 磁盘剩余检查（<1GiB 停录，>2GiB 恢复）；状态变化写日志（不含敏感信息）。
 - `-recording-only` 时 `registerRecording` 之外不注册静态页 / `/api` 反代 / `/qr` / `/ptz`，跳过 `-static` 要求；校验 `-no-auth` 与 `-app-token` 非空。
 
-- [ ] **Step 1: 写失败测试**（httptest + 临时目录；用注入 candidates 与 fake deps）
+- [x] **Step 1: 写失败测试**（httptest + 临时目录；用注入 candidates 与 fake deps）
 
 - `TestRecordingRoutesMethodNotAllowed`
 - `TestRecordingSettingsPutValidatesAndPersists`：非法分片秒数 400 且文件未变；合法 200、文件更新、`apply` 被调用；候选外 `dir` 400。
@@ -596,7 +603,7 @@ git commit -m "feat(gateway): per-camera recorder supervisor with backoff and so
 - `TestRecordingFilesSummaryAndDuration`
 - `TestHealthReportsRecordingCapability`：启用模式下 health 含 `"recording":true`；未启用时为 false/缺省。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```bash
 cd fpk/gateway && ../../.tmp-debug/go-portable/go/bin/go.exe test ./... -run 'TestRecording|TestHealthReportsRecording' -v
@@ -604,8 +611,8 @@ cd fpk/gateway && ../../.tmp-debug/go-portable/go/bin/go.exe test ./... -run 'Te
 
 Expected：编译失败。
 
-- [ ] **Step 3: 实现**（`registerRecording` 在 `mux.Handle("/", staticHandler)` 之前注册；路由 `/recording/` 不与 `/api/` 冲突）
-- [ ] **Step 4: 运行测试确认通过并回归既有测试**
+- [x] **Step 3: 实现**（`registerRecording` 在 `mux.Handle("/", staticHandler)` 之前注册；路由 `/recording/` 不与 `/api/` 冲突）
+- [x] **Step 4: 运行测试确认通过并回归既有测试**
 
 ```bash
 cd fpk/gateway && ../../.tmp-debug/go-portable/go/bin/go.exe test ./... -v
@@ -613,7 +620,7 @@ cd fpk/gateway && ../../.tmp-debug/go-portable/go/bin/go.exe test ./... -v
 
 Expected：全部 PASS。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add fpk/gateway/recording.go fpk/gateway/recording_http_test.go fpk/gateway/main.go
@@ -645,8 +652,8 @@ git commit -m "feat(gateway): expose /recording API and wire recorder manager"
 - `stop_all` 在停网关后加兜底：按完整路径 `${APP}/bin/ffmpeg` 匹配 `/proc/*/cmdline` 先 TERM 后 KILL（仅匹配本应用目录，避免误杀系统 ffmpeg）。`Pdeathsig` 已覆盖常规路径，此步覆盖 `kill -9` 网关。
 - 卸载保留录像目录（`data-share` 由系统管理，卸载不自动删；`$TRIM_PKGVAR` 仅在用户勾选「清除所有配置和登录令牌」时由现有逻辑处理，录像默认继续保留）。
 
-- [ ] **Step 1: 实现上述脚本与资源声明**
-- [ ] **Step 2: 语法、打包与真实结构检查**
+- [x] **Step 1: 实现上述脚本与资源声明**
+- [ ] **Step 2: 语法、打包与真实结构检查**（脚本/打包已验证；**data-share 真机安装创建/ACL 尚未验证**——本次为热部署覆盖二进制，未走应用中心安装升级，待 Task 10 真实安装/升级补验）
 
 ```bash
 bash -n fpk/cmd/main
@@ -655,7 +662,7 @@ python fpk/build.py --go .tmp-debug/go-portable/go/bin/go.exe --no-ffmpeg
 
 Expected：打包成功；`app.tgz` 的 `cmd/main` 含新参数；`config/resource` 为合法 JSON 且 `data-share` 存在；**真机**安装后验证（记入 Task 10，但此处先做资源声明冒烟）：`ls -ld "$TRIM_DATA_SHARE_PATHS 首个路径"`，应用用户可写，文件管理「应用文件」可见 `imi-lan/recordings`（若现有安装升级未补建，记录现象并确认回退到 `$TRIM_PKGVAR/recordings` 仍工作）。
 
-- [ ] **Step 3: Commit**
+- [x] **Step 3: Commit**
 
 ```bash
 git add fpk/config/resource fpk/cmd/main fpk/cmd/uninstall_callback fpk/README.md
@@ -679,7 +686,7 @@ git commit -m "feat(fpk): declare data-share and wire recorder flags to gateway"
 - `fetchRecordingStatus()`、`fetchRecordingSettings()`、`saveRecordingSettings(patch)`、`fetchRecordingFiles(camera)`、`deleteRecordingFile(camera, name)`、`recordingFileUrl(camera, name, opts)`（统一加 `base` 前缀与 `credentials:'include'`）
 - 纯函数：`groupRecordingFilesByDate(files)`、`parseSegmentName(name)`、`recordingStateText(status)`、`candidateLabel(dirCandidate)`、`dirDisplayName(candidate)`
 
-- [ ] **Step 1: 写失败测试**（`scripts/recording.test.mjs`；包括 `recordingSupport` 受控全局 `location`/缓存的 health 的解析逻辑抽成纯函数 `resolveRecordingSupport({search, health})`）
+- [x] **Step 1: 写失败测试**（`scripts/recording.test.mjs`；包括 `recordingSupport` 受控全局 `location`/缓存的 health 的解析逻辑抽成纯函数 `resolveRecordingSupport({search, health})`）
 
 ```js
 import test from 'node:test';
@@ -711,7 +718,7 @@ test('parseSegmentName / group / state text', () => {
 });
 ```
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```bash
 cd web-app && node --test scripts/recording.test.mjs
@@ -719,8 +726,8 @@ cd web-app && node --test scripts/recording.test.mjs
 
 Expected：FAIL（模块不存在）。
 
-- [ ] **Step 3: 实现纯逻辑与 `api.js` 能力探测**（`detectGatewayMode()` 缓存 health 响应；`gatewayCapability(name)` 返回 `health[name] === true`；`recording.js` 的 `resolveRecordingSupport` 被 `recordingSupport()` 调用）
-- [ ] **Step 4: 运行纯逻辑测试**
+- [x] **Step 3: 实现纯逻辑与 `api.js` 能力探测**（`detectGatewayMode()` 缓存 health 响应；`gatewayCapability(name)` 返回 `health[name] === true`；`recording.js` 的 `resolveRecordingSupport` 被 `recordingSupport()` 调用）
+- [x] **Step 4: 运行纯逻辑测试**
 
 ```bash
 cd web-app && node --test scripts/recording.test.mjs && npm test
@@ -728,13 +735,13 @@ cd web-app && node --test scripts/recording.test.mjs && npm test
 
 Expected：新增与既有全部 PASS。
 
-- [ ] **Step 5: 实现设置页「录像」tab**
+- [x] **Step 5: 实现设置页「录像」tab**
 
 - `TABS` 条件项 `{ key: 'recording', label: '录像' }`，仅 `recordingSupport()` 非空可见（fnOS 或桌面）。
 - 内容：状态区（`recordingStateText`、ffmpeg 版本 / 不可用原因、剩余空间 / 已用空间）→ 总开关 → 存储位置（fnOS：候选单选，标签如「应用文件 · 录像」「已授权目录」「应用数据目录」；桌面：当前目录 +「选择文件夹…」按钮，调 `window.imiDesktopRecording?.pickDir()`，成功后 `PUT settings {dir}`）→ 分片时长（1/5/10/30 分钟）、保留天数、容量上限（GB）→ 摄像头开关列表 →「查看录像文件」按钮（父级打开 Task 9 抽屉）。
 - 开关/数字改动调用 `saveRecordingSettings(patch)`，成功 toast「已保存」并刷新状态；失败回滚并展示后端 `error`。打开 tab 时拉 status + settings；关闭抽屉停止轮询。Tab 不可见时不请求。
 
-- [ ] **Step 6: 构建并自查**
+- [x] **Step 6: 构建并自查**
 
 ```bash
 cd web-app && npm run build && npm test
@@ -742,7 +749,7 @@ cd web-app && npm run build && npm test
 
 Expected：构建成功；测试全绿。
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add web-app/src/lib/api.js web-app/src/lib/recording.js web-app/scripts/recording.test.mjs web-app/src/components/SettingsDrawer.jsx web-app/src/components/CameraCard.jsx web-app/src/components/dashboard.css
@@ -781,10 +788,10 @@ VERIFY_CDP_PORT=19555 npm run verify
 
 Expected：`.verify/runtime/report.md` 中 `s_recording` 全 PASS，无新增死控件；仅开一个浏览器标签页，用完关闭。
 
-- [ ] **Step 1: 实现组件与入口接线**
-- [ ] **Step 2: mock-server 接口**
-- [ ] **Step 3: `s_recording` 场景并跑验证**
-- [ ] **Step 4: Commit**
+- [x] **Step 1: 实现组件与入口接线**
+- [x] **Step 2: mock-server 接口**
+- [x] **Step 3: `s_recording` 场景并跑验证**
+- [x] **Step 4: Commit**
 
 ```bash
 git add web-app/src/components/RecordingDrawer.jsx web-app/src/components/SettingsDrawer.jsx web-app/src/components/*.css web-app/scripts/verify/mock-server.mjs web-app/scripts/verify/run.mjs
