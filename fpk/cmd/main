@@ -215,6 +215,9 @@ start_all() {
             -user imi \
             -pass-file "${PASS_FILE}" \
             -secret-file "${SECRET_FILE}" \
+            -ffmpeg "${APP}/bin/ffmpeg" \
+            -recording-config "${ETC}/recording.json" \
+            -recording-dir "${VAR}/recordings" \
             >> "${VAR}/gateway.log" 2>&1 &
         echo $! > "${VAR}/gateway.pid"
         if ! wait_port "${WEB_PORT}" 20 || ! pid_alive "$(read_pid "${VAR}/gateway.pid")" "${GW_BIN}"; then
@@ -224,10 +227,33 @@ start_all() {
     fi
 }
 
+# 兜底清理指定可执行文件启动的残留子进程（仅匹配 cmdline 以该完整路径开头）。
+stop_bin_stragglers() {
+    local needle="$1" c p cmd sig
+    [ -n "${needle}" ] || return 0
+    for sig in TERM KILL; do
+        for c in /proc/[0-9]*/cmdline; do
+            [ -r "${c}" ] || continue
+            cmd="$(tr '\000' ' ' < "${c}" 2>/dev/null)" || continue
+            case "${cmd}" in
+                "${needle}"*) ;;
+                *) continue ;;
+            esac
+            p="${c#/proc/}"
+            p="${p%/cmdline}"
+            [ -n "${p}" ] && [ "${p}" != "$$" ] || continue
+            kill "-${sig}" "${p}" 2>/dev/null || true
+        done
+        [ "${sig}" = "TERM" ] && sleep 1
+    done
+}
+
 stop_all() {
     stop_pid "${VAR}/gateway.pid" "${GW_BIN}" "gateway"
     stop_pid "${VAR}/qr.pid" "${QR_JS}" "qr helper"
     stop_pid "${VAR}/go2rtc.pid" "${G2R_BIN}" "go2rtc"
+    # 录像 ffmpeg 的正常路径由网关优雅关闭 + Pdeathsig 收尾；这里覆盖网关被 kill -9 等异常情况
+    stop_bin_stragglers "${APP}/bin/ffmpeg"
     # pid 文件丢失时的兜底，只匹配本应用的完整路径
     pkill -f "${GW_BIN}" 2>/dev/null || true
     pkill -f "${QR_JS}" 2>/dev/null || true
