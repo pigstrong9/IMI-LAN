@@ -251,6 +251,9 @@ $TRIM_PKGETC/recording.json            # 设置，0600，tmp+rename 原子写
 - 2026-12-20 v3：用户确认范围收敛——**第一步只做连续录像**；「画面变动才录像（移动侦测事件录制）」功能上线后再单独立项/补充计划（设计要点已记录在 §9；当前设置结构预留按路扩展空间，本计划不实现、不提前在 UI/文档承诺）。Task 1–14 范围不变，待执行。
 - 2026-12-20 执行（分支 `feat/nas-recording`）：
   - Task 1（部分完成）：选用 BtbN `autobuild-2026-12-20-12-53` 的 linux64 LGPL 归档（`N-130365-g34cdb7c1ee`，SHA256 `b4841a74…` 已实测匹配；解出 ffmpeg 147MB，fpk 从 11.4MB 增至 70.4MB）。二进制配置为 `--enable-version3`、无 `--enable-gpl`/`--enable-nonfree`、`--disable-libx264/--disable-libx265` → **LGPL-3.0-or-later**；`fpk/build.py` 已加默认打包、SHA 校验、ELF/禁用标志检查、`--ffmpeg` 覆盖、`--no-ffmpeg` 调试；`--reuse-source` 打包验证通过（含 `bin/ffmpeg` + `bin/ffmpeg.LICENSE.txt`）。Windows 宿主跳过 Linux runtime 能力检查（log 注明）；**待办：Linux 环境/CI 自动执行 `-version/-demuxers/-muxers/-protocols` 检查；真机/g0162rtc 环境实测 RTSP 拉流与转码开启时是否命中转码源**（见 Task 1 Step 1 后半）。附带发现：go2rtc 转码默认依赖 libx264，而 LGPL 构建禁用 libx264/x265；开启 `ffmpeg:` 转码兜底时需实测或文档说明。`THIRD_PARTY_NOTICES.md` 已更新；`AGENTS.md` 本机已改但该文件被 `.gitignore` 忽略不入库。
+  - Task 2 完成（`9e1eb7e`）：`recording_settings.go` + 测试（13 个用例/子用例）——默认值、校验、损坏备份、0600 原子写、`parseEnvCandidates`（`filepath.SplitList` 兼容 Linux 冒号与 Windows 分号、跳过不存在/重复、标签区分应用文件/已授权/应用数据）、`resolveSettingsDir`（fnOS 仅候选集合；桌面 `allowedAnyDir` 黑名单；写探测）；`go test` 全绿。
+  - Task 3 完成（`d9ecd5e`）：`recording_files.go` + 测试——分片命名解析、倒序列表、`prunableSegments`（保留天数 + 全局容量参数、永不删 active/未来分片、最旧优先）、`dirUsageBytes`、`segmentFilePath` 白名单+符号链接拒绝；`go test` 全绿。
+  - 备注：Task 3 的 `recordingSegment` 额外带 `Camera` 字段，供 Task 5/6 做跨摄像头全局容量清理。
 
 ---
 
@@ -318,7 +321,7 @@ git commit -m "build(fpk): bundle pinned LGPL ffmpeg for NAS recording"
 - Produces: `func parseEnvCandidates(shareEnv, accessibleEnv, fallback, labelPrefix string) []dirCandidate`（冒号分隔，去空/去重/必须为已存在目录；fallback 永远追加在末尾且去重）
 - Produces: `func resolveCandidate(candidates []dirCandidate, want string) (resolved string, ok bool)`；`func validateWritableDir(dir string) error`；`func allowedAnyDir(dir string) error`（绝对路径 + 系统目录黑名单 + 不在敏感父目录）
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 - `TestDefaultRecordingSettings`：300 / 7 / 0 / false / 非 nil Cameras。
 - `TestValidateRecordingSettings`：`SegmentSecs` 59/3601、`RetentionDays` 0/91、`MaxBytes<0`、非法摄像头名（`..`、`a/b`、`.hidden`）均报错；边界通过。
@@ -328,7 +331,7 @@ git commit -m "build(fpk): bundle pinned LGPL ffmpeg for NAS recording"
 - `TestSettingsDirMustBeCandidate`：`dir` 为空解析到首个候选；`dir` 等于候选规范化路径通过；`dir=/etc`、候选外子目录、含 `..`、符号链接逃逸（Linux 用例，Windows skip）全部拒绝；`allowAnyDir=true` 时 `/etc`/`C:\Windows` 等黑名单仍拒绝、临时目录通过。
 - `TestWritableProbe`：正常目录通过；只读目录（Linux chmod 0555，Windows skip）返回错误。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```bash
 cd fpk/gateway && ../../.tmp-debug/go-portable/go/bin/go.exe test ./... -run 'RecordingSettings|Candidates|WritableProbe' -v
@@ -336,8 +339,8 @@ cd fpk/gateway && ../../.tmp-debug/go-portable/go/bin/go.exe test ./... -run 'Re
 
 Expected：编译失败。
 
-- [ ] **Step 3: 实现**（`validateWritableDir` 用 `os.MkdirAll(dir, 0o750)` + `os.CreateTemp(dir, ".imi-write-test-*")` 写删探测；候选解析用 `filepath.EvalSymlinks` 后再比 `Rel`，避免指向候选外的链接；桌面 `allowAnyDir` 黑名单含 `C:\Windows`、`C:\Program Files*`、`/System`、`/usr`、`/bin`、`/sbin`、`/etc`、`/var` 及其子目录）
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 3: 实现**（`validateWritableDir` 用 `os.MkdirAll(dir, 0o750)` + `os.CreateTemp(dir, ".imi-write-test-*")` 写删探测；候选解析用 `filepath.EvalSymlinks` 后再比 `Rel`，避免指向候选外的链接；桌面 `allowAnyDir` 黑名单含 `C:\Windows`、`C:\Program Files*`、`/System`、`/usr`、`/bin`、`/sbin`、`/etc`、`/var` 及其子目录）
+- [x] **Step 4: 运行测试确认通过**
 
 ```bash
 cd fpk/gateway && ../../.tmp-debug/go-portable/go/bin/go.exe test ./... -run 'Recording' -v
@@ -345,7 +348,7 @@ cd fpk/gateway && ../../.tmp-debug/go-portable/go/bin/go.exe test ./... -run 'Re
 
 Expected：PASS。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add fpk/gateway/recording_settings.go fpk/gateway/recording_settings_test.go
@@ -369,7 +372,7 @@ git commit -m "feat(gateway): recording settings with fnOS candidate dir validat
 - Produces: `func segmentFilePath(dir, camera, name string) (string, error)`
 - Produces: `func parseSegmentStart(name string, loc *time.Location) (time.Time, bool)`
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 - `TestParseAndListRecordingSegments`：构造 `20261220-230000.mp4`、`20261220-230500.mp4`、`junk.mp4`、子目录、空文件 → 过滤与倒序、Start 正确。
 - `TestPruneRetentionDays`：保留 7 天，8 天前被选中删除，6 天前不删；`activeName` 即使超龄也不删。
@@ -377,7 +380,7 @@ git commit -m "feat(gateway): recording settings with fnOS candidate dir validat
 - `TestPruneNeverDeletesActiveOrFuture`：活动分片与 Start>now 的保留。
 - `TestSegmentFilePathTraversal`：`../x.mp4`、`a/b.mp4`、`20261220-230000.mp4.bak`、`2026122-230000.mp4`、camera=`..`/`.hidden`/`a/b` 全部拒绝；合法组合返回 `<dir>/<camera>/<name>`；目标为符号链接（Linux）返回错误。
 
-- [ ] **Step 2: 运行测试确认失败**
+- [x] **Step 2: 运行测试确认失败**
 
 ```bash
 cd fpk/gateway && ../../.tmp-debug/go-portable/go/bin/go.exe test ./... -run 'TestParseAndListRecording|TestPrune|TestSegmentFilePath' -v
@@ -385,8 +388,8 @@ cd fpk/gateway && ../../.tmp-debug/go-portable/go/bin/go.exe test ./... -run 'Te
 
 Expected：编译失败。
 
-- [ ] **Step 3: 实现**（`prunableSegments`：先选超过保留天数的非 active 非未来项，再对剩余项按最旧优先累计超 `maxBytes` 时追加删除；`segmentFilePath` 做白名单 + `Rel` + `Lstat` 普通文件且非符号链接）
-- [ ] **Step 4: 运行测试确认通过**
+- [x] **Step 3: 实现**（`prunableSegments`：先选超过保留天数的非 active 非未来项，再对剩余项按最旧优先累计超 `maxBytes` 时追加删除；`segmentFilePath` 做白名单 + `Rel` + `Lstat` 普通文件且非符号链接）
+- [x] **Step 4: 运行测试确认通过**
 
 ```bash
 cd fpk/gateway && ../../.tmp-debug/go-portable/go/bin/go.exe test ./... -run 'Recording|Prune|Segment' -v
@@ -394,7 +397,7 @@ cd fpk/gateway && ../../.tmp-debug/go-portable/go/bin/go.exe test ./... -run 'Re
 
 Expected：PASS。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add fpk/gateway/recording_files.go fpk/gateway/recording_files_test.go
