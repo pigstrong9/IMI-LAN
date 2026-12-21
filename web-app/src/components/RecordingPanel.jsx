@@ -154,6 +154,7 @@ export default function RecordingPanel({ support, onOpenFiles }) {
   const s = settings;
   const dirs = status.dirs || s.candidates || [];
   const currentDir = status.dir || s.effective_dir || '';
+  const noDir = !support.desktop && dirs.length === 0;
   const enabledCameras = (status.cameras || []).filter((c) => c.enabled).length;
   const capGb = Math.round((Number(s.max_bytes) || 0) / GIB);
   const capValue = CAP_OPTIONS.some(([v]) => v === capGb) ? capGb : null;
@@ -178,10 +179,14 @@ export default function RecordingPanel({ support, onOpenFiles }) {
       <section className="set-sec">
         <div className="settings-row">
           <span>启用连续录像</span>
-          <Toggle label="启用连续录像" checked={s.enabled} disabled={busy}
+          <Toggle label="启用连续录像" checked={s.enabled} disabled={busy || noDir}
             onChange={(v) => apply({ enabled: !!v })} />
         </div>
-        <p className="set-hint">开启后，选中的摄像头会持续分段录制并保存到所选目录；关闭后立即停止。</p>
+        <p className="set-hint">
+          {noDir
+            ? '还没有可用的共享文件夹，请先在飞牛应用中心为 IMI-LAN 授权共享文件夹（见下方「保存位置」）。'
+            : '开启后，选中的摄像头会持续分段录制并保存到所选目录；关闭后立即停止。'}
+        </p>
       </section>
 
       <section className="set-sec">
@@ -194,7 +199,15 @@ export default function RecordingPanel({ support, onOpenFiles }) {
             )}
           </div>
         ) : dirs.length === 0 ? (
-          <p className="rec-error">没有可用的录像目录（需要应用设置里授权目录，或系统创建应用共享目录）。</p>
+          <div className="rec-dir-guide" data-testid="rec-dir-guide">
+            <b>还没有可用的共享文件夹</b>
+            <p>录像不再写入应用数据盘（那里在「文件管理」里看不到，也不好删除）。请先授权一个共享文件夹：</p>
+            <ol>
+              <li>打开飞牛「应用中心」→ IMI-LAN → 应用设置 / 文件夹授权；</li>
+              <li>勾选一个已有共享文件夹，或新建一个（例如「监控录像」）；</li>
+              <li>停止并重新启动 IMI-LAN，再回到这里选择该目录。</li>
+            </ol>
+          </div>
         ) : (
           <div className="rec-dirs" role="group" aria-label="保存位置">
             {dirs.map((d) => (
@@ -210,7 +223,7 @@ export default function RecordingPanel({ support, onOpenFiles }) {
         <p className="set-hint">
           {support.desktop
             ? '录像仅在应用运行时进行；默认保存在系统「视频/影片」目录下的 IMI-LAN 文件夹。'
-            : '「应用文件 · 录像」位于飞牛「文件管理 → 应用文件」，可在其他设备直接查看与下载；如需放到已有共享文件夹，请在飞牛应用设置里授权该目录后回到此处选择。'}
+            : '录像只保存到已授权的共享文件夹，可在飞牛「文件管理」中直接查看与删除；不再提供应用数据目录。如需更换位置，请在飞牛应用中心授权更多共享文件夹后重启应用。'}
         </p>
       </section>
 

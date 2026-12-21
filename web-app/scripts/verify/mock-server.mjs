@@ -81,6 +81,7 @@ function reset() {
   state.gateway = false;
   state.recording = false;
   state.recordingSettings = initialRecordingSettings();
+  state.recordingNoDir = false;
   state.recordingFiles = initialRecordingFiles();
   state.dual = false;
   state.user = true;
@@ -183,9 +184,12 @@ function startWeb() {
         }
         if (p === '/__mock/gateway') { state.gateway = url.searchParams.get('enabled') !== '0'; return send(res, 200, 'application/json', JSON.stringify({ gateway: state.gateway })); }
         if (p === '/__mock/recording') {
-          state.recording = url.searchParams.get('enabled') !== '0';
-          state.recordingSettings.enabled = state.recording;
-          return send(res, 200, 'application/json', JSON.stringify({ recording: state.recording }));
+          if (url.searchParams.has('enabled')) {
+            state.recording = url.searchParams.get('enabled') !== '0';
+            state.recordingSettings.enabled = state.recording;
+          }
+          if (url.searchParams.has('nodir')) state.recordingNoDir = url.searchParams.get('nodir') !== '0';
+          return send(res, 200, 'application/json', JSON.stringify({ recording: state.recording, noDir: !!state.recordingNoDir }));
         }
         if (p === '/__mock/user') { state.user = url.searchParams.get('enabled') !== '0'; return send(res, 200, 'application/json', JSON.stringify({ enabled: state.user })); }
         if (p === '/__mock/dual') {
@@ -216,9 +220,11 @@ function startWeb() {
           return send(res, 200, 'application/json', JSON.stringify({
             available: true, ffmpeg_version: 'ffmpeg version verify', ffmpeg_error: '',
             enabled: state.recording,
-            dir: '/vol1/@appshare/imi-lan/recordings', dir_label: '应用文件 · 录像',
-            dirs: [{ path: '/vol1/@appshare/imi-lan/recordings', label: '应用文件 · 录像' }],
-            dir_writable: true, dir_error: '',
+            dir: state.recordingNoDir ? '' : '/vol1/1000/IMI-LAN',
+            dir_label: state.recordingNoDir ? '' : '已授权目录',
+            dirs: state.recordingNoDir ? [] : [{ path: '/vol1/1000/IMI-LAN', label: '已授权目录' }],
+            dir_writable: !state.recordingNoDir,
+            dir_error: state.recordingNoDir ? '没有已授权的共享文件夹，请在飞牛应用中心为 IMI-LAN 授权共享文件夹后重启应用' : '',
             free_bytes: 50 * 1024 ** 3, total_bytes: 100 * 1024 ** 3,
             usage_bytes: 12 * 1024 ** 2, disk_low: false,
             cameras: cams, allow_any_dir: false,
@@ -229,9 +235,9 @@ function startWeb() {
           return send(res, 200, 'application/json', JSON.stringify({
             ...state.recordingSettings,
             enabled: state.recording,
-            candidates: [{ path: '/vol1/@appshare/imi-lan/recordings', label: '应用文件 · 录像' }],
-            effective_dir: '/vol1/@appshare/imi-lan/recordings',
-            dir_label: '应用文件 · 录像', allow_any_dir: false,
+            candidates: state.recordingNoDir ? [] : [{ path: '/vol1/1000/IMI-LAN', label: '已授权目录' }],
+            effective_dir: state.recordingNoDir ? '' : '/vol1/1000/IMI-LAN',
+            dir_label: state.recordingNoDir ? '' : '已授权目录', allow_any_dir: false,
           }));
         }
         if (p === '/recording/settings' && req.method === 'PUT') {

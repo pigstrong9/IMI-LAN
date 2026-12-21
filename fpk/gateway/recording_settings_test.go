@@ -149,23 +149,33 @@ func TestParseEnvCandidates(t *testing.T) {
 		acc+sep+"relative/path",
 		fallback,
 	)
-	if len(cands) != 4 {
-		t.Fatalf("want 4 candidates, got %+v", cands)
+	if len(cands) != 3 {
+		t.Fatalf("want 3 candidates, got %+v", cands)
 	}
-	wantLabels := []string{"应用文件 · 录像", "应用文件 · 录像 2", "已授权目录", "应用数据"}
+	wantLabels := []string{"应用文件 · 录像", "应用文件 · 录像 2", "已授权目录"}
 	for i, want := range wantLabels {
 		if cands[i].Label != want {
 			t.Fatalf("cand[%d] label=%q want %q", i, cands[i].Label, want)
 		}
 	}
 	if !pathEqual(cands[0].Path, share1) || !pathEqual(cands[1].Path, share2) ||
-		!pathEqual(cands[2].Path, acc) || !pathEqual(cands[3].Path, fallback) {
+		!pathEqual(cands[2].Path, acc) {
 		t.Fatalf("unexpected order: %+v", cands)
 	}
-	// fallback appears only once even if it equals a share entry
+	// fallback（应用数据盘）绝不出现在候选中，哪怕它已存在
+	for _, c := range cands {
+		if pathEqual(c.Path, fallback) {
+			t.Fatalf("fallback must not be a candidate: %+v", cands)
+		}
+	}
+	// 没有任何已授权共享目录时，候选为空（由前端引导用户授权）
+	if empty := parseEnvCandidates("", "", fallback); len(empty) != 0 {
+		t.Fatalf("no authorized dir should yield no candidates, got %+v", empty)
+	}
+	// 与 share 重复的路径只保留一次
 	cands = parseEnvCandidates(share1, "", share1)
 	if len(cands) != 1 {
-		t.Fatalf("fallback duplicate not deduped: %+v", cands)
+		t.Fatalf("duplicate not deduped: %+v", cands)
 	}
 }
 

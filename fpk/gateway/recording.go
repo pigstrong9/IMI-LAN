@@ -151,7 +151,7 @@ func writeRecordingError(w http.ResponseWriter, status int, msg string) {
 func (s *recordingService) validateSettingsTarget(next recordingSettings) (dirCandidate, int, error) {
 	if next.Dir == "" {
 		if len(s.candidates) == 0 {
-			return dirCandidate{}, http.StatusConflict, errors.New("没有可用的录像目录（未检测到应用共享目录或授权目录）")
+			return dirCandidate{}, http.StatusConflict, errors.New("没有已授权的共享文件夹，请在飞牛应用中心为 IMI-LAN 授权共享文件夹后重启应用")
 		}
 		c := s.candidates[0]
 		if err := validateWritableDir(c.Path); err != nil {

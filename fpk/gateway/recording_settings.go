@@ -311,8 +311,13 @@ func isDir(p string) bool {
 }
 
 // parseEnvCandidates 解析飞牛下发的目录列表（filepath.SplitList：Linux 下为冒号分隔），
-// 丢弃空项、重复项与不存在的目录；fallback 永远追加在末尾（去重）。
+// 丢弃空项、重复项与不存在的目录。
+//
+// 注意：不再把应用数据目录（fallback）作为候选或默认保存位置。应用数据目录在飞牛
+// 「文件管理」里不可见，用户难以查看和删除；没有任何已授权共享目录时应返回空列表，
+// 由前端引导用户到飞牛应用中心授权共享文件夹。
 func parseEnvCandidates(shareEnv, accessibleEnv, fallback string) []dirCandidate {
+	_ = fallback
 	var out []dirCandidate
 	seen := map[string]bool{}
 	seenRaw := map[string]bool{}
@@ -355,9 +360,6 @@ func parseEnvCandidates(shareEnv, accessibleEnv, fallback string) []dirCandidate
 		if add(p, label, true) {
 			n++
 		}
-	}
-	if strings.TrimSpace(fallback) != "" {
-		add(fallback, "应用数据", false)
 	}
 	return out
 }
@@ -443,7 +445,7 @@ func allowedAnyDir(dir string) error {
 func resolveSettingsDir(s recordingSettings, candidates []dirCandidate, allowAny bool) (dirCandidate, error) {
 	if s.Dir == "" {
 		if len(candidates) == 0 {
-			return dirCandidate{}, errors.New("没有可用的录像目录")
+			return dirCandidate{}, errors.New("没有已授权的共享文件夹，请在飞牛应用中心为 IMI-LAN 授权共享文件夹后重启应用")
 		}
 		res := candidates[0]
 		if err := validateWritableDir(res.Path); err != nil {

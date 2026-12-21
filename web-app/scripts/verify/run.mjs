@@ -1423,8 +1423,25 @@ async function s_recording() {
   record('网关录像模式显示录像 tab', hasTab === true);
   await sleep(600);
   const panelText = await js(`document.querySelector('[data-testid="recording-panel"]')?.textContent || ''`);
-  record('录像面板显示状态与存储位置', /录像中（1\/1 路）/.test(panelText) && /应用文件 · 录像/.test(panelText), panelText.slice(0, 90));
+  const dirLabels = await js(`[...document.querySelectorAll('[data-testid="recording-panel"] .rec-dir-btn')].map((b) => b.textContent)`);
+  record('录像面板显示状态与存储位置', /录像中（1\/1 路）/.test(panelText) && /已授权目录/.test(panelText) && dirLabels.length === 1 && !/应用数据/.test(JSON.stringify(dirLabels)), panelText.slice(0, 90));
   if (!hasTab) { await resetMock(true); return; }
+
+  // 没有已授权共享目录：不提供应用数据选项，显示授权引导并禁用录像开关
+  await api('/__mock/recording?nodir=1');
+  await clickTab('显示');
+  await sleep(150);
+  await clickTab('录像');
+  await sleep(700);
+  const guideText = await js(`document.querySelector('[data-testid="rec-dir-guide"]')?.textContent || ''`);
+  const guideDirs = await js(`document.querySelectorAll('[data-testid="recording-panel"] .rec-dir-btn').length`);
+  const toggleDisabled = await js(`(() => { const p = document.querySelector('[data-testid="recording-panel"]'); const s = p && (p.querySelector('[role="switch"]') || p.querySelector('[aria-label="启用连续录像"]')); return s ? (!!s.disabled || s.getAttribute('aria-disabled') === 'true' || s.hasAttribute('data-disabled')) : null; })()`);
+  record('无共享目录时显示授权引导并禁用录像开关', /文件夹授权/.test(guideText) && /监控录像/.test(guideText) && guideDirs === 0 && toggleDisabled === true, `guide=${guideText.slice(0, 40)} disabled=${toggleDisabled}`);
+  await api('/__mock/recording?nodir=0');
+  await clickTab('显示');
+  await sleep(150);
+  await clickTab('录像');
+  await sleep(700);
 
   const seq = await maxSeq();
   await js(`(() => {
