@@ -17,7 +17,7 @@ globalThis.localStorage = {
   removeItem(k) { this._data.delete(k); },
 };
 
-const { explainStreamError, isAuthExpired, AUTH_EXPIRED_CODE } =
+const { explainStreamError, isAuthExpired, AUTH_EXPIRED_CODE, streamStatusLine } =
   await import('../src/lib/diagnostics.js');
 
 test('中文授权过期文本归类为 E-203 且标记为需重新扫码', () => {
@@ -60,4 +60,26 @@ test('浏览器解码失败归类为 E-204，并引导开启服务端转码', ()
   assert.equal(info.code, 'E-204');
   assert.equal(isAuthExpired(info), false);
   assert.match(info.steps.join(' '), /转码/);
+});
+
+// issue #16：go2rtc 的 xiaomi producer 不上报 url，旧逻辑把 url 缺失写成「未连接」。
+test('流状态行：xiaomi 流无 url 但已接收数据时不得误报未连接', () => {
+  const line = streamStatusLine('cam_1', {
+    producers: [{ protocol: 'cs2+tcp', bytes_recv: 8845823 }],
+  });
+  assert.equal(line, '- cam_1: cs2+tcp / 接收 8845823');
+  assert.doesNotMatch(line, /未连接/);
+});
+
+test('流状态行：有源 URL 时保留脱敏后的源字段', () => {
+  const line = streamStatusLine('cam_2', {
+    producers: [{ protocol: 'rtsp+tcp', bytes_recv: 100, url: 'rtsp://u:p@10.0.0.2/stream' }],
+  }, (s) => s.replace('u:p@', '***@'));
+  assert.equal(line, '- cam_2: rtsp+tcp / 接收 100 / 源 rtsp://***@10.0.0.2/stream');
+  assert.doesNotMatch(line, /未连接/);
+});
+
+test('流状态行：没有生产者时才标记未连接', () => {
+  assert.equal(streamStatusLine('cam_3', { producers: [] }), '- cam_3: 未连接');
+  assert.equal(streamStatusLine('cam_4', {}), '- cam_4: 未连接');
 });

@@ -21,7 +21,11 @@ type ffmpegProbe struct {
 var lookPath = exec.LookPath
 
 const (
-	rtspReadTimeoutMicros = "10000000"
+	// RTSP 读超时（微秒）：上游小米连接在 Wi-Fi/UDP 抖动时会停流 10~40 秒，10s 超时会让
+	// ffmpeg 刚好在重连完成前异常退出、录像被反复打断（issue #16）。放宽到 45s（与引擎
+	// miss 生产者 40s 读超时 + 转码 45s 对齐），让 recorder 熬过典型停流窗口；上游真死时由
+	// supervisor SIGINT 立即停止，不受该值影响。
+	rtspReadTimeoutMicros = "45000000"
 	segmentOutputPattern  = "%Y%m%d-%H%M%S.mp4"
 )
 

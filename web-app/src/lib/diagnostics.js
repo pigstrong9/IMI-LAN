@@ -331,6 +331,20 @@ function updateSummary() {
   return `成功 · ${versions} · 源 ${d.source || '未知'} · ${when}`;
 }
 
+// 单路流状态行（纯函数，便于单测）。go2rtc 的 xiaomi producer 不上报 url，
+// 不能把 url 缺失当成「未连接」——issue #16 里实际已收 8.8MB、协议 cs2+tcp，
+// 却被写成未连接，直接误导排查方向。
+export function streamStatusLine(name, item, sanitize = (s) => s) {
+  const p = ((item && item.producers) || [])[0] || {};
+  if (!p.protocol && !p.bytes_recv && !p.url) {
+    return `- ${sanitize(name)}: 未连接`;
+  }
+  const bits = [p.protocol || '协议未知'];
+  bits.push(p.bytes_recv ? `接收 ${p.bytes_recv}` : '暂无码率');
+  if (p.url) bits.push(`源 ${sanitize(p.url)}`);
+  return `- ${sanitize(name)}: ${bits.join(' / ')}`;
+}
+
 export async function buildDiagnosticReport(state) {
   const roomsQuery = new URLSearchParams({ region: state?.region || 'cn', id: state?.user || '' });
   const [apiInfo, logs, streams, health, rooms, gwLogs] = await Promise.all([
@@ -357,16 +371,7 @@ export async function buildDiagnosticReport(state) {
     ...(Array.isArray(rooms?.devices) ? rooms.devices.map((d) => d?.did) : []),
   ];
   const streamLines = streamNames.length
-    ? streamNames.map((name) => {
-        const item = streams[name] || {};
-        const p = (item.producers || [])[0] || {};
-        const bits = [
-          p.protocol || '协议未知',
-          p.bytes_recv ? `接收 ${p.bytes_recv}` : '暂无码率',
-          p.url ? `源 ${sanitize(p.url)}` : '未连接',
-        ];
-        return `- ${sanitize(name)}: ${bits.join(' / ')}`;
-      }).join('\n')
+    ? streamNames.map((name) => streamStatusLine(name, streams[name], sanitize)).join('\n')
     : '- 无流配置';
 
   return [
