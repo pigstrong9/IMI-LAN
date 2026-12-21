@@ -13,7 +13,7 @@ IMI-LAN 直接在本地拉流，**0.3–2 秒秒开**，多画面同屏、本地
 
 <p>
   <a href="https://github.com/pigstrong9/IMI-LAN/releases/latest">
-    <img src="docs/assets/badges/latest-release.svg" alt="最新版本 v2.2.0" />
+    <img src="docs/assets/badges/latest-release.svg" alt="最新版本 v2.2.1" />
   </a>
   <a href="https://github.com/pigstrong9/IMI-LAN/releases">
     <img src="docs/assets/badges/downloads.svg" alt="总下载 2,600" />
