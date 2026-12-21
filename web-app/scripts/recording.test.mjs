@@ -9,6 +9,7 @@ import {
   formatDuration,
   withRanges,
   pickClipAt,
+  resolveSeekOffset,
   UNKNOWN_CLIP_SECS,
 } from '../src/lib/recording.js';
 
@@ -89,6 +90,22 @@ test('withRanges marks missing duration / gap as unknown fixed short blocks', ()
   assert.ok(r[0].end - r[0].start <= 60);
 });
 
+test('withRanges keeps real duration even when gap is flagged after it', () => {
+  const base = 1766000000;
+  // 后端实测真实时长 60s 并标记其后存在中断缺口：仍按真实 60s 展示，而不是 unknown
+  const r = withRanges(
+    [
+      { name: 'a', start: base, duration: 60, gap: true },
+      { name: 'b', start: base + 1200, duration: 120 },
+    ],
+    { activeName: '', now: base + 1300 },
+  );
+  assert.equal(r[0].dur, 60);
+  assert.equal(r[0].unknown, false);
+  assert.equal(r[1].dur, 120);
+  assert.equal(r[1].unknown, false);
+});
+
 test('withRanges treats absurd explicit duration as unknown and uses age only for active clip', () => {
   const base = 1766000000;
   const r = withRanges(
@@ -130,6 +147,20 @@ test('pickClipAt hits known clips but never clamps gap clicks to clip end', () =
   const unknownHit = pickClipAt(clips, base + 1210);
   assert.equal(unknownHit.clip.name, 'b');
   assert.equal(unknownHit.offset, 0);
+});
+
+test('resolveSeekOffset never clamps out-of-range offset to the very end', () => {
+  // 时长内：正常保留，靠末尾时留 0.2s 余量
+  assert.equal(resolveSeekOffset(120, 300), 120);
+  assert.equal(resolveSeekOffset(299.95, 300), 299.8);
+  // 超出/等于真实时长：回到片段开头，不能钳到 duration-0.2 触发 ended 自动连播
+  assert.equal(resolveSeekOffset(300, 300), 0);
+  assert.equal(resolveSeekOffset(600, 300), 0);
+  // 非有限时长保留请求偏移；非法输入归零
+  assert.equal(resolveSeekOffset(120, Number.NaN), 120);
+  assert.equal(resolveSeekOffset(120, Number.POSITIVE_INFINITY), 120);
+  assert.equal(resolveSeekOffset(-5, 300), 0);
+  assert.equal(resolveSeekOffset(10, 0), 0);
 });
 
 test('clock and duration formatting', () => {

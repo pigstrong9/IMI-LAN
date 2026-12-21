@@ -18,6 +18,9 @@ type recordingSegment struct {
 	Name   string
 	Start  time.Time
 	Size   int64
+	// DurationSec 是 MP4 容器 mvhd 里的真实媒体时长（秒）；0 表示无法探测
+	// （正在写入的活动分片、损坏或非 MP4 文件）。分片实际时长与设置项无关。
+	DurationSec int64
 }
 
 const segmentClockLayout = "20060102-150405"
@@ -50,8 +53,18 @@ func isDateDirName(s string) bool {
 
 // listRecordingSegments 列出某摄像头目录（<dir>/<folder>）下的合法分片，按开始时间倒序。
 // 兼容两种布局：平铺在摄像头目录下的分片，以及按日期归档到 YYYYMMDD/ 子目录里的分片。
-// 目录不存在视为空列表；符号链接与非普通文件被忽略。
+// 目录不存在视为空列表；符号链接与非普通文件被忽略。不做 MP4 时长探测（用于清理/统计）。
 func listRecordingSegments(dir, folder, camera string) ([]recordingSegment, error) {
+	return listRecordingSegmentsOpt(dir, folder, camera, false)
+}
+
+// listRecordingSegmentsWithDuration 同 listRecordingSegments，并从每个已完成分片的
+// MP4 mvhd 读取真实时长写入 DurationSec（结果按路径/大小/mtime 缓存，避免轮询重复读盘）。
+func listRecordingSegmentsWithDuration(dir, folder, camera string) ([]recordingSegment, error) {
+	return listRecordingSegmentsOpt(dir, folder, camera, true)
+}
+
+func listRecordingSegmentsOpt(dir, folder, camera string, withDuration bool) ([]recordingSegment, error) {
 	if !recordingNameRe.MatchString(camera) {
 		return nil, fmt.Errorf("摄像头名不合法：%q", camera)
 	}
@@ -71,7 +84,7 @@ func listRecordingSegments(dir, folder, camera string) ([]recordingSegment, erro
 		return nil, err
 	}
 	var out []recordingSegment
-	add := func(ent os.DirEntry) {
+	add := func(full string, ent os.DirEntry) {
 		if ent.IsDir() || ent.Type()&os.ModeSymlink != 0 || !ent.Type().IsRegular() {
 			return
 		}
@@ -83,12 +96,16 @@ func listRecordingSegments(dir, folder, camera string) ([]recordingSegment, erro
 		if err != nil || !info.Mode().IsRegular() {
 			return
 		}
-		out = append(out, recordingSegment{
+		seg := recordingSegment{
 			Camera: camera,
 			Name:   ent.Name(),
 			Start:  start,
 			Size:   info.Size(),
-		})
+		}
+		if withDuration {
+			seg.DurationSec = probeMP4DurationCached(full, info.Size(), info.ModTime().UnixNano())
+		}
+		out = append(out, seg)
 	}
 	for _, ent := range entries {
 		if ent.IsDir() {
@@ -100,11 +117,11 @@ func listRecordingSegments(dir, folder, camera string) ([]recordingSegment, erro
 				continue
 			}
 			for _, e := range sub {
-				add(e)
+				add(filepath.Join(camDir, ent.Name(), e.Name()), e)
 			}
 			continue
 		}
-		add(ent)
+		add(filepath.Join(camDir, ent.Name()), ent)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Start.Equal(out[j].Start) {

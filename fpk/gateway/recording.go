@@ -398,37 +398,31 @@ type recordingFileJSON struct {
 	Start    int64  `json:"start"`
 	Size     int64  `json:"size"`
 	Duration *int64 `json:"duration,omitempty"`
-	// Gap 标记该分片与下一段（更新的一段）之间存在录制中断缺口，duration 不可信而不输出；
-	// 前端据此把该片段按「未知时长」短块展示、不参与时间轴定位，避免把缺口画成长片段。
+	// Gap 表示该分片真实结束时间与下一段起点之间存在录制中断缺口（基于 mvhd 真实时长计算）。
+	// 仅作信息标记，不影响 duration 的可信度；duration 缺失仍表示时长未知。
 	Gap bool `json:"gap,omitempty"`
 }
 
-// segmentGapLimitSecs 是相邻分片起点差的合理上限：超过该值视为「录制中断后的缺口」，
-// 不再作为真实分片时长输出，否则时间轴色块/定位/片段信息会显示数小时的错误时长。
-// 阈值按当前分片时长收紧到 segment+30s，同时保留 300s 下限兼容调整设置前的历史分片。
-// 0 表示用默认分片时长推断。
-func segmentGapLimitSecs(segmentSecs int) int64 {
-	if segmentSecs <= 0 {
-		segmentSecs = 300
-	}
-	if segmentSecs < 300 {
-		segmentSecs = 300
-	}
-	return int64(segmentSecs) + 30
-}
+// segmentGapToleranceSecs 是判定连续分片间隔的容差（覆盖秒级取整与关键帧抖动）。
+const segmentGapToleranceSecs int64 = 5
 
-func buildRecordingFiles(segs []recordingSegment, segmentSecs int) []recordingFileJSON {
-	limit := segmentGapLimitSecs(segmentSecs)
+// buildRecordingFiles 输出分片列表。duration 只取分片 MP4 mvhd 探测到的真实时长
+// （recordingSegment.DurationSec），不再用「相邻起点差 ≤ 当前设置阈值」猜测：后者会在
+// 1 分钟分片下把分钟级中断画成真实时长，也会在调整分片时长后误判历史分片。
+// 探测不到真实时长（活动分片/损坏文件）时不输出 duration，由前端按未知时长短块处理；
+// Gap 在已知真实时长且与下一段之间存在超出容差的空档时置位。
+func buildRecordingFiles(segs []recordingSegment) []recordingFileJSON {
 	out := make([]recordingFileJSON, 0, len(segs))
 	for i, s := range segs {
 		f := recordingFileJSON{Name: s.Name, Start: s.Start.Unix(), Size: s.Size}
-		if i > 0 {
-			if d := segs[i-1].Start.Unix() - s.Start.Unix(); d > 0 && d <= limit {
-				f.Duration = &d
-			} else if d > limit {
-				f.Gap = true
+		if s.DurationSec > 0 {
+			d := s.DurationSec
+			f.Duration = &d
+			if i > 0 {
+				if gap := segs[i-1].Start.Unix() - (s.Start.Unix() + d); gap > segmentGapToleranceSecs {
+					f.Gap = true
+				}
 			}
-			// 超阈值缺口不输出 duration 并标记 gap，前端按「未知时长」短块处理，不参与定位
 		}
 		out = append(out, f)
 	}
@@ -493,12 +487,12 @@ func (s *recordingService) handleFiles(w http.ResponseWriter, r *http.Request) {
 		writeRecordingError(w, http.StatusNotFound, "未知的摄像头")
 		return
 	}
-	segs, err := listRecordingSegments(dir, s.currentSettings().folderFor(camera), camera)
+	segs, err := listRecordingSegmentsWithDuration(dir, s.currentSettings().folderFor(camera), camera)
 	if err != nil {
 		writeRecordingError(w, http.StatusInternalServerError, "读取录像目录失败")
 		return
 	}
-	files := buildRecordingFiles(segs, s.currentSettings().SegmentSecs)
+	files := buildRecordingFiles(segs)
 	if dateFilter != "" {
 		filtered := make([]recordingFileJSON, 0, len(files))
 		for i, f := range files {

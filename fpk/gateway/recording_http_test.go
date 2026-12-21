@@ -301,8 +301,15 @@ func TestRecordingFilesSummaryAndDuration(t *testing.T) {
 	if err := os.MkdirAll(camDir, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"20261220-230000.mp4", "20261220-230500.mp4", "20261219-100000.mp4"} {
-		if err := os.WriteFile(filepath.Join(camDir, name), []byte("12345"), 0o640); err != nil {
+	var totalBytes int64
+	for name, secs := range map[string]int{
+		"20261220-230000.mp4": 300,
+		"20261220-230500.mp4": 120, // 与相邻起点差 300 不同，证明时长来自真实 mvhd
+		"20261219-100000.mp4": 300,
+	} {
+		data := buildTestMP4(secs)
+		totalBytes += int64(len(data))
+		if err := os.WriteFile(filepath.Join(camDir, name), data, 0o640); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -320,11 +327,11 @@ func TestRecordingFilesSummaryAndDuration(t *testing.T) {
 	if resp.Camera != "cam_1" || len(resp.Files) != 3 {
 		t.Fatalf("unexpected files: %+v", resp)
 	}
-	if resp.Files[0].Name != "20261220-230500.mp4" || resp.Files[0].Duration != nil {
-		t.Fatalf("newest file should have no duration: %+v", resp.Files[0])
+	if resp.Files[0].Name != "20261220-230500.mp4" || resp.Files[0].Duration == nil || *resp.Files[0].Duration != 120 {
+		t.Fatalf("newest file should carry actual duration 120: %+v", resp.Files[0])
 	}
 	if resp.Files[1].Name != "20261220-230000.mp4" || resp.Files[1].Duration == nil || *resp.Files[1].Duration != 300 {
-		t.Fatalf("duration between 23:05 and 23:00 should be 300: %+v", resp.Files[1])
+		t.Fatalf("older file should carry actual duration 300: %+v", resp.Files[1])
 	}
 	// date filter
 	rec = doReq(mux, http.MethodGet, "/recording/files?camera=cam_1&date=20261219", "", nil)
@@ -360,8 +367,8 @@ func TestRecordingFilesSummaryAndDuration(t *testing.T) {
 	for _, s := range sum.Cameras {
 		if s.Name == "cam_1" {
 			found = true
-			if s.Count != 3 || s.Bytes != 15 {
-				t.Fatalf("summary cam_1 mismatch: %+v", s)
+			if s.Count != 3 || s.Bytes != totalBytes {
+				t.Fatalf("summary cam_1 mismatch: %+v want bytes=%d", s, totalBytes)
 			}
 		}
 	}
@@ -370,9 +377,8 @@ func TestRecordingFilesSummaryAndDuration(t *testing.T) {
 	}
 }
 
-func TestBuildRecordingFilesCapsGapDuration(t *testing.T) {
-	// 23:00、23:05 连续录制（间隔 300s，应输出 duration），
-	// 次日 08:00 续录（间隔 9h，属于录制中断缺口，不应输出 duration 且标记 gap）。
+func TestBuildRecordingFilesUsesActualDuration(t *testing.T) {
+	// 分片时长只取实测真实时长（mvhd），不再按相邻起点差 + 当前设置阈值猜测。
 	parse := func(s string) time.Time {
 		tm, ok := parseSegmentStart(s, time.Local)
 		if !ok {
@@ -381,43 +387,63 @@ func TestBuildRecordingFilesCapsGapDuration(t *testing.T) {
 		return tm
 	}
 	segs := []recordingSegment{
-		{Name: "20261221-080000.mp4", Start: parse("20261221-080000.mp4")},
-		{Name: "20261220-230500.mp4", Start: parse("20261220-230500.mp4")},
-		{Name: "20261220-230000.mp4", Start: parse("20261220-230000.mp4")},
+		{Name: "20261221-080000.mp4", Start: parse("20261221-080000.mp4"), DurationSec: 60},
+		{Name: "20261220-230500.mp4", Start: parse("20261220-230500.mp4"), DurationSec: 300},
+		{Name: "20261220-230000.mp4", Start: parse("20261220-230000.mp4"), DurationSec: 300},
 	}
-	out := buildRecordingFiles(segs, 300)
+	out := buildRecordingFiles(segs)
 	if len(out) != 3 {
 		t.Fatalf("want 3 files, got %d", len(out))
 	}
-	// out[0] 最新，无 duration；out[1] 到 out[0] 是 9h 缺口 -> 无 duration + gap
-	if out[0].Duration != nil {
-		t.Fatalf("newest must have no duration: %+v", out[0])
+	// 最新分片同样输出真实时长
+	if out[0].Duration == nil || *out[0].Duration != 60 || out[0].Gap {
+		t.Fatalf("newest actual duration mismatch: %+v", out[0])
 	}
-	if out[1].Duration != nil || !out[1].Gap {
-		t.Fatalf("9h gap must not produce duration and must be marked gap: %+v", out[1])
+	// 23:05 段真实 300s，结束后到次日 08:00 有缺口 -> duration 仍为 300 且标记 gap
+	if out[1].Duration == nil || *out[1].Duration != 300 || !out[1].Gap {
+		t.Fatalf("segment before long gap must keep actual duration and set gap: %+v", out[1])
 	}
-	// out[2] 到 out[1] 是连续 300s -> 有 duration
+	// 23:00 段真实 300s，正好接上 23:05 -> 无缺口
 	if out[2].Duration == nil || *out[2].Duration != 300 || out[2].Gap {
-		t.Fatalf("continuous 300s gap want duration=300, got %+v", out[2])
+		t.Fatalf("continuous segment mismatch: %+v", out[2])
 	}
 
-	// 300s 配置下 1200s 中断（漏掉多个分片）同样必须判为缺口
-	gapSegs := []recordingSegment{
-		{Name: "20261220-122500.mp4", Start: parse("20261220-122500.mp4")},
-		{Name: "20261220-120500.mp4", Start: parse("20261220-120500.mp4")},
+	// 60s 分片中途中断 130s：旧实现会把 130s 相邻起点差当 duration；现在应保持真实 60s 并标 gap
+	shortGap := []recordingSegment{
+		{Name: "20261220-100210.mp4", Start: parse("20261220-100210.mp4"), DurationSec: 60},
+		{Name: "20261220-100000.mp4", Start: parse("20261220-100000.mp4"), DurationSec: 60},
 	}
-	gapOut := buildRecordingFiles(gapSegs, 300)
-	if gapOut[1].Duration != nil || !gapOut[1].Gap {
-		t.Fatalf("1200s interruption must be marked gap without duration: %+v", gapOut[1])
+	sg := buildRecordingFiles(shortGap)
+	if sg[1].Duration == nil || *sg[1].Duration != 60 || !sg[1].Gap {
+		t.Fatalf("130s interruption after 60s segment must keep duration=60 with gap: %+v", sg[1])
+	}
+	if sg[0].Duration == nil || *sg[0].Duration != 60 {
+		t.Fatalf("newest segment must keep actual duration 60: %+v", sg[0])
 	}
 
-	// 调整设置前录制的历史 300s 分片在 segment_secs=60 下仍应输出 duration
-	histOut := buildRecordingFiles(segs, 60)
-	if histOut[2].Duration == nil || *histOut[2].Duration != 300 || histOut[2].Gap {
-		t.Fatalf("historical 300s segment under segment_secs=60 want duration=300, got %+v", histOut[2])
+	// 历史不同分片时长（调短/调长设置前录制）各自按真实时长输出，与当前设置无关
+	hist := []recordingSegment{
+		{Name: "20261220-123000.mp4", Start: parse("20261220-123000.mp4"), DurationSec: 1800},
+		{Name: "20261220-120000.mp4", Start: parse("20261220-120000.mp4"), DurationSec: 1800},
 	}
-	if histOut[1].Duration != nil || !histOut[1].Gap {
-		t.Fatalf("9h gap under segment_secs=60 must stay gap: %+v", histOut[1])
+	ho := buildRecordingFiles(hist)
+	if ho[0].Duration == nil || *ho[0].Duration != 1800 || ho[0].Gap {
+		t.Fatalf("historical 1800s segment must keep duration: %+v", ho[0])
+	}
+	if ho[1].Duration == nil || *ho[1].Duration != 1800 || ho[1].Gap {
+		t.Fatalf("historical 1800s segment #2 mismatch: %+v", ho[1])
+	}
+
+	// 探测不到时长（活动分片/损坏文件）：不得再用相邻起点差推算 duration
+	unknown := []recordingSegment{
+		{Name: "20261220-120100.mp4", Start: parse("20261220-120100.mp4")},
+		{Name: "20261220-120000.mp4", Start: parse("20261220-120000.mp4")},
+	}
+	uo := buildRecordingFiles(unknown)
+	for _, f := range uo {
+		if f.Duration != nil {
+			t.Fatalf("unknown duration must not be inferred from neighbor starts: %+v", f)
+		}
 	}
 }
 

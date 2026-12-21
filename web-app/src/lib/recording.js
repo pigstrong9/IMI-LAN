@@ -158,9 +158,10 @@ export const MAX_CLIP_GAP_SECS = 7230;
 export const UNKNOWN_CLIP_SECS = 60;
 
 /**
- * 给升序分片补上 end。只有网关明确给出的可信 duration 才作为片段时长；
- * 缺失 duration、gap=true 或超过 MAX_CLIP_GAP_SECS 的片段标记 unknown，按固定短块
+ * 给升序分片补上 end。网关已从 MP4 mvhd 给出真实 duration，只有该值可信时才直接采用；
+ * 缺失 duration 或超过 MAX_CLIP_GAP_SECS 的脏数据标记 unknown，按固定短块
  * （UNKNOWN_CLIP_SECS）展示，不再用下一段起点推算（否则缺口会被画成长片段）。
+ * gap 仅表示该片段之后有录制中断（可能是真实时长），不单独触发 unknown。
  * 正在录制中的活动分片按已录时长（now - start）估算；其余未知片段不参与时间轴定位。
  */
 export function withRanges(files, { activeName = '', now = Math.floor(Date.now() / 1000) } = {}) {
@@ -171,7 +172,7 @@ export function withRanges(files, { activeName = '', now = Math.floor(Date.now()
     const active = !!activeName && f.name === activeName;
     let dur = raw;
     let unknown = false;
-    if (f.gap || raw <= 0 || raw > MAX_CLIP_GAP_SECS) {
+    if (!(raw > 0 && raw <= MAX_CLIP_GAP_SECS)) {
       if (active) {
         const age = now - start;
         dur = age > 0 && age <= MAX_CLIP_GAP_SECS ? age : UNKNOWN_CLIP_SECS;
@@ -182,6 +183,21 @@ export function withRanges(files, { activeName = '', now = Math.floor(Date.now()
     }
     return { ...f, start, end: start + dur, dur, active, unknown };
   });
+}
+
+/**
+ * 计算视频元数据加载后的真实定位偏移。请求偏移超过媒体真实时长时（例如时间轴
+ * 估算出的偏移比实际片段更长），必须回到片段开头播放，不能钳到片尾 duration-0.2：
+ * 否则视频会立刻 ended 并触发自动连播跳到下一段。偏移在时长内时正常钳到末尾前 0.2s。
+ * duration 非有限数（未知/流式）时保留请求偏移。
+ */
+export function resolveSeekOffset(requestedOffset, duration) {
+  const req = Math.max(0, Number(requestedOffset) || 0);
+  if (req <= 0) return 0;
+  if (typeof duration !== 'number' || !Number.isFinite(duration)) return req;
+  if (duration <= 0) return 0;
+  if (req >= duration) return 0;
+  return Math.min(req, Math.max(0, duration - 0.2));
 }
 
 /**

@@ -11,6 +11,7 @@ import {
   groupRecordingFilesByDate,
   pickClipAt,
   recordingFileUrl,
+  resolveSeekOffset,
   withRanges,
 } from '../lib/recording.js';
 
@@ -223,8 +224,13 @@ export default function RecordingDrawer({ support, onClose }) {
     v.volume = volume;
     v.muted = muted;
     const req = reqRef.current;
-    const maxOff = Number.isFinite(v.duration) ? Math.max(0, v.duration - 0.2) : req.offset;
-    const off = Math.min(req.offset || 0, maxOff);
+    const requested = Math.max(0, Number(req.offset) || 0);
+    const off = resolveSeekOffset(requested, v.duration);
+    // 请求偏移超出媒体真实时长时回退到片段开头，避免钳到片尾立刻 ended 自动连播。
+    if (off !== requested) {
+      reqRef.current.offset = off;
+      setVideoPos(off);
+    }
     if (off > 0) {
       try { v.currentTime = off; } catch { /* noop */ }
     }
