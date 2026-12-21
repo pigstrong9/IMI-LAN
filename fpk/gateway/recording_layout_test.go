@@ -187,3 +187,38 @@ func TestFolderRenameMigratesLegacyDirAndRestarts(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+// F-05: 摄像头未在录制时，PUT 固定中文目录名也应迁移旧 cam_xxx 目录，
+// 否则历史录像在回看页「消失」（之前仅 startProcLocked 会迁移）。
+func TestFolderRenameMigratesLegacyDirWhenDisabled(t *testing.T) {
+	c := newFakeController(map[string]string{"cam_1": "xiaomi://u:p@192.0.2.1"})
+	settings := enabledSettings("cam_1")
+	settings.Enabled = false
+	settings.Cameras["cam_1"] = cameraSetting{Enabled: false}
+	m, cand := newTestManager(t, c, settings)
+
+	legacy := filepath.Join(cand.Path, "cam_1")
+	if err := os.MkdirAll(legacy, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	old := filepath.Join(legacy, "20200101-000000.mp4")
+	if err := os.WriteFile(old, []byte("old"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	next := settings
+	next.Cameras["cam_1"] = cameraSetting{Enabled: false, Label: "主卧"}
+	m.apply(next)
+
+	moved := filepath.Join(cand.Path, "主卧", "20200101-000000.mp4")
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		if _, err := os.Stat(moved); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("legacy segment not migrated while camera disabled: %s", moved)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}

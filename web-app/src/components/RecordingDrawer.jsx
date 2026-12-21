@@ -10,6 +10,7 @@ import {
   formatDuration,
   groupRecordingFilesByDate,
   recordingFileUrl,
+  withRanges,
 } from '../lib/recording.js';
 
 const DAY_SECONDS = 86400;
@@ -37,24 +38,6 @@ function pickDefaultClip(clips) {
     if (!clips[i].active) return clips[i];
   }
   return clips[clips.length - 1] || null;
-}
-
-/**
- * 给升序分片补上 end：优先用网关给的 duration，缺失时用下一段起点推算；
- * 最后一段（可能是正在写入的分片）离现在很近就按已录时长算，否则兜底 60 秒。
- */
-function withRanges(files) {
-  const asc = [...(files || [])].sort((a, b) => Number(a.start) - Number(b.start));
-  return asc.map((f, i) => {
-    const start = Number(f.start);
-    let dur = Number(f.duration) || 0;
-    if (!dur && i < asc.length - 1) dur = Math.max(0, Number(asc[i + 1].start) - start);
-    if (!dur) {
-      const age = Math.floor(Date.now() / 1000) - start;
-      dur = age > 0 && age < 3600 ? age : 60;
-    }
-    return { ...f, start, end: start + dur, dur };
-  });
 }
 
 /**

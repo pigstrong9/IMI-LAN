@@ -187,3 +187,42 @@ func TestDirUsageBytes(t *testing.T) {
 		t.Fatalf("missing dir should be 0: %d %v", empty, err)
 	}
 }
+
+func TestSegmentFilePathRejectsParentSymlink(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink test requires Unix")
+	}
+	root := t.TempDir()
+	outside := filepath.Join(root, "outside")
+	if err := os.MkdirAll(outside, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	name := "20261221-090000.mp4"
+	if err := os.WriteFile(filepath.Join(outside, name), []byte("secret"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	// camDir 指向外部目录的符号链接
+	camLink := filepath.Join(root, "cam_1")
+	if err := os.Symlink(outside, camLink); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := segmentFilePath(root, "cam_1", name); err == nil {
+		t.Fatal("symlinked camDir must be rejected")
+	}
+	// 真实目录，但日期子目录为链接
+	realCam := filepath.Join(root, "cam_2")
+	if err := os.MkdirAll(realCam, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	dateLink := filepath.Join(realCam, "20261221")
+	if err := os.Symlink(outside, dateLink); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := segmentFilePath(root, "cam_2", name); err == nil {
+		t.Fatal("symlinked date dir must be rejected")
+	}
+	// listRecordingSegments 同样不能跟随 camDir 链接
+	if _, err := listRecordingSegments(root, "cam_1", "cam_1"); err == nil {
+		t.Fatal("listRecordingSegments must reject symlinked camDir")
+	}
+}

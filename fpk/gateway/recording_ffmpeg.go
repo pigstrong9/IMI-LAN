@@ -80,7 +80,10 @@ func buildSegmentArgs(ffmpegPath, rtspURL, camera, outDir string, segmentSecs in
 	if segmentSecs < 1 {
 		segmentSecs = 300
 	}
-	pattern := filepath.Join(outDir, camera, segmentOutputPattern)
+	// ffmpeg 的 -strftime 1 会把整个输出模式当模板展开，目录段里若含 %Y 等
+	// 指令会被错误展开。对非时间部分做 %% 转义，只保留结尾时间格式为单个 % 指令。
+	escapeStrftime := func(s string) string { return strings.ReplaceAll(s, "%", "%%") }
+	pattern := filepath.Join(escapeStrftime(outDir), escapeStrftime(camera), segmentOutputPattern)
 	return []string{
 		"-hide_banner",
 		"-loglevel", "warning",

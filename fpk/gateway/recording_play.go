@@ -4,16 +4,21 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 )
 
 // 回放转码缓存目录（位于录像根目录下，隐藏目录，不参与分片列举与保留清理的扫描）。
 const transcodeDirName = ".transcode"
+
+// 全局转码并发上限：libopenh264 软编占用大量 CPU，限制同时运行的转码数量。
+const transcodeMaxConcurrent = 2
 
 var errPlayFFmpegUnavailable = errors.New("转码服务不可用（未检测到 ffmpeg）")
 
@@ -54,14 +59,24 @@ func removeTranscodeCache(dir, camera, name string) {
 	_ = os.Remove(transcodeCachePath(dir, camera, name))
 }
 
+// sourceExists 判断某摄像头分片是否仍存在。folder 由设置解析（可能是中文目录名），
+// 用 segmentFilePath 兼容日期子目录与平铺两种布局；同时拒绝符号链接与非法路径。
+type sourceExistsFn func(camera, name string) bool
+
 // sweepTranscodeCache 清理无主的转码缓存：源分片已不存在的缓存文件，以及
 // 超过 15 分钟残留的转码临时文件（较新的临时文件可能正在被 ffmpeg 写入，跳过）。
-// 返回删除的文件数。
-func sweepTranscodeCache(dir string) int {
+// sourceExists 为 nil 时回退到旧平铺判断（仅供兼容测试夹具）。返回删除的文件数。
+func sweepTranscodeCache(dir string, sourceExists sourceExistsFn) int {
 	root := filepath.Join(dir, transcodeDirName)
 	cams, err := os.ReadDir(root)
 	if err != nil {
 		return 0
+	}
+	if sourceExists == nil {
+		sourceExists = func(camera, name string) bool {
+			_, err := os.Stat(filepath.Join(dir, camera, name))
+			return err == nil
+		}
 	}
 	removed := 0
 	for _, ce := range cams {
@@ -92,11 +107,63 @@ func sweepTranscodeCache(dir string) int {
 			if !recordingSegmentRe.MatchString(name) {
 				continue
 			}
-			if _, err := os.Stat(filepath.Join(dir, cam, name)); errors.Is(err, os.ErrNotExist) {
+			// 用设置解析后的真实目录判断源是否存在：中文目录 + 日期归档后源在
+			// dir/<folder>/<YYYYMMDD>/<name>，旧平铺判断会误删有效缓存。
+			if !sourceExists(cam, name) {
 				if os.Remove(full) == nil {
 					removed++
 				}
 			}
+		}
+	}
+	return removed
+}
+
+// transcodeCacheMaxBytes 是 .transcode 缓存的总容量上限（2 GiB）。
+// 超过时按修改时间从旧到新淘汰普通缓存文件（跳过 .play- 临时文件与正在被读的文件）。
+const transcodeCacheMaxBytes int64 = 2 << 30
+
+// pruneTranscodeCacheBySize 在缓存总量超过上限时按 LRU 删除最旧缓存，返回删除数。
+func pruneTranscodeCacheBySize(dir string, maxBytes int64) int {
+	if maxBytes <= 0 {
+		maxBytes = transcodeCacheMaxBytes
+	}
+	root := filepath.Join(dir, transcodeDirName)
+	type item struct {
+		path string
+		size int64
+		mod  time.Time
+	}
+	var items []item
+	var total int64
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		name := d.Name()
+		if strings.HasPrefix(name, ".play-") || !recordingSegmentRe.MatchString(name) {
+			return nil
+		}
+		info, e := d.Info()
+		if e != nil || !info.Mode().IsRegular() {
+			return nil
+		}
+		items = append(items, item{path: p, size: info.Size(), mod: info.ModTime()})
+		total += info.Size()
+		return nil
+	})
+	if total <= maxBytes {
+		return 0
+	}
+	sort.Slice(items, func(i, j int) bool { return items[i].mod.Before(items[j].mod) })
+	removed := 0
+	for _, it := range items {
+		if total <= maxBytes {
+			break
+		}
+		if os.Remove(it.path) == nil {
+			total -= it.size
+			removed++
 		}
 	}
 	return removed
@@ -187,16 +254,30 @@ func (s *recordingService) ensurePlayCache(dir, camera, name, input string) (str
 	s.playInflight[cache] = job
 	s.playMu.Unlock()
 
-	cache, err := s.runTranscode(cache, input)
+	// 全局并发闸门：未初始化时惰性创建（兼容测试直接构造 recordingService）。
+	if s.transcodeSem == nil {
+		s.playMu.Lock()
+		if s.transcodeSem == nil {
+			s.transcodeSem = make(chan struct{}, transcodeMaxConcurrent)
+		}
+		s.playMu.Unlock()
+	}
+	s.transcodeSem <- struct{}{}
+	defer func() { <-s.transcodeSem }()
+
+	// 用注册时的 key 删除：runTranscode 失败时返回空串，若用被覆盖的 cache
+	// 去 delete，真正 key 会残留且 job.err 永久保留，导致该分片重启前一直复用旧错误。
+	key := cache
+	out, err := s.runTranscode(key, input)
 	job.err = err
 	s.playMu.Lock()
-	delete(s.playInflight, cache)
+	delete(s.playInflight, key)
 	s.playMu.Unlock()
 	close(job.done)
 	if err != nil {
 		return "", err
 	}
-	return cache, nil
+	return out, nil
 }
 
 func (s *recordingService) runTranscode(cache, input string) (string, error) {
@@ -211,14 +292,47 @@ func (s *recordingService) runTranscode(cache, input string) (string, error) {
 	tmpName := tmp.Name()
 	_ = tmp.Close()
 
-	// 不随请求 context 取消：用户切走/关闭页面时也尽量把缓存转完，下次可直接播放
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	// 不随单个请求 context 取消：用户切走/关闭页面时也尽量把缓存转完，下次可直接播放。
+	// 但生命周期绑定服务 playCtx：网关关闭时 close() 取消它，exec.CommandContext 会
+	// 立即终止 ffmpeg，避免孤儿进程与残留的 .play- 临时文件。
+	base := s.playCtx
+	if base == nil {
+		base = context.Background() // 兼容直接构造 recordingService 的测试夹具
+	}
+	ctx, cancel := context.WithTimeout(base, 10*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, s.ffmpegPath, buildPlayArgs(input, tmpName)...)
-	out, err := cmd.CombinedOutput()
+	// 与录制进程共用同一套隔离：Linux 设进程组+Pdeathsig，Windows 加入 Job Object，
+	// 确保网关被强杀时内核/NULL 设备一并回收转码子进程。
+	configureChildProcess(cmd)
+	tail := &tailBuffer{max: 2048}
+	cmd.Stdout = tail
+	cmd.Stderr = tail
+	if err := cmd.Start(); err != nil {
+		_ = os.Remove(tmpName)
+		return "", fmt.Errorf("启动转码进程失败：%v", err)
+	}
+	// 登记进行中的转码命令，供 close() 显式收尾（不依赖 ctx 被观察到）。
+	s.playMu.Lock()
+	if s.playCmds == nil {
+		s.playCmds = map[*exec.Cmd]struct{}{}
+	}
+	s.playCmds[cmd] = struct{}{}
+	s.playMu.Unlock()
+	defer func() {
+		s.playMu.Lock()
+		delete(s.playCmds, cmd)
+		s.playMu.Unlock()
+	}()
+	if s.isolation != nil && cmd.Process != nil {
+		if err := s.isolation.AssignPID(cmd.Process.Pid); err != nil {
+			log.Printf("[recording] 将转码 ffmpeg(pid=%d) 加入进程隔离失败：%v", cmd.Process.Pid, err)
+		}
+	}
+	err = cmd.Wait()
 	if err != nil {
 		_ = os.Remove(tmpName)
-		msg := strings.TrimSpace(string(out))
+		msg := strings.TrimSpace(tail.String())
 		if len(msg) > 240 {
 			msg = msg[len(msg)-240:]
 		}

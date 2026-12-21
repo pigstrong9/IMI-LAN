@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -39,6 +41,7 @@ type recordingService struct {
 	configPath string
 	candidates []dirCandidate
 	allowAny   bool
+	defaultDir string
 
 	ffmpegAvailable bool
 	ffmpegVersion   string
@@ -48,6 +51,17 @@ type recordingService struct {
 	// 回放转码（HEVC → H.264）的同名缓存互斥：同一缓存文件只跑一个 ffmpeg
 	playMu       sync.Mutex
 	playInflight map[string]*playJob
+	// 全局转码并发闸门：libopenh264 软编很吃 CPU，限制同时在跑的转码数，
+	// 多余的并发请求排队等待（受各自 context 控制），避免打满 NAS CPU/磁盘。
+	transcodeSem chan struct{}
+
+	// 回放转码子进程的生命周期管理（与录制进程共用同一套进程隔离抽象）：
+	// playCtx 在 close() 时取消，让进行中的 ffmpeg 随网关退出被终止；
+	// playCmds 记录正在运行的转码命令（复用 playMu 保护），便于 close 时显式收尾。
+	playCtx    context.Context
+	playCancel context.CancelFunc
+	playCmds   map[*exec.Cmd]struct{}
+	isolation  processIsolation
 
 	mu       sync.Mutex
 	settings recordingSettings
@@ -61,6 +75,21 @@ func newRecordingService(settingsPath, defaultDir string, extraCandidates []stri
 	settings.normalize()
 
 	cands := parseEnvCandidates(os.Getenv("TRIM_DATA_SHARE_PATHS"), os.Getenv("TRIM_DATA_ACCESSIBLE_PATHS"), defaultDir)
+	// 桌面任意目录模式：-recording-dir 指定的默认目录作为首个候选，
+	// 这样前端候选列表可见，且未写入设置时 resolveSettingsDir 能回退到它。
+	if allowAny && strings.TrimSpace(defaultDir) != "" && filepath.IsAbs(defaultDir) {
+		clean := filepath.Clean(defaultDir)
+		dup := false
+		for _, c := range cands {
+			if pathEqual(canonicalDir(c.Path), canonicalDir(clean)) {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			cands = append([]dirCandidate{{Path: clean, Label: filepath.Base(clean)}}, cands...)
+		}
+	}
 	for _, p := range extraCandidates {
 		p = strings.TrimSpace(p)
 		if p == "" || !filepath.IsAbs(p) {
@@ -79,11 +108,17 @@ func newRecordingService(settingsPath, defaultDir string, extraCandidates []stri
 		}
 	}
 
+	playCtx, playCancel := context.WithCancel(context.Background())
 	svc := &recordingService{
-		configPath: settingsPath,
-		candidates: cands,
-		allowAny:   allowAny,
-		settings:   settings,
+		configPath:   settingsPath,
+		candidates:   cands,
+		allowAny:     allowAny,
+		defaultDir:   defaultDir,
+		settings:     settings,
+		transcodeSem: make(chan struct{}, transcodeMaxConcurrent),
+		playCtx:      playCtx,
+		playCancel:   playCancel,
+		playCmds:     map[*exec.Cmd]struct{}{},
 	}
 
 	ffmpegPath := ""
@@ -102,6 +137,9 @@ func newRecordingService(settingsPath, defaultDir string, extraCandidates []stri
 		log.Printf("[recording] 创建进程隔离失败（继续运行）：%v", isoErr)
 		isol = nil
 	}
+	// 回放转码与录制共用同一进程隔离实例：Windows 下 Job Object 在网关退出时
+	// 一并终止所有子进程（含转码 ffmpeg），Linux 下由 Pdeathsig 兜底。
+	svc.isolation = isol
 
 	apiBase := strings.TrimRight(go2rtcAddr, "/")
 	deps := recorderDeps{
@@ -112,12 +150,33 @@ func newRecordingService(settingsPath, defaultDir string, extraCandidates []stri
 			return fetchGo2RTCStreams(apiBase, go2rtcUser, go2rtcPass, 3*time.Second)
 		},
 	}
-	svc.mgr = newRecordingManager(deps, settings, cands, allowAny)
+	svc.mgr = newRecordingManager(deps, settings, cands, allowAny, defaultDir)
 	return svc, nil
 }
 
 func (s *recordingService) close() {
-	if s != nil && s.mgr != nil {
+	if s == nil {
+		return
+	}
+	// 先取消转码 context：让 exec.CommandContext 立即终止进行中的 ffmpeg。
+	if s.playCancel != nil {
+		s.playCancel()
+	}
+	// 再显式收尾仍在运行的转码进程（覆盖 CommandContext 尚未观察到 cancel 的窗口），
+	// 并按进程组发信号，避免子进程随网关退出成为孤儿。
+	s.playMu.Lock()
+	cmds := make([]*exec.Cmd, 0, len(s.playCmds))
+	for cmd := range s.playCmds {
+		cmds = append(cmds, cmd)
+	}
+	s.playCmds = map[*exec.Cmd]struct{}{}
+	s.playMu.Unlock()
+	for _, cmd := range cmds {
+		if cmd.Process != nil {
+			killProcess(cmd.Process)
+		}
+	}
+	if s.mgr != nil {
 		s.mgr.close()
 	}
 }
@@ -149,6 +208,17 @@ func writeRecordingError(w http.ResponseWriter, status int, msg string) {
 
 // validateSettingsTarget 解析并写探测目标目录，返回 HTTP 风格状态码（400 参数非法 / 409 目录不可用）。
 func (s *recordingService) validateSettingsTarget(next recordingSettings) (dirCandidate, int, error) {
+	// 桌面任意目录模式：未设置目录时用 defaultDir，先于飞牛授权错误分支。
+	if s.allowAny && next.Dir == "" && s.defaultDir != "" {
+		if err := allowedAnyDir(s.defaultDir); err != nil {
+			return dirCandidate{}, http.StatusBadRequest, err
+		}
+		clean := canonicalDir(s.defaultDir)
+		if err := validateWritableDir(clean); err != nil {
+			return dirCandidate{}, http.StatusConflict, err
+		}
+		return dirCandidate{Path: clean, Label: filepath.Base(clean)}, http.StatusOK, nil
+	}
 	if next.Dir == "" {
 		if len(s.candidates) == 0 {
 			return dirCandidate{}, http.StatusConflict, errors.New("没有已授权的共享文件夹，请在飞牛应用中心为 IMI-LAN 授权共享文件夹后重启应用")
@@ -304,9 +374,15 @@ func (s *recordingService) handleSettingsPut(w http.ResponseWriter, r *http.Requ
 		writeRecordingError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if _, status, err := s.validateSettingsTarget(next); err != nil {
-		writeRecordingError(w, status, err.Error())
-		return
+	// 仅当本次请求显式携带 dir（或当前目录仍需校验）时做目录目标校验。
+	// 授权目录被撤销等导致当前 dir 失效时，用户仍需能关闭录像或改无关设置；
+	// 目录失效由 manager 的 applySettingsLocked 统一处理（置 dirWritable=false 并停录），
+	// 不在此处用 400/409 阻断整个 PUT。
+	if patch.Dir != nil {
+		if _, status, err := s.validateSettingsTarget(next); err != nil {
+			writeRecordingError(w, status, err.Error())
+			return
+		}
 	}
 	if err := saveRecordingSettings(s.configPath, next); err != nil {
 		writeRecordingError(w, http.StatusInternalServerError, "写入设置失败："+err.Error())
@@ -324,14 +400,26 @@ type recordingFileJSON struct {
 	Duration *int64 `json:"duration,omitempty"`
 }
 
-func buildRecordingFiles(segs []recordingSegment) []recordingFileJSON {
+// segmentGapLimitSecs 是分片间隔的合理上限：相邻分片起点差超过
+// 2×segment_secs + 30s 视为「录制中断后的缺口」，不再作为真实分片时长输出，
+// 否则时间轴色块/定位/片段信息会显示数小时的错误时长。0 表示用分片时长推断。
+func segmentGapLimitSecs(segmentSecs int) int64 {
+	if segmentSecs <= 0 {
+		segmentSecs = 300
+	}
+	return int64(segmentSecs)*2 + 30
+}
+
+func buildRecordingFiles(segs []recordingSegment, segmentSecs int) []recordingFileJSON {
+	limit := segmentGapLimitSecs(segmentSecs)
 	out := make([]recordingFileJSON, 0, len(segs))
 	for i, s := range segs {
 		f := recordingFileJSON{Name: s.Name, Start: s.Start.Unix(), Size: s.Size}
 		if i > 0 {
-			if d := segs[i-1].Start.Unix() - s.Start.Unix(); d > 0 {
+			if d := segs[i-1].Start.Unix() - s.Start.Unix(); d > 0 && d <= limit {
 				f.Duration = &d
 			}
+			// 超阈值缺口不输出 duration，前端会按「未知/录制中」处理，不参与定位
 		}
 		out = append(out, f)
 	}
@@ -401,7 +489,7 @@ func (s *recordingService) handleFiles(w http.ResponseWriter, r *http.Request) {
 		writeRecordingError(w, http.StatusInternalServerError, "读取录像目录失败")
 		return
 	}
-	files := buildRecordingFiles(segs)
+	files := buildRecordingFiles(segs, s.currentSettings().SegmentSecs)
 	if dateFilter != "" {
 		filtered := make([]recordingFileJSON, 0, len(files))
 		for i, f := range files {

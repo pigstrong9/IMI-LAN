@@ -147,7 +147,7 @@ func newTestManager(t *testing.T, c *fakeController, settings recordingSettings)
 		diskEvery:     time.Hour,
 	}
 	cands := []dirCandidate{{Path: dir, Label: "应用文件 · 录像"}}
-	m := newRecordingManager(deps, settings, cands, false)
+	m := newRecordingManager(deps, settings, cands, false, "")
 	t.Cleanup(func() { m.close() })
 	return m, cands[0]
 }
@@ -249,7 +249,7 @@ func TestRecorderCrashLogDoesNotLeakSecret(t *testing.T) {
 		backoffDelays: []time.Duration{50 * time.Millisecond},
 		streamEvery:   time.Hour, pruneEvery: time.Hour, diskEvery: time.Hour,
 	}
-	m := newRecordingManager(deps, enabledSettings("cam_1"), []dirCandidate{{Path: dir, Label: "x"}}, false)
+	m := newRecordingManager(deps, enabledSettings("cam_1"), []dirCandidate{{Path: dir, Label: "x"}}, false, "")
 	defer m.close()
 	waitCam(t, m, "cam_1", func(s cameraStatus) bool { return s.State == stateRecording })
 	c.proc(0).finish(errors.New("x xiaomi://u:secret-token@192.0.2.1"))
@@ -274,7 +274,7 @@ func TestRecorderStableRunResetsBackoff(t *testing.T) {
 		stableAfter:   40 * time.Millisecond,
 		streamEvery:   time.Hour, pruneEvery: time.Hour, diskEvery: time.Hour,
 	}
-	m := newRecordingManager(deps, enabledSettings("cam_1"), []dirCandidate{{Path: dir, Label: "x"}}, false)
+	m := newRecordingManager(deps, enabledSettings("cam_1"), []dirCandidate{{Path: dir, Label: "x"}}, false, "")
 	defer m.close()
 	waitCam(t, m, "cam_1", func(s cameraStatus) bool { return s.State == stateRecording })
 	time.Sleep(80 * time.Millisecond) // exceed stableAfter

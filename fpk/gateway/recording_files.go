@@ -59,6 +59,10 @@ func listRecordingSegments(dir, folder, camera string) ([]recordingSegment, erro
 		return nil, fmt.Errorf("录像目录名不合法：%q", folder)
 	}
 	camDir := filepath.Join(dir, folder)
+	// 摄像头目录本身若是符号链接，ReadDir 会跟随它列出共享目录外的文件。
+	if st, err := os.Lstat(camDir); err == nil && st.Mode()&os.ModeSymlink != 0 {
+		return nil, fmt.Errorf("录像目录不能是符号链接：%q", camDir)
+	}
 	entries, err := os.ReadDir(camDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -199,6 +203,32 @@ func segmentFilePath(dir, folder, name string) (string, error) {
 		return "", fmt.Errorf("录像文件名不合法：%q", name)
 	}
 	camDir := filepath.Join(dir, folder)
+
+	// 逐级拒绝符号链接分量：摄像头目录、日期子目录本身都不能是链接，
+	// 否则 Lstat 只检查最终文件仍会跟随中间链接逃逸到共享目录之外。
+	checkNoSymlink := func(p string) error {
+		st, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("录像路径含符号链接：%q", p)
+		}
+		return nil
+	}
+	if err := checkNoSymlink(camDir); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", err
+		}
+	} else if err := checkNoSymlink(filepath.Join(camDir, name[:8])); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+
+	// 规范化后的真实目录前缀，防止链接/.. 组合绕过词法检查。
+	realCam := camDir
+	if resolved, err := filepath.EvalSymlinks(camDir); err == nil {
+		realCam = resolved
+	}
 	// 优先日期子目录（YYYYMMDD/name），兼容早期平铺在摄像头目录下的分片
 	cands := []string{
 		filepath.Join(camDir, name[:8], name),
@@ -217,6 +247,12 @@ func segmentFilePath(dir, folder, name string) (string, error) {
 		}
 		if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
 			return "", fmt.Errorf("录像文件不是普通文件")
+		}
+		// 解析真实文件路径，确认仍位于规范化摄像头目录内。
+		if realFull, err := filepath.EvalSymlinks(full); err == nil {
+			if rel, err := filepath.Rel(realCam, realFull); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return "", fmt.Errorf("非法录像路径（越界）")
+			}
 		}
 		return full, nil
 	}

@@ -89,3 +89,28 @@ func TestGracefulInterruptFlag(t *testing.T) {
 	}
 	_ = time.Second
 }
+
+func TestBuildSegmentArgsEscapesPercentInPaths(t *testing.T) {
+	args := buildSegmentArgs("ffmpeg", "rtsp://x/y", "客厅%Y", "/data/100%共享", 60)
+	last := args[len(args)-1]
+	// 目录段中的 % 必须被转义为 %%，仅结尾时间格式保留单个 %。
+	want := filepath.Join("/data/100%%共享", "客厅%%Y", "%Y%m%d-%H%M%S.mp4")
+	if last != want {
+		t.Fatalf("pattern=%q want %q", last, want)
+	}
+}
+
+func TestSanitizeFolderNameStripsPercent(t *testing.T) {
+	for _, raw := range []string{"客厅%Y", "100%共享", "a%m%db"} {
+		got := sanitizeFolderName(raw)
+		if strings.Contains(got, "%") {
+			t.Fatalf("sanitizeFolderName(%q)=%q still contains %%", raw, got)
+		}
+		if !validFolderName(got) {
+			t.Fatalf("sanitized %q is not valid: %q", raw, got)
+		}
+	}
+	if validFolderName("a%b") {
+		t.Fatal("validFolderName must reject %")
+	}
+}

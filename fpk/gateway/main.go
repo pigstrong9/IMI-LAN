@@ -178,6 +178,11 @@ func setCookie(w http.ResponseWriter, r *http.Request, value string) {
 	})
 }
 
+// sameOrigin 判断写请求是否与本网关同源。直连时比较 Origin 与 Host；经 fnOS
+// 反代/外部门户转发后 Host 常被改写为内部地址，此时 Origin 与 r.Host 必然不等，
+// 合法写操作会恒 403。仅在 -trust-proxy 显式声明位于可信反代之后时，才额外接受
+// 反代声明的外部 Host（X-Forwarded-Host / Forwarded host=），语义与 WS 一致；
+// 未开启时仍严格按 r.Host 比较，避免伪造转发头绕过 CSRF。
 func sameOrigin(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
 	if origin == "" {
@@ -187,7 +192,17 @@ func sameOrigin(r *http.Request) bool {
 	if err != nil {
 		return false
 	}
-	return strings.EqualFold(u.Host, r.Host)
+	if strings.EqualFold(u.Host, r.Host) {
+		return true
+	}
+	if trustProxy {
+		for _, h := range forwardedHosts(r) {
+			if strings.EqualFold(u.Host, h) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type loginAttempt struct {

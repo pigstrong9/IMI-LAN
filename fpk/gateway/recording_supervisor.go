@@ -159,6 +159,7 @@ type recordingManager struct {
 	deps      recorderDeps
 	candidates []dirCandidate
 	allowAny   bool
+	defaultDir string
 
 	settings    recordingSettings
 	effectiveDir string
@@ -168,6 +169,7 @@ type recordingManager struct {
 	diskLow      bool
 	freeBytes    uint64
 	totalBytes   uint64
+	usageBytes   int64 // 录像目录占用，低频刷新（prune/settings），不随每次只读快照 WalkDir
 
 	streamNames  map[string]bool
 	streamsHash  map[string]string
@@ -184,7 +186,7 @@ type recordingManager struct {
 	shuttingDown bool
 }
 
-func newRecordingManager(deps recorderDeps, initial recordingSettings, candidates []dirCandidate, allowAny bool) *recordingManager {
+func newRecordingManager(deps recorderDeps, initial recordingSettings, candidates []dirCandidate, allowAny bool, defaultDir string) *recordingManager {
 	if deps.isolation == nil {
 		if iso, err := newProcessIsolation(); err == nil {
 			deps.isolation = iso
@@ -197,6 +199,7 @@ func newRecordingManager(deps recorderDeps, initial recordingSettings, candidate
 		deps:        deps,
 		candidates:  candidates,
 		allowAny:    allowAny,
+		defaultDir:  defaultDir,
 		streamNames: map[string]bool{},
 		streamsHash: map[string]string{},
 		cams:        map[string]*cameraRuntime{},
@@ -312,7 +315,7 @@ func (m *recordingManager) close() {
 func (m *recordingManager) applySettingsLocked(next recordingSettings) {
 	next.normalize()
 	m.settings = next
-	resolved, err := resolveSettingsDir(next, m.candidates, m.allowAny)
+	resolved, err := resolveSettingsDir(next, m.candidates, m.allowAny, m.defaultDir)
 	if err != nil {
 		m.dirWritable = false
 		m.dirError = err.Error()
@@ -328,6 +331,15 @@ func (m *recordingManager) applySettingsLocked(next recordingSettings) {
 		m.dirError = ""
 		m.effectiveDir = resolved.Path
 		m.dirLabel = resolved.Label
+		// 目录名变更事件（PUT 固定中文名）后立即迁移旧 cam_xxx 目录，
+		// 不能只挂在 startProcLocked：该摄像头未在录制时历史录像会在回看页消失。
+		// mergeCameraDir 幂等，仅在 folder != 流名且旧目录存在时实际搬运。
+		for name := range next.Cameras {
+			folder := next.folderFor(name)
+			if folder != name && folder != "" {
+				mergeCameraDir(filepath.Join(resolved.Path, name), filepath.Join(resolved.Path, folder))
+			}
+		}
 	}
 	for name := range next.Cameras {
 		m.ensureCameraLocked(name)
@@ -335,6 +347,8 @@ func (m *recordingManager) applySettingsLocked(next recordingSettings) {
 	for _, rt := range m.cams {
 		m.reconcileOneLocked(rt)
 	}
+	// 设置应用后刷新一次占用缓存，使首次 /status 即可返回 usage_bytes。
+	m.refreshUsageLocked()
 }
 
 func (m *recordingManager) ensureCameraLocked(name string) *cameraRuntime {
@@ -704,9 +718,17 @@ func (m *recordingManager) pruneLocked() {
 	if m.effectiveDir == "" || !m.dirWritable {
 		return
 	}
-	// 清掉源分片已不存在的转码缓存（历史清理/手动删除留下的），避免长期占用磁盘
-	if n := sweepTranscodeCache(m.effectiveDir); n > 0 {
+	// 清掉源分片已不存在的转码缓存（历史清理/手动删除留下的），避免长期占用磁盘。
+	// 必须按当前设置解析真实目录（中文目录 + 日期归档），否则会误删有效缓存。
+	sourceExists := func(camera, name string) bool {
+		p, err := segmentFilePath(m.effectiveDir, m.settings.folderFor(camera), name)
+		return err == nil && p != ""
+	}
+	if n := sweepTranscodeCache(m.effectiveDir, sourceExists); n > 0 {
 		m.deps.logf("[recording] 已清理 %d 个无主的转码缓存", n)
+	}
+	if n := pruneTranscodeCacheBySize(m.effectiveDir, transcodeCacheMaxBytes); n > 0 {
+		m.deps.logf("[recording] 转码缓存超过容量上限，已按 LRU 清理 %d 个", n)
 	}
 	now := m.deps.now()
 	var all []recordingSegment
@@ -753,12 +775,18 @@ func (m *recordingManager) pruneLocked() {
 	m.refreshUsageLocked()
 }
 
+// refreshUsageLocked 低频刷新磁盘空间与目录占用（由 prune / 设置应用调用）。
+// 目录占用遍历全部录像与缓存，不能放到每次只读快照路径上，否则每个 /recording/*
+// 请求都在唯一 manager goroutine 里串行 WalkDir，造成队头阻塞。
 func (m *recordingManager) refreshUsageLocked() {
 	if m.effectiveDir == "" {
 		return
 	}
 	if free, total, err := m.deps.diskFree(m.effectiveDir); err == nil {
 		m.freeBytes, m.totalBytes = free, total
+	}
+	if n, err := dirUsageBytes(m.effectiveDir); err == nil {
+		m.usageBytes = n
 	}
 }
 
@@ -790,7 +818,6 @@ func (m *recordingManager) diskCheckLocked() {
 // ---------- snapshot ----------
 
 func (m *recordingManager) snapshotLocked() ([]cameraStatus, int64, bool) {
-	m.refreshUsageLocked()
 	now := m.deps.now()
 	names := m.cameraNamesLocked()
 	out := make([]cameraStatus, 0, len(names))
@@ -817,13 +844,8 @@ func (m *recordingManager) snapshotLocked() ([]cameraStatus, int64, bool) {
 			ActiveFile: active,
 		})
 	}
-	var usage int64
-	if m.effectiveDir != "" {
-		if n, err := dirUsageBytes(m.effectiveDir); err == nil {
-			usage = n
-		}
-	}
-	return out, usage, m.diskLow
+	// 返回低频缓存的占用值，避免每次只读快照都 WalkDir（见 F-07）。
+	return out, m.usageBytes, m.diskLow
 }
 
 func (m *recordingManager) fullSnapshot() (cameras []cameraStatus, usage int64, diskLow bool, dir, dirLabel, dirError string, dirWritable bool, free, total uint64) {

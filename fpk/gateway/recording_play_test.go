@@ -1,9 +1,12 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -109,6 +112,77 @@ func TestPlayServesCacheWithRange(t *testing.T) {
 	}
 }
 
+// V-05 回归：close() 必须取消转码生命周期 context，并终止已登记的转码进程，
+// 避免网关关停时留下孤儿 ffmpeg 与 .play- 临时文件。
+func TestCloseCancelsPlayContextAndKillsTranscode(t *testing.T) {
+	playCtx, playCancel := context.WithCancel(context.Background())
+	svc := &recordingService{
+		playCtx:    playCtx,
+		playCancel: playCancel,
+		playCmds:   map[*exec.Cmd]struct{}{},
+	}
+	// 用一个长睡的子进程模拟进行中的转码 ffmpeg；跨平台用 sleep / ping。
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = exec.Command("ping", "-n", "30", "127.0.0.1")
+	} else {
+		cmd = exec.Command("sleep", "30")
+	}
+	if err := cmd.Start(); err != nil {
+		t.Skipf("无法启动辅助进程：%v", err)
+	}
+	svc.playCmds[cmd] = struct{}{}
+	waitDone := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(waitDone) }()
+
+	svc.close()
+
+	select {
+	case <-playCtx.Done():
+	default:
+		t.Fatal("close() 必须取消 playCtx")
+	}
+	select {
+	case <-waitDone:
+	case <-time.After(5 * time.Second):
+		t.Fatal("close() 未终止已登记的转码进程")
+	}
+	if len(svc.playCmds) != 0 {
+		t.Fatalf("close() 后 playCmds 应被清空，实际 %d 条", len(svc.playCmds))
+	}
+}
+
+func TestEnsurePlayCacheFailureReleasesInflight(t *testing.T) {
+	dir := t.TempDir()
+	camera, name := "cam_1", "20200101-000000.mp4"
+	svc := &recordingService{
+		ffmpegAvailable: true,
+		ffmpegPath:      filepath.Join(dir, "no-such-ffmpeg-binary"), // 必定失败
+		playInflight:    map[string]*playJob{},
+	}
+	// 造一个源分片
+	src := filepath.Join(dir, camera, name)
+	if err := os.MkdirAll(filepath.Dir(src), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(src, []byte("src"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	for i := 0; i < 2; i++ {
+		got, err := svc.ensurePlayCache(dir, camera, name, src)
+		if err == nil {
+			t.Fatalf("call %d: want error, got cache=%q", i, got)
+		}
+		if got != "" {
+			t.Fatalf("call %d: want empty cache on failure, got %q", i, got)
+		}
+	}
+	if len(svc.playInflight) != 0 {
+		t.Fatalf("inflight map must be empty after failures, got %d entries", len(svc.playInflight))
+	}
+}
+
 func TestSweepTranscodeCacheRemovesOrphans(t *testing.T) {
 	dir := t.TempDir()
 	write := func(p, body string) string {
@@ -130,7 +204,7 @@ func TestSweepTranscodeCacheRemovesOrphans(t *testing.T) {
 	}
 	freshTmp := write(filepath.Join(dir, ".transcode", "cam_1", ".play-new.mp4"), "tmp")
 
-	if n := sweepTranscodeCache(dir); n != 2 {
+	if n := sweepTranscodeCache(dir, nil); n != 2 {
 		t.Fatalf("sweep removed=%d want 2", n)
 	}
 	if _, err := os.Stat(keep); err != nil {
@@ -144,6 +218,49 @@ func TestSweepTranscodeCacheRemovesOrphans(t *testing.T) {
 	}
 	if _, err := os.Stat(freshTmp); err != nil {
 		t.Fatalf("fresh tmp must be kept: %v", err)
+	}
+}
+
+func TestSweepTranscodeCacheKeepsArchivedSource(t *testing.T) {
+	// 中文目录 + 日期归档：源在 dir/<folder>/<YYYYMMDD>/<name>，
+	// 缓存仍在 .transcode/<流名>/<name>。有效缓存必须保留，仅真正无主的才删。
+	dir := t.TempDir()
+	write := func(p, body string) string {
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	name := "20261221-090000.mp4"
+	// 两种布局：中文目录归档 / 流名目录归档
+	write(filepath.Join(dir, "主卧", "20261221", name), "src")
+	write(filepath.Join(dir, "cam_2", "20261221", name), "src")
+	keptCN := write(transcodeCachePath(dir, "cam_1", name), "cache")
+	keptFlat := write(transcodeCachePath(dir, "cam_2", name), "cache")
+	orphan := write(transcodeCachePath(dir, "cam_3", name), "cache")
+
+	settings := defaultRecordingSettings()
+	settings.Cameras = map[string]cameraSetting{
+		"cam_1": {Label: "主卧", Folder: "主卧"},
+		"cam_2": {Label: "次卧", Folder: "cam_2"},
+	}
+	sourceExists := func(camera, n string) bool {
+		p, err := segmentFilePath(dir, settings.folderFor(camera), n)
+		return err == nil && p != ""
+	}
+	if removed := sweepTranscodeCache(dir, sourceExists); removed != 1 {
+		t.Fatalf("sweep removed=%d want 1 (only orphan)", removed)
+	}
+	for _, p := range []string{keptCN, keptFlat} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("cache with archived source must be kept: %s: %v", p, err)
+		}
+	}
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Fatalf("orphan cache must be removed")
 	}
 }
 
@@ -186,5 +303,41 @@ func TestPruneRemovesTranscodeCacheForDeletedSegments(t *testing.T) {
 	}
 	if _, err := os.Stat(orphanCache); !os.IsNotExist(err) {
 		t.Fatalf("orphan transcode cache must be swept by prune")
+	}
+}
+
+func TestPruneTranscodeCacheBySizeLRU(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name string, size int) string {
+		p := transcodeCachePath(dir, "cam_1", name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, make([]byte, size), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	old := write("20200101-000000.mp4", 100)
+	mid := write("20200101-000100.mp4", 100)
+	newFile := write("20200101-000200.mp4", 100)
+	oldTime := time.Now().Add(-3 * time.Hour)
+	midTime := time.Now().Add(-2 * time.Hour)
+	newTime := time.Now().Add(-1 * time.Hour)
+	_ = os.Chtimes(old, oldTime, oldTime)
+	_ = os.Chtimes(mid, midTime, midTime)
+	_ = os.Chtimes(newFile, newTime, newTime)
+
+	// 上限 250：总量 300，需淘汰最旧的 1 个（100）
+	if removed := pruneTranscodeCacheBySize(dir, 250); removed != 1 {
+		t.Fatalf("removed=%d want 1", removed)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Fatalf("oldest cache should be evicted")
+	}
+	for _, p := range []string{mid, newFile} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("recent cache should be kept: %s: %v", p, err)
+		}
 	}
 }

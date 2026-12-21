@@ -39,6 +39,9 @@ func sanitizeFolderName(raw string) string {
 		switch r {
 		case '/', '\\', ':', '*', '?', '"', '<', '>', '|':
 			r = '_'
+		case '%':
+			// ffmpeg -strftime 会把 %Y/%m 等当占位符展开，目录名不能含 %。
+			r = '_'
 		}
 		if unicode.IsSpace(r) {
 			if lastSpace {
@@ -88,6 +91,9 @@ func validFolderName(name string) bool {
 		}
 		switch r {
 		case '/', '\\', ':', '*', '?', '"', '<', '>', '|':
+			return false
+		case '%':
+			// % 会被 ffmpeg -strftime 当占位符展开，破坏落盘路径。
 			return false
 		}
 	}
@@ -222,15 +228,17 @@ func (s recordingSettings) validate() error {
 		}
 	}
 	if s.Dir != "" {
-		if !filepath.IsAbs(s.Dir) {
-			return fmt.Errorf("目录必须是绝对路径：%q", s.Dir)
-		}
-		for _, seg := range strings.FieldsFunc(filepath.Clean(s.Dir), func(r rune) bool {
+		// 必须在 filepath.Clean 之前检查 .. 段：Clean 会先消解可折叠的 ..，
+		// 对 Clean 之后的路径再查 .. 是死代码（Linux 上 dotdot_dir 用例必挂）。
+		for _, seg := range strings.FieldsFunc(s.Dir, func(r rune) bool {
 			return r == '/' || r == '\\'
 		}) {
 			if seg == ".." {
 				return fmt.Errorf("目录不能包含 ..：%q", s.Dir)
 			}
+		}
+		if !filepath.IsAbs(s.Dir) {
+			return fmt.Errorf("目录必须是绝对路径：%q", s.Dir)
 		}
 	}
 	return nil
@@ -442,7 +450,20 @@ func allowedAnyDir(dir string) error {
 }
 
 // resolveSettingsDir 按当前模式解析有效录像目录并做写探测。
-func resolveSettingsDir(s recordingSettings, candidates []dirCandidate, allowAny bool) (dirCandidate, error) {
+// defaultDir 是桌面模式（allowAny）下 -recording-dir 指定的默认目录；fnOS 下忽略。
+func resolveSettingsDir(s recordingSettings, candidates []dirCandidate, allowAny bool, defaultDir string) (dirCandidate, error) {
+	// 桌面任意目录模式：未显式设置目录时优先使用 defaultDir，不能先落到
+	// 「没有已授权共享文件夹」的飞牛授权错误（桌面环境没有飞牛应用中心）。
+	if allowAny && s.Dir == "" && defaultDir != "" {
+		if err := allowedAnyDir(defaultDir); err != nil {
+			return dirCandidate{}, err
+		}
+		clean := canonicalDir(defaultDir)
+		if err := validateWritableDir(clean); err != nil {
+			return dirCandidate{}, err
+		}
+		return dirCandidate{Path: clean, Label: filepath.Base(clean)}, nil
+	}
 	if s.Dir == "" {
 		if len(candidates) == 0 {
 			return dirCandidate{}, errors.New("没有已授权的共享文件夹，请在飞牛应用中心为 IMI-LAN 授权共享文件夹后重启应用")

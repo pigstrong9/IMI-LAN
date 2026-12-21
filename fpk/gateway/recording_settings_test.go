@@ -37,6 +37,9 @@ func TestValidateRecordingSettings(t *testing.T) {
 		{"max bytes negative", func(s *recordingSettings) { s.MaxBytes = -1 }, true},
 		{"relative dir", func(s *recordingSettings) { s.Dir = "relative/dir" }, true},
 		{"dotdot dir", func(s *recordingSettings) { s.Dir = "/vol1/../etc" }, true},
+		{"dotdot dir middle unix", func(s *recordingSettings) { s.Dir = "/a/b/../c" }, true},
+		{"dotdot dir middle windows", func(s *recordingSettings) { s.Dir = `C:\a\..\b` }, true},
+		{"dotdot dir trailing", func(s *recordingSettings) { s.Dir = "/a/b/.." }, true},
 		{"bad camera slash", func(s *recordingSettings) { s.Cameras = map[string]cameraSetting{"a/b": {}} }, true},
 		{"bad camera dotdot", func(s *recordingSettings) { s.Cameras = map[string]cameraSetting{"..": {}} }, true},
 		{"bad camera hidden", func(s *recordingSettings) { s.Cameras = map[string]cameraSetting{".hidden": {}} }, true},
@@ -192,33 +195,33 @@ func TestSettingsDirMustBeCandidate(t *testing.T) {
 	cands := []dirCandidate{{Path: share, Label: "应用文件 · 录像"}, {Path: acc, Label: "已授权目录"}}
 
 	// empty dir -> first candidate
-	res, err := resolveSettingsDir(recordingSettings{}, cands, false)
+	res, err := resolveSettingsDir(recordingSettings{}, cands, false, "")
 	if err != nil || !pathEqual(res.Path, share) {
 		t.Fatalf("empty dir want share, got %+v err=%v", res, err)
 	}
 	// explicit candidate accepted
-	res, err = resolveSettingsDir(recordingSettings{Dir: acc}, cands, false)
+	res, err = resolveSettingsDir(recordingSettings{Dir: acc}, cands, false, "")
 	if err != nil || !pathEqual(res.Path, acc) {
 		t.Fatalf("explicit candidate rejected: %+v err=%v", res, err)
 	}
 	// outside candidate rejected
-	if _, err := resolveSettingsDir(recordingSettings{Dir: outside}, cands, false); err == nil {
+	if _, err := resolveSettingsDir(recordingSettings{Dir: outside}, cands, false, ""); err == nil {
 		t.Fatal("outside dir must be rejected")
 	}
-	if _, err := resolveSettingsDir(recordingSettings{Dir: filepath.Join(share, "sub")}, cands, false); err == nil {
+	if _, err := resolveSettingsDir(recordingSettings{Dir: filepath.Join(share, "sub")}, cands, false, ""); err == nil {
 		t.Fatal("subdir outside candidate list must be rejected")
 	}
 	// symlink escape inside candidate dir (Unix only)
 	if runtime.GOOS != "windows" {
 		link := filepath.Join(share, "escape")
 		if err := os.Symlink(outside, link); err == nil {
-			if _, err := resolveSettingsDir(recordingSettings{Dir: link}, cands, false); err == nil {
+			if _, err := resolveSettingsDir(recordingSettings{Dir: link}, cands, false, ""); err == nil {
 				t.Fatal("symlink escape must be rejected (resolved target outside candidates)")
 			}
 		}
 	}
 	// desktop allowAnyDir accepts temp dir but rejects system dirs
-	res, err = resolveSettingsDir(recordingSettings{Dir: outside}, cands, true)
+	res, err = resolveSettingsDir(recordingSettings{Dir: outside}, cands, true, "")
 	if err != nil || !pathEqual(res.Path, canonicalDir(outside)) {
 		t.Fatalf("desktop dir rejected: got=%q want=%q err=%v", res.Path, canonicalDir(outside), err)
 	}
@@ -226,8 +229,28 @@ func TestSettingsDirMustBeCandidate(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		blocked = `C:\Windows\imi-lan-test`
 	}
-	if _, err := resolveSettingsDir(recordingSettings{Dir: blocked}, cands, true); err == nil {
+	if _, err := resolveSettingsDir(recordingSettings{Dir: blocked}, cands, true, ""); err == nil {
 		t.Fatalf("desktop system dir must be rejected: %s", blocked)
+	}
+}
+
+func TestResolveSettingsDirDesktopDefaultDir(t *testing.T) {
+	// 桌面 allowAny 模式：Dir 为空且无候选时，回退到 defaultDir，不应报飞牛授权错。
+	defaultDir := filepath.Join(t.TempDir(), "videos", "IMI-LAN")
+	res, err := resolveSettingsDir(recordingSettings{}, nil, true, defaultDir)
+	if err != nil {
+		t.Fatalf("default dir should be accepted: %v", err)
+	}
+	// Windows 下 EvalSymlinks 会返回 8.3 短名，两侧都规范化后再比较。
+	if !pathEqual(canonicalDir(res.Path), canonicalDir(defaultDir)) {
+		t.Fatalf("want default dir %q, got %q", canonicalDir(defaultDir), res.Path)
+	}
+	if !isDir(defaultDir) {
+		t.Fatal("default dir should be created")
+	}
+	// 无候选 + 非 allowAny 时仍应报飞牛授权错（fnOS 语义不变）
+	if _, err := resolveSettingsDir(recordingSettings{}, nil, false, defaultDir); err == nil {
+		t.Fatal("fnOS mode with no candidates must still error")
 	}
 }
 

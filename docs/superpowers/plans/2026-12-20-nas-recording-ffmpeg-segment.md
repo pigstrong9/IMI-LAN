@@ -2,6 +2,18 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
+## 后续需求变更（覆盖本计划部分章节）
+
+> 2026-12-21 追加。本计划写于 2026-12-20，后续迭代对范围与契约做了调整；**以本节及当前代码/CHANGELOG 为准**，下文对应章节仅作历史设计参考。
+
+- **Part B（桌面端）未实现**：2.2.0 仅交付 fnOS（Part A）。桌面 Electron 不拉起网关侧车，桌面端无录像入口（见 `desktop/main.js` 与 `desktop/package.json`）。§「范围」「Architecture」中桌面侧车、`-recording-only` / `-port-file` / `-cors-origin` 等参数不在本版本范围。
+- **录像目录不再有应用数据兜底**：§3 的 `$TRIM_PKGVAR/recordings` 兜底与「应用数据目录」候选已移除；候选仅来自 data-share / 已授权目录，一个都没有时返回错误并由前端引导到飞牛应用中心授权。`-recording-dir` 仅作桌面 `allowAny` 模式的默认目录（本版本未接入）。
+- **新增 `/recording/play` 转码回放端点**：§5 的 API 契约未包含此端点；实现为 HEVC → H.264 按需转码（libopenh264，限宽 1280、faststart、结果缓存 `.transcode/`、同名并发去重、Range），删除分片时同步清缓存。回看页对 HEVC 自动回退到该端点。
+- **`/recording/status` 增加 `dir_error` / `allow_any_dir` 字段**，`dirs` 结构为 `{path, label}`（见 §5 旧契约的差异）。
+- **回看 UI 从「列表抽屉」改为「全屏页」**：24 小时时间轴 + 顶栏摄像头/日期导航（见 §8 的 `RecordingPanel` / `RecordingDrawer` 旧描述）。
+- **「H.265 服务端转码回放」不再是「非目标」**：§9 将其列为非目标，现已实现（见上）。
+- **进展记录**：本计划 Task 8-9 之后的提交 `7d59187` / `cef62a6` / `d39ba58` / `7625e2b` 完成了上述变更与文档/修复，未回写进下方「进展记录」。
+
 **Goal:** 提供「摄像头录像保存到本机 / NAS」能力，分两阶段交付：
 - **Part A（fnOS 优先）：** 录像落到飞牛 NAS，用户可在飞牛「文件管理 → 应用文件」看到独立的录像共享目录；网页内可设置、浏览、播放、下载、删除，带保留策略与磁盘保护。
 - **Part B（Windows / macOS 桌面端适配）：** 同一套 Go 录制管理器以回环侧车运行，录像存到本机「视频（影片）/IMI-LAN」或用户自选目录；安卓 / TV 端不做。

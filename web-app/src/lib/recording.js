@@ -150,3 +150,27 @@ export function recordingFileUrl(support, camera, name, { inline = false, play =
   if (play) return recUrl(support, `/recording/play?${qs.toString()}`);
   return recUrl(support, `/recording/file?${qs.toString()}`);
 }
+
+// 分片间隔的合理上限（2×最大分片 3600s + 30s）。超过此值的间隔视为录制中断
+// 缺口，不作为真实分片时长：否则时间轴色块横跨数小时、点击定位被钳到片尾连播。
+export const MAX_CLIP_GAP_SECS = 7230;
+
+/**
+ * 给升序分片补上 end：优先用网关给的 duration，缺失时用下一段起点推算；
+ * 最后一段离现在很近就按已录时长算，否则兜底 60 秒。
+ * 显式/推算 duration 都按 MAX_CLIP_GAP_SECS 钳制，缺口不参与定位。
+ */
+export function withRanges(files) {
+  const asc = [...(files || [])].sort((a, b) => Number(a.start) - Number(b.start));
+  return asc.map((f, i) => {
+    const start = Number(f.start);
+    let dur = Number(f.duration) || 0;
+    if (!dur && i < asc.length - 1) dur = Math.max(0, Number(asc[i + 1].start) - start);
+    if (!dur) {
+      const age = Math.floor(Date.now() / 1000) - start;
+      dur = age > 0 && age < 3600 ? age : 60;
+    }
+    if (dur > MAX_CLIP_GAP_SECS) dur = MAX_CLIP_GAP_SECS;
+    return { ...f, start, end: start + dur, dur };
+  });
+}

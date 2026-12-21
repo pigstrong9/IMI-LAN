@@ -177,6 +177,30 @@ func TestRecordingSettingsRejectsDirOutsideCandidates(t *testing.T) {
 	}
 }
 
+// V-04 回归：授权目录被撤销导致当前 dir 失效后，PATCH 不带 dir 的写操作
+// （如关闭录像）不应被目录目标校验拦下；manager 会自行处理失效目录。
+func TestSettingsPutCanDisableWhenDirInvalid(t *testing.T) {
+	c := newFakeController(map[string]string{"cam_1": "xiaomi://u:p@192.0.2.1"})
+	st := enabledSettings("cam_1")
+	st.Dir = filepath.Join(t.TempDir(), "revoked") // 不在候选集合中，模拟授权被撤销
+	svc, _, _, _, mux := newTestRecordingService(t, c, st)
+
+	body, _ := json.Marshal(map[string]any{"enabled": false})
+	rec := doReq(mux, http.MethodPut, "/recording/settings", string(body), nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("disable with invalid dir code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if svc.currentSettings().Enabled {
+		t.Fatal("enabled should be false after disable")
+	}
+	// 显式携带非法 dir 仍应被拒绝（校验未整体移除）
+	body, _ = json.Marshal(map[string]any{"dir": filepath.Join(t.TempDir(), "still-invalid")})
+	rec = doReq(mux, http.MethodPut, "/recording/settings", string(body), nil)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("explicit invalid dir code=%d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
 func TestRecordingFileRangeAndDisposition(t *testing.T) {
 	c := newFakeController(map[string]string{"cam_1": "xiaomi://u:p@192.0.2.1"})
 	_, _, _, cand, mux := newTestRecordingService(t, c, enabledSettings("cam_1"))
@@ -343,6 +367,38 @@ func TestRecordingFilesSummaryAndDuration(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("summary missing cam_1: %+v", sum)
+	}
+}
+
+func TestBuildRecordingFilesCapsGapDuration(t *testing.T) {
+	// 23:00、23:05 连续录制（间隔 300s，应输出 duration），
+	// 次日 08:00 续录（间隔 9h，属于录制中断缺口，不应输出 duration）。
+	parse := func(s string) time.Time {
+		tm, ok := parseSegmentStart(s, time.Local)
+		if !ok {
+			t.Fatalf("bad name %q", s)
+		}
+		return tm
+	}
+	segs := []recordingSegment{
+		{Name: "20261221-080000.mp4", Start: parse("20261221-080000.mp4")},
+		{Name: "20261220-230500.mp4", Start: parse("20261220-230500.mp4")},
+		{Name: "20261220-230000.mp4", Start: parse("20261220-230000.mp4")},
+	}
+	out := buildRecordingFiles(segs, 300)
+	if len(out) != 3 {
+		t.Fatalf("want 3 files, got %d", len(out))
+	}
+	// out[0] 最新，无 duration；out[1] 到 out[0] 是 9h 缺口 -> 无 duration
+	if out[0].Duration != nil {
+		t.Fatalf("newest must have no duration: %+v", out[0])
+	}
+	if out[1].Duration != nil {
+		t.Fatalf("9h gap must not produce duration, got %d", *out[1].Duration)
+	}
+	// out[2] 到 out[1] 是连续 300s -> 有 duration
+	if out[2].Duration == nil || *out[2].Duration != 300 {
+		t.Fatalf("continuous 300s gap want duration=300, got %+v", out[2].Duration)
 	}
 }
 

@@ -7,6 +7,8 @@ import {
   recordingStateText,
   recordingClock,
   formatDuration,
+  withRanges,
+  MAX_CLIP_GAP_SECS,
 } from '../src/lib/recording.js';
 
 test('desktop query wins over gateway health', () => {
@@ -67,6 +69,30 @@ test('state text covers disabled / disk low / missing ffmpeg / recording', () =>
       { name: 'cam_3', enabled: false, state: 'disabled' },
     ],
   }), /录像中（1\/2 路）/);
+});
+
+test('withRanges caps interruption gap so timeline does not span hours', () => {
+  const base = 1766000000; // 任意起点
+  const files = [
+    { name: '20261220-230000.mp4', start: base, duration: 300 },
+    // 显式 duration 为 9h 缺口：必须被钳制
+    { name: '20261221-080000.mp4', start: base + 9 * 3600, duration: 9 * 3600 },
+  ];
+  const r = withRanges(files);
+  assert.equal(r.length, 2);
+  assert.equal(r[0].dur, 300);
+  assert.equal(r[1].dur, MAX_CLIP_GAP_SECS);
+  assert.equal(r[1].end - r[1].start, MAX_CLIP_GAP_SECS);
+});
+
+test('withRanges infers duration but caps next-start gap', () => {
+  const base = 1766000000;
+  const files = [
+    { name: 'a', start: base },
+    { name: 'b', start: base + 30 * 3600 }, // 推算 gap 30h -> 钳制
+  ];
+  const r = withRanges(files);
+  assert.equal(r[0].dur, MAX_CLIP_GAP_SECS);
 });
 
 test('clock and duration formatting', () => {

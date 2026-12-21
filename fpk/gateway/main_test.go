@@ -199,3 +199,41 @@ func TestIsStreamPath(t *testing.T) {
 		}
 	}
 }
+
+func TestSameOriginReverseProxy(t *testing.T) {
+	old := trustProxy
+	defer func() { trustProxy = old }()
+
+	mk := func(origin, host, xfh string) *http.Request {
+		r := httptest.NewRequest(http.MethodPut, "/recording/settings", nil)
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+		}
+		if xfh != "" {
+			r.Header.Set("X-Forwarded-Host", xfh)
+		}
+		r.Host = host
+		return r
+	}
+
+	// 直连：Origin == Host 放行；不同源拒绝（无论是否 trust-proxy）
+	trustProxy = false
+	if !sameOrigin(mk("http://nas:1984", "nas:1984", "")) {
+		t.Fatal("same-origin direct should pass")
+	}
+	if sameOrigin(mk("http://evil.example", "nas:1984", "")) {
+		t.Fatal("cross-origin direct should be rejected")
+	}
+	// 反代改写 Host：未开启 trust-proxy 时仍拒绝（防止伪造 XFH 绕过 CSRF）
+	if sameOrigin(mk("https://nas.example.com", "127.0.0.1:1984", "nas.example.com")) {
+		t.Fatal("forwarded host must not be trusted when trust-proxy is off")
+	}
+	// 开启 trust-proxy 后，Origin 命中反代声明的外部 Host 才放行
+	trustProxy = true
+	if !sameOrigin(mk("https://nas.example.com", "127.0.0.1:1984", "nas.example.com")) {
+		t.Fatal("forwarded host should be trusted when trust-proxy is on")
+	}
+	if sameOrigin(mk("https://evil.example", "127.0.0.1:1984", "nas.example.com")) {
+		t.Fatal("origin not matching forwarded host must still be rejected")
+	}
+}
