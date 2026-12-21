@@ -181,7 +181,9 @@
           "changelog": "修复摄像头短暂停流（10~40 秒）导致的画面反复黑屏重连、录像频繁中断：放宽引擎流读取（10→40 秒）、转码（5→45 秒）、RTSP 与录像（→45/50 秒）读超时；前端信号提示由链路质量改为实时码率，修复诊断信息把已连接流误标为未连接的问题。",
           "packages": {
             "x86": {
-              "download_url": "https://github.com/pigstrong9/IMI-LAN/releases/download/v2.2.1/imi-lan_2.2.1_x86.fpk"
+              "download_url": "https://github.com/pigstrong9/IMI-LAN/releases/download/v2.2.1/imi-lan_2.2.1_x86.fpk",
+              "sha256": "80a79a93d6544879b5a3e9ac6d1307ad3a8d5cd5c97de560b4c9d756779618e3",
+              "size": 75961224
             }
           }
         }
