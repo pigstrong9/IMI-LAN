@@ -9,6 +9,13 @@
   后续提交 `329db0d` 已修正 manifest 并加入 tag 与版本一致性防线，但已发布 tag 未移动。此后的版本统一由 `scripts/check-versions.py` 在 `release.yml` 的 Preflight 里校验。
 - **v1.0.0 / v1.0.1**：同期的 `desktop/package.json` / `package-lock.json` 与 `fpk/manifest` 存在漏改（见版本历史审查记录）。
 
+## v2.2.1 — 2026-12-22
+
+- 修复摄像头短暂停流（10~40 秒）导致的画面反复「黑屏 → 重连」与录像频繁中断（issue #16）：小米 `miss` 生产者直播读超时 10s → 40s（SD 回放保持 15s），转码 ffmpeg 输入读超时 5s → 45s，go2rtc RTSP 被动生产者超时 15s → 50s，录像 ffmpeg RTSP 读超时 10s → 45s。短暂停流期间生产者不再销毁重建，观看端冻结后直接续播，录像分段不再被打断（单次停流超过 40s 仍会重建一次）。
+- 前端：摄像头卡片信号提示由「链路质量 x/5 · x.xx Mbps」改为「实时码率 x.xx Mbps」（无样本显示「实时码率 —」），不再把码率误报为链路质量。
+- 修复诊断信息「流状态」误报：xiaomi producer 不上报源 URL，旧逻辑把已连接的流写成「未连接」；现仅协议、接收字节、源 URL 全空时才标「未连接」。
+- 版本号提升到 2.2.1（`desktop/package.json`、`desktop/package-lock.json`、`fpk/manifest`、`web-app/package.json`、`web-app/package-lock.json`、`fnpack.json`）。
+
 ## v2.2.0 — 2026-12-21
 
 - 新增 NAS 连续录像（飞牛 fnOS）：网关管理 ffmpeg 按摄像头连续分段录制，支持保留天数/容量上限自动清理与磁盘低水位保护；fnOS 打包内置 LGPL ffmpeg（含 libopenh264）。（桌面端录像功能后续版本再提供，当前 2.2.0 桌面端无录像入口。）
