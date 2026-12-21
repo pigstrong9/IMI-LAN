@@ -42,7 +42,7 @@ func TestParseAndListRecordingSegments(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, cam, "20261340-999999.mp4"), []byte("x"), 0o640); err != nil {
 		t.Fatal(err)
 	}
-	segs, err := listRecordingSegments(dir, cam)
+	segs, err := listRecordingSegments(dir, cam, cam)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,10 +55,10 @@ func TestParseAndListRecordingSegments(t *testing.T) {
 	if segs[0].Size != 20 || segs[0].Camera != cam {
 		t.Fatalf("bad segment fields: %+v", segs[0])
 	}
-	if segs, err := listRecordingSegments(dir, "missing_cam"); err != nil || len(segs) != 0 {
+	if segs, err := listRecordingSegments(dir, "missing_cam", "missing_cam"); err != nil || len(segs) != 0 {
 		t.Fatalf("missing camera dir should be empty: %v %v", segs, err)
 	}
-	if _, err := listRecordingSegments(dir, "../evil"); err == nil {
+	if _, err := listRecordingSegments(dir, "../evil", "../evil"); err == nil {
 		t.Fatal("bad camera name should error")
 	}
 }

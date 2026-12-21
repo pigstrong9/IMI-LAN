@@ -55,6 +55,7 @@ type recorderDeps struct {
 	streamEvery   time.Duration
 	pruneEvery    time.Duration
 	diskEvery     time.Duration
+	organizeEvery time.Duration
 	minFree       uint64
 	recoverFree   uint64
 }
@@ -84,6 +85,9 @@ func (d *recorderDeps) withDefaults() {
 	if d.diskEvery <= 0 {
 		d.diskEvery = 60 * time.Second
 	}
+	if d.organizeEvery <= 0 {
+		d.organizeEvery = 20 * time.Second
+	}
 	if d.minFree == 0 {
 		d.minFree = 1 << 30
 	}
@@ -107,6 +111,8 @@ func (d *recorderDeps) withDefaults() {
 type cameraStatus struct {
 	Name       string    `json:"name"`
 	Enabled    bool      `json:"enabled"`
+	Label      string    `json:"label,omitempty"`
+	Folder     string    `json:"folder,omitempty"`
 	State      string    `json:"state"`
 	Since      time.Time `json:"since"`
 	LastError  string    `json:"last_error"`
@@ -127,6 +133,7 @@ type cameraRuntime struct {
 	restartWanted  bool
 	runStart       time.Time
 	runningDir     string
+	runningFolder  string
 	runningSegs    int
 	lastSourceHash string
 
@@ -214,6 +221,8 @@ func (m *recordingManager) loop() {
 	defer pruneT.Stop()
 	diskT := time.NewTicker(m.deps.diskEvery)
 	defer diskT.Stop()
+	orgT := time.NewTicker(m.deps.organizeEvery)
+	defer orgT.Stop()
 	for {
 		select {
 		case <-m.stop:
@@ -234,6 +243,8 @@ func (m *recordingManager) loop() {
 			m.pruneLocked()
 		case <-diskT.C:
 			m.diskCheckLocked()
+		case <-orgT.C:
+			m.organizeLocked()
 		}
 	}
 }
@@ -461,6 +472,7 @@ func (m *recordingManager) reconcileOneLocked(rt *cameraRuntime) {
 		}
 		needRestart := rt.restartWanted ||
 			rt.runningDir != m.effectiveDir ||
+			rt.runningFolder != m.settings.folderFor(rt.name) ||
 			rt.runningSegs != m.settings.SegmentSecs
 		if cur := m.streamsHash[rt.name]; cur != "" && rt.lastSourceHash != "" && cur != rt.lastSourceHash {
 			needRestart = true
@@ -507,14 +519,23 @@ func (m *recordingManager) reconcileOneLocked(rt *cameraRuntime) {
 }
 
 func (m *recordingManager) startProcLocked(rt *cameraRuntime, now time.Time) {
-	camDir := filepath.Join(m.effectiveDir, rt.name)
+	folder := m.settings.folderFor(rt.name)
+	camDir := filepath.Join(m.effectiveDir, folder)
+	// 摄像头目录名变化（如 cam_xxx → 中文名）时，把旧目录里的历史录像并到新目录
+	if m.effectiveDir != "" {
+		if rt.runningFolder != "" && rt.runningFolder != folder {
+			mergeCameraDir(filepath.Join(m.effectiveDir, rt.runningFolder), camDir)
+		} else if legacy := filepath.Join(m.effectiveDir, rt.name); legacy != camDir {
+			mergeCameraDir(legacy, camDir)
+		}
+	}
 	if err := os.MkdirAll(camDir, 0o750); err != nil {
 		rt.restarts++
 		m.scheduleBackoffLocked(rt, fmt.Sprintf("无法创建录像目录：%v", err))
 		return
 	}
 	rtspURL := buildStreamRTSPURL(m.deps.rtspBase, rt.name)
-	args := buildSegmentArgs(m.deps.ffmpegPath, rtspURL, rt.name, m.effectiveDir, m.settings.SegmentSecs)
+	args := buildSegmentArgs(m.deps.ffmpegPath, rtspURL, folder, m.effectiveDir, m.settings.SegmentSecs)
 	p, err := m.deps.startProc(args)
 	if err != nil {
 		rt.restarts++
@@ -528,6 +549,7 @@ func (m *recordingManager) startProcLocked(rt *cameraRuntime, now time.Time) {
 	rt.restartWanted = false
 	rt.runStart = now
 	rt.runningDir = m.effectiveDir
+	rt.runningFolder = folder
 	rt.runningSegs = m.settings.SegmentSecs
 	rt.lastSourceHash = m.streamsHash[rt.name]
 	rt.lastError = ""
@@ -561,6 +583,7 @@ func (m *recordingManager) onProcExitLocked(ev procExitEvent) {
 	wasStopping := rt.stopRequested
 	rt.stopRequested = false
 	rt.runningDir = ""
+	rt.runningFolder = ""
 	rt.runningSegs = 0
 	if now.Sub(rt.runStart) >= m.deps.stableAfter {
 		rt.backoffIdx = 0
@@ -610,7 +633,52 @@ func (m *recordingManager) onTimerFiredLocked(ev timerFiredEvent) {
 	m.reconcileOneLocked(rt)
 }
 
-// ---------- prune / disk ----------
+// ---------- organize / prune / disk ----------
+
+// organizeLocked 把摄像头目录顶层已完成的分片按开始日期归档到 YYYYMMDD/ 子目录。
+// 正在写入的活动分片跳过；rename 失败的（如 Windows 上被占用）留待下一轮。
+func (m *recordingManager) organizeLocked() {
+	if m.effectiveDir == "" || !m.dirWritable {
+		return
+	}
+	now := m.deps.now()
+	for _, name := range m.cameraNamesLocked() {
+		folder := m.settings.folderFor(name)
+		camDir := filepath.Join(m.effectiveDir, folder)
+		entries, err := os.ReadDir(camDir)
+		if err != nil {
+			continue
+		}
+		active := ""
+		if rt := m.cams[name]; rt != nil && rt.proc != nil {
+			active = detectActiveSegmentFile(camDir, now, m.settings.SegmentSecs)
+		}
+		moved := 0
+		for _, ent := range entries {
+			if ent.IsDir() || ent.Type()&os.ModeSymlink != 0 || !ent.Type().IsRegular() {
+				continue
+			}
+			seg := ent.Name()
+			if seg == active || !recordingSegmentRe.MatchString(seg) {
+				continue
+			}
+			date := seg[:8]
+			if !isDateDirName(date) {
+				continue
+			}
+			dateDir := filepath.Join(camDir, date)
+			if err := os.MkdirAll(dateDir, 0o750); err != nil {
+				continue
+			}
+			if err := os.Rename(filepath.Join(camDir, seg), filepath.Join(dateDir, seg)); err == nil {
+				moved++
+			}
+		}
+		if moved > 0 {
+			m.deps.logf("[recording] %s 归档 %d 个分片到日期目录", folder, moved)
+		}
+	}
+}
 
 // cameraNamesLocked 返回流列表与配置里出现过的全部摄像头名（去重升序）。
 func (m *recordingManager) cameraNamesLocked() []string {
@@ -644,13 +712,14 @@ func (m *recordingManager) pruneLocked() {
 	var all []recordingSegment
 	active := map[string]string{}
 	for _, name := range m.cameraNamesLocked() {
-		segs, err := listRecordingSegments(m.effectiveDir, name)
+		folder := m.settings.folderFor(name)
+		segs, err := listRecordingSegments(m.effectiveDir, folder, name)
 		if err != nil {
 			continue
 		}
 		all = append(all, segs...)
 		if rt := m.cams[name]; rt != nil && rt.proc != nil {
-			active[name] = detectActiveSegmentFile(m.effectiveDir, name, now, m.settings.SegmentSecs)
+			active[name] = detectActiveSegmentFile(filepath.Join(m.effectiveDir, folder), now, m.settings.SegmentSecs)
 		}
 	}
 	if len(all) == 0 {
@@ -667,7 +736,7 @@ func (m *recordingManager) pruneLocked() {
 		return active[s.Camera] != "" && active[s.Camera] == s.Name
 	})
 	for _, s := range rm {
-		p, err := segmentFilePath(m.effectiveDir, s.Camera, s.Name)
+		p, err := segmentFilePath(m.effectiveDir, m.settings.folderFor(s.Camera), s.Name)
 		if err != nil {
 			continue
 		}
@@ -734,11 +803,13 @@ func (m *recordingManager) snapshotLocked() ([]cameraStatus, int64, bool) {
 		}
 		active := ""
 		if m.effectiveDir != "" && (rt.proc != nil || state == stateRecording) {
-			active = detectActiveSegmentFile(m.effectiveDir, name, now, m.settings.SegmentSecs)
+			active = detectActiveSegmentFile(filepath.Join(m.effectiveDir, m.settings.folderFor(name)), now, m.settings.SegmentSecs)
 		}
 		out = append(out, cameraStatus{
 			Name:       name,
 			Enabled:    cs.Enabled,
+			Label:      cs.Label,
+			Folder:     m.settings.folderFor(name),
 			State:      state,
 			Since:      rt.since,
 			LastError:  rt.lastError,
@@ -809,11 +880,10 @@ func (m *recordingManager) shutdownLocked() {
 
 // ---------- active file detection ----------
 
-func detectActiveSegmentFile(dir, camera string, now time.Time, segmentSecs int) string {
-	if dir == "" {
+func detectActiveSegmentFile(camDir string, now time.Time, segmentSecs int) string {
+	if camDir == "" {
 		return ""
 	}
-	camDir := filepath.Join(dir, camera)
 	entries, err := os.ReadDir(camDir)
 	if err != nil {
 		return ""

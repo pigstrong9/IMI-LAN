@@ -9,15 +9,159 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 // recordingNameRe 约束摄像头流名（即录像子目录名）；以 . 开头的一律拒绝。
 var recordingNameRe = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}$`)
 
+var windowsReservedNames = map[string]bool{
+	"CON": true, "PRN": true, "AUX": true, "NUL": true,
+	"COM1": true, "COM2": true, "COM3": true, "COM4": true, "COM5": true, "COM6": true, "COM7": true, "COM8": true, "COM9": true,
+	"LPT1": true, "LPT2": true, "LPT3": true, "LPT4": true, "LPT5": true, "LPT6": true, "LPT7": true, "LPT8": true, "LPT9": true,
+}
+
+// sanitizeFolderName 把米家设备名转成可跨 Windows/macOS/fnOS 使用的目录名。
+// 非法字符替换为 '_'、空白折叠、去尾部点/空格、截断到 48 字符；保留中文。
+func sanitizeFolderName(raw string) string {
+	raw = strings.TrimSpace(raw)
+	var b strings.Builder
+	lastSpace := false
+	count := 0
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			continue
+		}
+		switch r {
+		case '/', '\\', ':', '*', '?', '"', '<', '>', '|':
+			r = '_'
+		}
+		if unicode.IsSpace(r) {
+			if lastSpace {
+				continue
+			}
+			r = ' '
+			lastSpace = true
+		} else {
+			lastSpace = false
+		}
+		if count >= 48 {
+			break
+		}
+		b.WriteRune(r)
+		count++
+	}
+	out := strings.TrimRight(strings.TrimSpace(b.String()), ". ")
+	if out == "" || out == "." || out == ".." {
+		return ""
+	}
+	if strings.HasPrefix(out, ".") {
+		out = "_" + strings.TrimPrefix(out, ".")
+	}
+	if windowsReservedNames[strings.ToUpper(out)] {
+		out = "_" + out
+	}
+	if !validFolderName(out) {
+		return ""
+	}
+	return out
+}
+
+// validFolderName 校验路径段：非空、≤64 字符、无分隔符/控制字符、不以点或空格开头结尾、非 Windows 保留名。
+func validFolderName(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	if utf8.RuneCountInString(name) > 64 {
+		return false
+	}
+	if strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") || strings.HasPrefix(name, " ") {
+		return false
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+		switch r {
+		case '/', '\\', ':', '*', '?', '"', '<', '>', '|':
+			return false
+		}
+	}
+	if windowsReservedNames[strings.ToUpper(name)] {
+		return false
+	}
+	return true
+}
+
+// folderFor 返回某摄像头的录像子目录名：优先固定的 Folder；其次 Label 净化；
+// 都没有时回退到流名（cam_<did>）。
+func (s recordingSettings) folderFor(name string) string {
+	if cs, ok := s.Cameras[name]; ok {
+		if cs.Folder != "" && validFolderName(cs.Folder) {
+			return cs.Folder
+		}
+		if f := sanitizeFolderName(cs.Label); f != "" {
+			return f
+		}
+	}
+	if f := sanitizeFolderName(name); f != "" {
+		return f
+	}
+	return "cam"
+}
+
+// assignFolders 为已有 Label 但尚未固定 Folder 的摄像头分配唯一目录名（按设备名净化，
+// 重名加 (2)/(3)）。已有合法 Folder 保持不变（避免改米家名称后历史录像失联）；
+// 没有 Label 的暂不分配，等前端上报 Label 后再固定，避免先按流名固定死。
+func (s *recordingSettings) assignFolders() bool {
+	nameList := make([]string, 0, len(s.Cameras))
+	for name := range s.Cameras {
+		nameList = append(nameList, name)
+	}
+	sort.Strings(nameList)
+	used := map[string]bool{}
+	for _, name := range nameList {
+		cs := s.Cameras[name]
+		key := strings.ToLower(cs.Folder)
+		if cs.Folder != "" && validFolderName(cs.Folder) && !used[key] {
+			used[key] = true
+			continue
+		}
+		if cs.Folder != "" {
+			cs.Folder = ""
+			s.Cameras[name] = cs
+		}
+	}
+	changed := false
+	for _, name := range nameList {
+		cs := s.Cameras[name]
+		if cs.Folder != "" {
+			continue
+		}
+		base := sanitizeFolderName(cs.Label)
+		if base == "" {
+			continue
+		}
+		cand := base
+		for i := 2; used[strings.ToLower(cand)]; i++ {
+			cand = fmt.Sprintf("%s (%d)", base, i)
+		}
+		cs.Folder = cand
+		s.Cameras[name] = cs
+		used[strings.ToLower(cand)] = true
+		changed = true
+	}
+	return changed
+}
+
 type cameraSetting struct {
-	Enabled bool `json:"enabled"`
+	Enabled bool   `json:"enabled"`
+	Label   string `json:"label,omitempty"`  // 米家设备显示名（用于生成中文目录）
+	Folder  string `json:"folder,omitempty"` // 录像子目录名（首次拿到 Label 时固定，改名不迁移）
 }
 
 type recordingSettings struct {
@@ -53,6 +197,7 @@ func (s *recordingSettings) normalize() {
 	if s.RetentionDays == 0 {
 		s.RetentionDays = 7
 	}
+	s.assignFolders()
 }
 
 func (s recordingSettings) validate() error {
@@ -65,9 +210,15 @@ func (s recordingSettings) validate() error {
 	if s.MaxBytes < 0 {
 		return fmt.Errorf("max_bytes 不能为负数")
 	}
-	for name := range s.Cameras {
+	for name, cs := range s.Cameras {
 		if !recordingNameRe.MatchString(name) {
 			return fmt.Errorf("摄像头名不合法：%q", name)
+		}
+		if cs.Folder != "" && !validFolderName(cs.Folder) {
+			return fmt.Errorf("录像目录名不合法：%q", cs.Folder)
+		}
+		if utf8.RuneCountInString(cs.Label) > 80 || strings.ContainsFunc(cs.Label, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
+			return fmt.Errorf("摄像头显示名不合法：%q", cs.Label)
 		}
 	}
 	if s.Dir != "" {

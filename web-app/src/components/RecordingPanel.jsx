@@ -41,6 +41,22 @@ function lastSeg(p) {
   return String(p || '').split(/[\\/]/).filter(Boolean).pop() || p || '';
 }
 
+// 把已知的米家设备名随设置一起上报；网关首次拿到 Label 后会固定成中文录像目录名。
+function camerasWithLabels(status, meta, override) {
+  const out = {};
+  for (const c of status?.cameras || []) {
+    const label = meta?.[c.name]?.name;
+    out[c.name] = { enabled: !!c.enabled, ...(label && label !== c.name ? { label } : {}) };
+  }
+  if (override && typeof override === 'object') {
+    for (const [name, v] of Object.entries(override)) {
+      const obj = typeof v === 'object' && v ? v : { enabled: !!v };
+      out[name] = { ...(out[name] || {}), ...obj };
+    }
+  }
+  return out;
+}
+
 export default function RecordingPanel({ support, onOpenFiles }) {
   const { toast, state } = useApp();
   // 网关返回的摄像头名是流名（cam_<did>），界面统一展示米家设备中文名
@@ -53,6 +69,10 @@ export default function RecordingPanel({ support, onOpenFiles }) {
   const [settings, setSettings] = useState(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const statusRef = useRef(null);
+  statusRef.current = status;
+  const metaRef = useRef({});
+  metaRef.current = state?.meta || {};
 
   const reload = useCallback(async (quiet = false) => {
     try {
@@ -95,7 +115,10 @@ export default function RecordingPanel({ support, onOpenFiles }) {
     if (busy) return;
     setBusy(true);
     try {
-      await saveRecordingSettings(supportRef.current, patch);
+      // 每次保存都顺带上报摄像头中文名，网关首次拿到后固定为中文录像目录
+      const merged = camerasWithLabels(statusRef.current, metaRef.current, patch.cameras);
+      const body = Object.keys(merged).length ? { ...patch, cameras: merged } : { ...patch };
+      await saveRecordingSettings(supportRef.current, body);
       toast('已保存');
       await reload(true);
     } catch (e) {
@@ -225,7 +248,7 @@ export default function RecordingPanel({ support, onOpenFiles }) {
                   <span className="rec-meta">{c.state === 'recording' ? '录制中' : c.last_error || (c.enabled ? '等待中' : '未启用')}</span>
                 </div>
                 <Toggle label={`录制 ${displayName(c.name)}`} checked={c.enabled} disabled={busy}
-                  onChange={(v) => apply({ cameras: { [c.name]: !!v } })} />
+                  onChange={(v) => apply({ cameras: { [c.name]: { enabled: !!v, label: displayName(c.name) } } })} />
               </div>
             ))}
           </div>

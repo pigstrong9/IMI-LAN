@@ -275,28 +275,31 @@ func (s *recordingService) handleSettingsPut(w http.ResponseWriter, r *http.Requ
 		next.MaxBytes = *patch.MaxBytes
 	}
 	for name, raw := range patch.Cameras {
-		var enabled bool
-		var obj cameraSetting
-		trimmed := strings.TrimSpace(string(raw))
-		switch trimmed {
-		case "true":
-			enabled = true
-		case "false":
-			enabled = false
-		default:
-			if err := json.Unmarshal(raw, &obj); err != nil {
-				writeRecordingError(w, http.StatusBadRequest, fmt.Sprintf("摄像头 %q 的设置格式错误", name))
-				return
-			}
-			enabled = obj.Enabled
-		}
 		if !recordingNameRe.MatchString(name) {
 			writeRecordingError(w, http.StatusBadRequest, fmt.Sprintf("摄像头名不合法：%q", name))
 			return
 		}
-		next.Cameras[name] = cameraSetting{Enabled: enabled}
+		cur := next.Cameras[name] // 保留既有 label/folder（改名不影响已固定的目录）
+		trimmed := strings.TrimSpace(string(raw))
+		switch trimmed {
+		case "true":
+			cur.Enabled = true
+		case "false":
+			cur.Enabled = false
+		default:
+			var obj cameraSetting
+			if err := json.Unmarshal(raw, &obj); err != nil {
+				writeRecordingError(w, http.StatusBadRequest, fmt.Sprintf("摄像头 %q 的设置格式错误", name))
+				return
+			}
+			cur.Enabled = obj.Enabled
+			if label := strings.TrimSpace(obj.Label); label != "" {
+				cur.Label = label
+			}
+		}
+		next.Cameras[name] = cur
 	}
-	next.normalize()
+	next.normalize() // 内部 assignFolders：为已有 Label 的新摄像头固定中文目录名
 	if err := next.validate(); err != nil {
 		writeRecordingError(w, http.StatusBadRequest, err.Error())
 		return
@@ -369,7 +372,7 @@ func (s *recordingService) handleFiles(w http.ResponseWriter, r *http.Request) {
 		}
 		out := make([]summary, 0, len(cams))
 		for _, c := range cams {
-			segs, err := listRecordingSegments(dir, c.Name)
+			segs, err := listRecordingSegments(dir, s.currentSettings().folderFor(c.Name), c.Name)
 			if err != nil {
 				continue
 			}
@@ -393,7 +396,7 @@ func (s *recordingService) handleFiles(w http.ResponseWriter, r *http.Request) {
 		writeRecordingError(w, http.StatusNotFound, "未知的摄像头")
 		return
 	}
-	segs, err := listRecordingSegments(dir, camera)
+	segs, err := listRecordingSegments(dir, s.currentSettings().folderFor(camera), camera)
 	if err != nil {
 		writeRecordingError(w, http.StatusInternalServerError, "读取录像目录失败")
 		return
@@ -423,7 +426,8 @@ func (s *recordingService) activeFileFor(camera string) string {
 			if c.State != stateRecording {
 				return ""
 			}
-			return detectActiveSegmentFile(dir, camera, time.Now(), s.currentSettings().SegmentSecs)
+			folder := s.currentSettings().folderFor(camera)
+			return detectActiveSegmentFile(filepath.Join(dir, folder), time.Now(), s.currentSettings().SegmentSecs)
 		}
 	}
 	return ""
@@ -443,12 +447,16 @@ func (s *recordingService) handleFile(w http.ResponseWriter, r *http.Request) {
 func (s *recordingService) serveRecordingFile(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	camera, name := q.Get("camera"), q.Get("name")
+	if !recordingNameRe.MatchString(camera) {
+		writeRecordingError(w, http.StatusBadRequest, fmt.Sprintf("摄像头名不合法：%q", camera))
+		return
+	}
 	_, _, _, dir, _, _, _, _, _ := s.mgr.fullSnapshot()
 	if dir == "" {
 		writeRecordingError(w, http.StatusConflict, "存储目录不可用")
 		return
 	}
-	path, err := segmentFilePath(dir, camera, name)
+	path, err := segmentFilePath(dir, s.currentSettings().folderFor(camera), name)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			writeRecordingError(w, http.StatusNotFound, "录像文件不存在")
@@ -489,12 +497,16 @@ func (s *recordingService) deleteRecordingFile(w http.ResponseWriter, r *http.Re
 	}
 	q := r.URL.Query()
 	camera, name := q.Get("camera"), q.Get("name")
+	if !recordingNameRe.MatchString(camera) {
+		writeRecordingError(w, http.StatusBadRequest, fmt.Sprintf("摄像头名不合法：%q", camera))
+		return
+	}
 	_, _, _, dir, _, _, _, _, _ := s.mgr.fullSnapshot()
 	if dir == "" {
 		writeRecordingError(w, http.StatusConflict, "存储目录不可用")
 		return
 	}
-	path, err := segmentFilePath(dir, camera, name)
+	path, err := segmentFilePath(dir, s.currentSettings().folderFor(camera), name)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			writeRecordingError(w, http.StatusNotFound, "录像文件不存在")

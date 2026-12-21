@@ -111,12 +111,16 @@ func (s *recordingService) handlePlay(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	camera, name := q.Get("camera"), q.Get("name")
+	if !recordingNameRe.MatchString(camera) {
+		writeRecordingError(w, http.StatusBadRequest, fmt.Sprintf("摄像头名不合法：%q", camera))
+		return
+	}
 	_, _, _, dir, _, _, _, _, _ := s.mgr.fullSnapshot()
 	if dir == "" {
 		writeRecordingError(w, http.StatusConflict, "存储目录不可用")
 		return
 	}
-	input, err := segmentFilePath(dir, camera, name)
+	input, err := segmentFilePath(dir, s.currentSettings().folderFor(camera), name)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			writeRecordingError(w, http.StatusNotFound, "录像文件不存在")

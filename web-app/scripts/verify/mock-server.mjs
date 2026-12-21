@@ -249,8 +249,13 @@ function startWeb() {
             }
             if (patch.cameras && typeof patch.cameras === 'object') {
               for (const [name, v] of Object.entries(patch.cameras)) {
+                const prev = state.recordingSettings.cameras?.[name] || {};
                 const enabled = typeof v === 'boolean' ? v : !!v?.enabled;
-                state.recordingSettings.cameras = { ...state.recordingSettings.cameras, [name]: { enabled } };
+                const label = (typeof v === 'object' && v?.label) ? v.label : prev.label;
+                state.recordingSettings.cameras = {
+                  ...state.recordingSettings.cameras,
+                  [name]: { ...prev, enabled, ...(label ? { label } : {}) },
+                };
               }
             }
             state.log.push({ seq: ++logSeq, t: Date.now(), source: 'engine', method: 'PUT', path: p, query: url.search, body });

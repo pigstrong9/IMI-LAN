@@ -36,13 +36,29 @@ func parseSegmentStart(name string, loc *time.Location) (time.Time, bool) {
 	return t, true
 }
 
-// listRecordingSegments 列出某摄像头目录下的合法分片（按开始时间倒序）。
+func isDateDirName(s string) bool {
+	if len(s) != 8 {
+		return false
+	}
+	for i := 0; i < 8; i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// listRecordingSegments 列出某摄像头目录（<dir>/<folder>）下的合法分片，按开始时间倒序。
+// 兼容两种布局：平铺在摄像头目录下的分片，以及按日期归档到 YYYYMMDD/ 子目录里的分片。
 // 目录不存在视为空列表；符号链接与非普通文件被忽略。
-func listRecordingSegments(dir, camera string) ([]recordingSegment, error) {
+func listRecordingSegments(dir, folder, camera string) ([]recordingSegment, error) {
 	if !recordingNameRe.MatchString(camera) {
 		return nil, fmt.Errorf("摄像头名不合法：%q", camera)
 	}
-	camDir := filepath.Join(dir, camera)
+	if !validFolderName(folder) {
+		return nil, fmt.Errorf("录像目录名不合法：%q", folder)
+	}
+	camDir := filepath.Join(dir, folder)
 	entries, err := os.ReadDir(camDir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -51,17 +67,17 @@ func listRecordingSegments(dir, camera string) ([]recordingSegment, error) {
 		return nil, err
 	}
 	var out []recordingSegment
-	for _, ent := range entries {
+	add := func(ent os.DirEntry) {
 		if ent.IsDir() || ent.Type()&os.ModeSymlink != 0 || !ent.Type().IsRegular() {
-			continue
+			return
 		}
 		start, ok := parseSegmentStart(ent.Name(), time.Local)
 		if !ok {
-			continue
+			return
 		}
 		info, err := ent.Info()
 		if err != nil || !info.Mode().IsRegular() {
-			continue
+			return
 		}
 		out = append(out, recordingSegment{
 			Camera: camera,
@@ -69,6 +85,22 @@ func listRecordingSegments(dir, camera string) ([]recordingSegment, error) {
 			Start:  start,
 			Size:   info.Size(),
 		})
+	}
+	for _, ent := range entries {
+		if ent.IsDir() {
+			if !isDateDirName(ent.Name()) || ent.Type()&os.ModeSymlink != 0 {
+				continue
+			}
+			sub, err := os.ReadDir(filepath.Join(camDir, ent.Name()))
+			if err != nil {
+				continue
+			}
+			for _, e := range sub {
+				add(e)
+			}
+			continue
+		}
+		add(ent)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Start.Equal(out[j].Start) {
@@ -159,27 +191,64 @@ func dirUsageBytes(dir string) (int64, error) {
 }
 
 // segmentFilePath 校验 camera/name 并返回分片绝对/完整路径；拒绝穿越与符号链接。
-func segmentFilePath(dir, camera, name string) (string, error) {
-	if !recordingNameRe.MatchString(camera) {
-		return "", fmt.Errorf("摄像头名不合法：%q", camera)
+func segmentFilePath(dir, folder, name string) (string, error) {
+	if !validFolderName(folder) {
+		return "", fmt.Errorf("录像目录名不合法：%q", folder)
 	}
 	if !recordingSegmentRe.MatchString(name) {
 		return "", fmt.Errorf("录像文件名不合法：%q", name)
 	}
-	camDir := filepath.Join(dir, camera)
-	full := filepath.Join(camDir, name)
-	if rel, err := filepath.Rel(camDir, full); err != nil || rel != name {
-		return "", fmt.Errorf("非法录像路径")
+	camDir := filepath.Join(dir, folder)
+	// 优先日期子目录（YYYYMMDD/name），兼容早期平铺在摄像头目录下的分片
+	cands := []string{
+		filepath.Join(camDir, name[:8], name),
+		filepath.Join(camDir, name),
 	}
-	if rel, err := filepath.Rel(dir, full); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("非法录像路径")
+	for _, full := range cands {
+		if rel, err := filepath.Rel(camDir, full); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "", fmt.Errorf("非法录像路径")
+		}
+		st, err := os.Lstat(full)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return "", err
+		}
+		if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
+			return "", fmt.Errorf("录像文件不是普通文件")
+		}
+		return full, nil
 	}
-	st, err := os.Lstat(full)
+	return "", os.ErrNotExist
+}
+
+// mergeCameraDir 把 src 目录下的录像（含日期子目录）合并移动到 dst；同名文件不覆盖，
+// 移动失败的保留原处；源目录清空后删除。用于摄像头目录改名（如 cam_xxx → 中文名）。
+func mergeCameraDir(src, dst string) {
+	if src == "" || dst == "" || filepath.Clean(src) == filepath.Clean(dst) {
+		return
+	}
+	entries, err := os.ReadDir(src)
 	if err != nil {
-		return "", err
+		return
 	}
-	if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
-		return "", fmt.Errorf("录像文件不是普通文件")
+	_ = os.MkdirAll(dst, 0o750)
+	for _, ent := range entries {
+		if ent.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		from := filepath.Join(src, ent.Name())
+		to := filepath.Join(dst, ent.Name())
+		if ent.IsDir() {
+			mergeCameraDir(from, to)
+			_ = os.Remove(from)
+			continue
+		}
+		if _, err := os.Stat(to); err == nil {
+			continue
+		}
+		_ = os.Rename(from, to)
 	}
-	return full, nil
+	_ = os.Remove(src)
 }
