@@ -211,10 +211,14 @@ start_all() {
             -go2rtc "http://127.0.0.1:${API_PORT}" \
             -go2rtc-user "${API_USER}" \
             -go2rtc-pass-file "${API_SECRET_FILE}" \
+            -trust-forwarded-host \
             -helper "http://127.0.0.1:${HELPER_PORT}" \
             -user imi \
             -pass-file "${PASS_FILE}" \
             -secret-file "${SECRET_FILE}" \
+            -ffmpeg "${APP}/bin/ffmpeg" \
+            -recording-config "${ETC}/recording.json" \
+            -recording-dir "${VAR}/recordings" \
             >> "${VAR}/gateway.log" 2>&1 &
         echo $! > "${VAR}/gateway.pid"
         if ! wait_port "${WEB_PORT}" 20 || ! pid_alive "$(read_pid "${VAR}/gateway.pid")" "${GW_BIN}"; then
@@ -222,12 +226,104 @@ start_all() {
         fi
         log "gateway up pid=$(read_pid "${VAR}/gateway.pid")"
     fi
+
+    start_watchdog
+}
+
+# 在 /proc 中查找 cmdline 以指定完整可执行路径开头的进程。
+find_bin_pid() {
+    local needle="$1" c p cmd
+    for c in /proc/[0-9]*/cmdline; do
+        [ -r "${c}" ] || continue
+        cmd="$(tr '\000' ' ' < "${c}" 2>/dev/null)" || continue
+        case "${cmd}" in
+            "${needle}"*) ;;
+            *) continue ;;
+        esac
+        p="${c#/proc/}"
+        p="${p%/cmdline}"
+        [ -n "${p}" ] || continue
+        echo "${p}"
+        return 0
+    done
+    return 1
+}
+
+# 看门狗：go2rtc 异常退出（崩溃/被杀）后自动拉起并记录日志。
+# stop 时写 .watchdog.stop 标记并终止看门狗，保证应用中心停止应用后不会复活进程。
+start_watchdog() {
+    local pid
+    rm -f "${VAR}/.watchdog.stop"
+    pid="$(read_pid "${VAR}/watchdog.pid")"
+    if [ -n "${pid}" ] && kill -0 "${pid}" 2>/dev/null; then
+        log "watchdog already running pid=${pid}"
+        return 0
+    fi
+    (
+        trap 'exit 0' TERM INT
+        while :; do
+            [ -f "${VAR}/.watchdog.stop" ] && exit 0
+            if ! pid_alive "$(read_pid "${VAR}/go2rtc.pid")" "${G2R_BIN}"; then
+                wd_existing="$(find_bin_pid "${G2R_BIN}" || true)"
+                if [ -n "${wd_existing}" ]; then
+                    echo "${wd_existing}" > "${VAR}/go2rtc.pid"
+                    log "watchdog: go2rtc pid file stale, adopted pid=${wd_existing}"
+                else
+                    log "watchdog: go2rtc not running, restarting"
+                    trim_log "${VAR}/go2rtc.log"
+                    nohup "${G2R_BIN}" -config "${CONFIG}" >> "${VAR}/go2rtc.log" 2>&1 &
+                    echo $! > "${VAR}/go2rtc.pid"
+                    if wait_port "${API_PORT}" 30 && pid_alive "$(read_pid "${VAR}/go2rtc.pid")" "${G2R_BIN}"; then
+                        log "watchdog: go2rtc restarted pid=$(read_pid "${VAR}/go2rtc.pid")"
+                    else
+                        log "watchdog: go2rtc restart failed"
+                    fi
+                fi
+            fi
+            sleep 10 &
+            wait $! 2>/dev/null || true
+        done
+    ) >> "${LOG}" 2>&1 &
+    echo $! > "${VAR}/watchdog.pid"
+    log "watchdog up pid=$(read_pid "${VAR}/watchdog.pid")"
+}
+
+# 兜底清理指定可执行文件启动的残留子进程（仅匹配 cmdline 以该完整路径开头）。
+stop_bin_stragglers() {
+    local needle="$1" c p cmd sig
+    [ -n "${needle}" ] || return 0
+    for sig in TERM KILL; do
+        for c in /proc/[0-9]*/cmdline; do
+            [ -r "${c}" ] || continue
+            cmd="$(tr '\000' ' ' < "${c}" 2>/dev/null)" || continue
+            case "${cmd}" in
+                "${needle}"*) ;;
+                *) continue ;;
+            esac
+            p="${c#/proc/}"
+            p="${p%/cmdline}"
+            [ -n "${p}" ] && [ "${p}" != "$$" ] || continue
+            kill "-${sig}" "${p}" 2>/dev/null || true
+        done
+        [ "${sig}" = "TERM" ] && sleep 1
+    done
 }
 
 stop_all() {
+    local wpid
+    # 先停看门狗并落标记，避免停止过程中它把 go2rtc 又拉起来
+    touch "${VAR}/.watchdog.stop"
+    wpid="$(read_pid "${VAR}/watchdog.pid")"
+    if [ -n "${wpid}" ] && kill -0 "${wpid}" 2>/dev/null; then
+        log "stopping watchdog pid=${wpid}"
+        kill -TERM "${wpid}" 2>/dev/null || true
+    fi
+    rm -f "${VAR}/watchdog.pid"
     stop_pid "${VAR}/gateway.pid" "${GW_BIN}" "gateway"
     stop_pid "${VAR}/qr.pid" "${QR_JS}" "qr helper"
     stop_pid "${VAR}/go2rtc.pid" "${G2R_BIN}" "go2rtc"
+    # 录像 ffmpeg 的正常路径由网关优雅关闭 + Pdeathsig 收尾；这里覆盖网关被 kill -9 等异常情况
+    stop_bin_stragglers "${APP}/bin/ffmpeg"
     # pid 文件丢失时的兜底，只匹配本应用的完整路径
     pkill -f "${GW_BIN}" 2>/dev/null || true
     pkill -f "${QR_JS}" 2>/dev/null || true

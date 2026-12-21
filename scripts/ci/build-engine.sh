@@ -42,6 +42,7 @@ PATCH_ORDER=(
   timeline-cache
   timeline-cache2
   cloud-events
+  api-concurrency
 )
 patch_marker() {
   case "$1" in
@@ -55,6 +56,7 @@ patch_marker() {
     timeline-cache)     echo 'type timelineStore struct {' ;;
     timeline-cache2)    echo 'filepath.Base(filepath.Dir(appRoot)) == "@appcenter"' ;;
     cloud-events)       echo 'func isSmartCameraURL(' ;;
+    api-concurrency)    echo 'info := make(map[string]any, len(app.Info))' ;;
     *) echo '' ;;
   esac
 }

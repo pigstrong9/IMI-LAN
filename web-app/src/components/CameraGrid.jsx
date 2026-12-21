@@ -24,7 +24,7 @@ function autoColumns(count, width, height) {
   return best;
 }
 
-export default function CameraGrid({ cameras, layout, wall = false, onOpen, onOpenPtz, onAdd, onCardState, onDelete, onQuality, onToggleLens, demo = false }) {
+export default function CameraGrid({ cameras, layout, wall = false, onOpen, onOpenPtz, onAdd, onCardState, onDelete, onQuality, onToggleLens, demo = false, recordingNames }) {
   const { state } = useApp();
   const phone = usePhoneLayout();
   const spec = layoutSpec(layout);
@@ -117,6 +117,7 @@ export default function CameraGrid({ cameras, layout, wall = false, onOpen, onOp
           onDelete={onDelete}
           onQuality={onQuality}
           onToggleLens={onToggleLens}
+          recording={!!recordingNames?.has?.(cam.name)}
           demo={demo}
         />
       ))}

@@ -6,6 +6,8 @@ import StatusBar from './StatusBar.jsx';
 import Viewer from './Viewer.jsx';
 import AudioBridge from './AudioBridge.jsx';
 import SettingsDrawer from './SettingsDrawer.jsx';
+import RecordingDrawer from './RecordingDrawer.jsx';
+import { fetchRecordingStatus, recordingSupport } from '../lib/recording.js';
 import { AddCameraModal, ConfirmDialog, SortModal } from './Modals.jsx';
 import { useApp } from '../state/AppContext.jsx';
 import { useAppEngine } from '../state/useAppEngine.js';
@@ -78,6 +80,35 @@ export default function Dashboard() {
   const [viewerPtz, setViewerPtz] = useState(false);
   const [viewerChromeHidden, setViewerChromeHidden] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [showRecording, setShowRecording] = useState(false);
+  const [recordingNames, setRecordingNames] = useState(() => new Set());
+  const recSupport = recordingSupport();
+  const recSupported = !!recSupport;
+  useEffect(() => {
+    if (!recSupported) {
+      setRecordingNames((prev) => (prev.size ? new Set() : prev));
+      return undefined;
+    }
+    let off = false;
+    const tick = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      const support = recordingSupport();
+      if (!support) return;
+      fetchRecordingStatus(support)
+        .then((st) => {
+          if (off) return;
+          const names = new Set((st.cameras || [])
+            .filter((c) => c.state === 'recording')
+            .map((c) => c.name));
+          setRecordingNames(names);
+        })
+        .catch(() => {});
+    };
+    tick();
+    const timer = setInterval(tick, 15000);
+    return () => { off = true; clearInterval(timer); };
+  }, [recSupported]);
+
   const [addModal, setAddModal] = useState(null); // null | { step: 'login' } | { step: 'picker', sources }
   const addModalRef = useRef(null);
   addModalRef.current = addModal;
@@ -908,6 +939,7 @@ export default function Dashboard() {
               onDelete={askDeleteCamera}
               onQuality={changeCameraQuality}
               onToggleLens={requestToggleSecondLens}
+              recordingNames={recordingNames}
             />
           </div>
           {!wall && <StatusBar onlineCount={onlineCount} totalCount={camerasWithState.length} streamCount={camerasWithState.length} />}
@@ -932,7 +964,11 @@ export default function Dashboard() {
           onTranscode={changeTranscode}
           onRelogin={openRelogin}
           updateInfo={updateInfo}
+          onOpenRecording={recSupported ? () => { setShowSettings(false); setShowRecording(true); } : undefined}
         />
+      )}
+      {showRecording && recSupport && (
+        <RecordingDrawer support={recSupport} onClose={() => setShowRecording(false)} />
       )}
       {showSort && (
         <SortModal cameras={cameras} order={state.settings.cameraOrder} meta={state.meta}

@@ -178,6 +178,15 @@ func setCookie(w http.ResponseWriter, r *http.Request, value string) {
 	})
 }
 
+// sameOrigin 判断写请求是否与本网关同源。直连时比较 Origin 与 Host（忽略默认端口
+// 写法差异）；经 fnOS 反代/外部门户转发后 Host 常被改写为内部地址，此时 Origin 与
+// r.Host 必然不等，合法写操作会恒 403。仅在显式声明位于可信反代之后时，才额外接受
+// 反代声明的外部 Host（X-Forwarded-Host / Forwarded host=）：
+//   - -trust-proxy：完全信任转发头（并用于 X-Forwarded-For 限速键）；
+//   - -trust-forwarded-host：仅当请求来自回环地址（本机反代）时信任转发 Host，
+//     与限速解耦，作为 fnOS 默认启动配置的安全选项。
+//
+// 未开启时仍严格按 r.Host 比较，避免伪造转发头绕过 CSRF。
 func sameOrigin(r *http.Request) bool {
 	origin := r.Header.Get("Origin")
 	if origin == "" {
@@ -187,7 +196,59 @@ func sameOrigin(r *http.Request) bool {
 	if err != nil {
 		return false
 	}
-	return strings.EqualFold(u.Host, r.Host)
+	if sameHostPort(u.Host, r.Host, u.Scheme) {
+		return true
+	}
+	if acceptsForwardedHost(r) {
+		for _, h := range forwardedHosts(r) {
+			if sameHostPort(u.Host, h, u.Scheme) {
+				return true
+			}
+		}
+	}
+	log.Printf("[security] 同源校验拒绝：origin=%q host=%q xfh=%q forwarded=%q",
+		origin, r.Host, r.Header.Get("X-Forwarded-Host"), r.Header.Get("Forwarded"))
+	return false
+}
+
+// acceptsForwardedHost 判断当前请求是否允许采信反代声明的 X-Forwarded-Host。
+func acceptsForwardedHost(r *http.Request) bool {
+	if trustProxy {
+		return true
+	}
+	if !trustForwardedHost {
+		return false
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		host = r.RemoteAddr
+	}
+	ip := net.ParseIP(strings.Trim(host, "[]"))
+	return ip != nil && ip.IsLoopback()
+}
+
+// normalizeHostPort 把 host[:port] 归一化为「小写主机:端口」；缺省端口按 scheme 补 80/443。
+func normalizeHostPort(hostport, scheme string) string {
+	hostport = strings.TrimSpace(hostport)
+	host, port, err := net.SplitHostPort(hostport)
+	if err != nil {
+		host = strings.Trim(hostport, "[]")
+		port = ""
+	}
+	if port == "" {
+		switch strings.ToLower(scheme) {
+		case "https", "wss":
+			port = "443"
+		default:
+			port = "80"
+		}
+	}
+	return strings.ToLower(host) + ":" + port
+}
+
+// sameHostPort 按 Origin 的 scheme 归一化后比较两个 host[:port]。
+func sameHostPort(a, b, scheme string) bool {
+	return normalizeHostPort(a, scheme) == normalizeHostPort(b, scheme)
 }
 
 type loginAttempt struct {
@@ -205,6 +266,10 @@ var (
 // 此时按 X-Forwarded-For 的第一跳限速。默认关闭——代理后所有请求共享
 // 代理地址一个桶，而直接暴露时 XFF 可被任意伪造来绕过限速。
 var trustProxy bool
+
+// trustForwardedHost 与 trustProxy 解耦：仅对来自回环地址（本机反代）的请求采信
+// X-Forwarded-Host/Forwarded host，用于同源写校验，不影响登录限速键。
+var trustForwardedHost bool
 
 func loginKey(r *http.Request) string {
 	if trustProxy {
@@ -576,25 +641,33 @@ func newProxy(raw, user, pass string, flush time.Duration) *httputil.ReverseProx
 
 func main() {
 	var (
-		listen     = flag.String("listen", "0.0.0.0:1984", "listen address")
-		staticDir  = flag.String("static", "", "web root directory")
-		go2rtcAddr = flag.String("go2rtc", "http://127.0.0.1:1986", "go2rtc upstream")
-		go2rtcUser = flag.String("go2rtc-user", "", "basic auth user for the go2rtc API (when local_auth is on)")
-		go2rtcPass = flag.String("go2rtc-pass", "", "basic auth password for the go2rtc API")
+		listen         = flag.String("listen", "0.0.0.0:1984", "listen address")
+		staticDir      = flag.String("static", "", "web root directory")
+		go2rtcAddr     = flag.String("go2rtc", "http://127.0.0.1:1986", "go2rtc upstream")
+		go2rtcUser     = flag.String("go2rtc-user", "", "basic auth user for the go2rtc API (when local_auth is on)")
+		go2rtcPass     = flag.String("go2rtc-pass", "", "basic auth password for the go2rtc API")
 		go2rtcPassFile = flag.String("go2rtc-pass-file", "", "file containing the go2rtc API pass (preferred over -go2rtc-pass: argv is visible in ps)")
-		helperAddr = flag.String("helper", "http://127.0.0.1:1985", "qr-login helper upstream")
-		user       = flag.String("user", "imi", "internal user for the cookie MAC (not shown to users)")
-		passPath   = flag.String("pass-file", "", "file containing the access password")
-		secretPath = flag.String("secret-file", "", "file containing the cookie signing secret")
-		noAuth     = flag.Bool("no-auth", false, "disable password auth (loopback/app mode)")
-		appToken   = flag.String("app-token", "", "require this token in the imi_app cookie or X-IMI-Token header (app mode)")
-		instanceID = flag.String("instance-id", "", "echo this id from /__imi/health so the app can tell its own gateway apart")
-		enableQR   = flag.Bool("qr", false, "serve built-in QR login instead of proxying to the node helper")
-		configPath = flag.String("config", "", "go2rtc.yaml path (required with -qr; enables PTZ otherwise)")
-		logDir     = flag.String("log-dir", "", "directory for qr-login.log (default: next to -config)")
+		helperAddr     = flag.String("helper", "http://127.0.0.1:1985", "qr-login helper upstream")
+		user           = flag.String("user", "imi", "internal user for the cookie MAC (not shown to users)")
+		passPath       = flag.String("pass-file", "", "file containing the access password")
+		secretPath     = flag.String("secret-file", "", "file containing the cookie signing secret")
+		noAuth         = flag.Bool("no-auth", false, "disable password auth (loopback/app mode)")
+		appToken       = flag.String("app-token", "", "require this token in the imi_app cookie or X-IMI-Token header (app mode)")
+		instanceID     = flag.String("instance-id", "", "echo this id from /__imi/health so the app can tell its own gateway apart")
+		enableQR       = flag.Bool("qr", false, "serve built-in QR login instead of proxying to the node helper")
+		configPath     = flag.String("config", "", "go2rtc.yaml path (required with -qr; enables PTZ otherwise)")
+		logDir         = flag.String("log-dir", "", "directory for qr-login.log (default: next to -config)")
+
+		ffmpegPath        = flag.String("ffmpeg", "", "ffmpeg binary for recording (default: auto-detect)")
+		recordingConfig   = flag.String("recording-config", "", "recording settings JSON path; enables /recording API when non-empty")
+		recordingDir      = flag.String("recording-dir", "", "fallback recording dir (used when no share/authorized dir is provided)")
+		recordingAllowAny = flag.Bool("recording-allow-any-dir", false, "allow any writable recording dir (desktop mode)")
 	)
+	var recordingCandidates stringListFlag
+	flag.Var(&recordingCandidates, "recording-candidate", "extra recording directory candidate (repeatable)")
 	// 限速键选择：仅在可信反向代理后才按 X-Forwarded-For 限速（见 trustProxy 注释）。
-	flag.BoolVar(&trustProxy, "trust-proxy", false, "rate-limit by X-Forwarded-For (only behind a trusted reverse proxy)")
+	flag.BoolVar(&trustProxy, "trust-proxy", false, "trust X-Forwarded-For/Host from a trusted reverse proxy (rate-limit + origin check)")
+	flag.BoolVar(&trustForwardedHost, "trust-forwarded-host", false, "trust X-Forwarded-Host/Forwarded host for origin checks when proxied from loopback")
 	flag.Parse()
 
 	if *staticDir == "" {
@@ -628,6 +701,17 @@ func main() {
 	if *go2rtcPassFile != "" {
 		*go2rtcPass = string(readSecret(*go2rtcPassFile))
 	}
+
+	var recSvc *recordingService
+	if *recordingConfig != "" {
+		svc, err := newRecordingService(*recordingConfig, *recordingDir, recordingCandidates, *recordingAllowAny,
+			*ffmpegPath, *go2rtcAddr, *go2rtcUser, *go2rtcPass)
+		if err != nil {
+			log.Fatalf("recording service: %v", err)
+		}
+		recSvc = svc
+	}
+
 	go2rtcProxy := newProxy(*go2rtcAddr, *go2rtcUser, *go2rtcPass, 0)
 	streamProxy := newProxy(*go2rtcAddr, *go2rtcUser, *go2rtcPass, -1)
 	// 流路径里有 /api/ws：直连的跨站握手在转发前就被挡掉（wsOriginGuard）。
@@ -656,12 +740,17 @@ func main() {
 	})
 
 	mux := http.NewServeMux()
+	if recSvc != nil {
+		recSvc.register(mux)
+	}
 	mux.HandleFunc("/__imi/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"ok": true, "service": "imi-gateway", "instance": *instanceID,
 			// 前端据此区分「局域网带密码网关」与安卓壳的 no-auth 网关
 			"auth": !*noAuth,
+			// 前端据此判断是否显示录像入口
+			"recording": recSvc != nil,
 			// 应用版本：fnOS / 浏览器没有 ?appVer 和安卓 UA，靠这里自报才能比对更新
 			"version": version,
 		})
@@ -769,4 +858,7 @@ func main() {
 	// 注意 /api/ws 这类被 hijack 的长连接不计入 Shutdown 的活跃请求，
 	// 视频流会随进程退出一起结束；这里不强求等它们自然断开。
 	<-shutdownDone
+	if recSvc != nil {
+		recSvc.close()
+	}
 }

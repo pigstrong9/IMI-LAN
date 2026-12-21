@@ -1413,6 +1413,88 @@ async function s_events() {
   record('云端事件页可关闭', await session.waitFor(`!document.querySelector('.event-page')`, 4000));
 }
 
+async function s_recording() {
+  await resetMock(true);
+  await api('/__mock/gateway?enabled=1');
+  await api('/__mock/recording?enabled=1');
+  await seed();
+  await openSettings();
+  const hasTab = await clickTab('录像');
+  record('网关录像模式显示录像 tab', hasTab === true);
+  await sleep(600);
+  const panelText = await js(`document.querySelector('[data-testid="recording-panel"]')?.textContent || ''`);
+  const dirLabels = await js(`[...document.querySelectorAll('[data-testid="recording-panel"] .rec-dir-btn')].map((b) => b.textContent)`);
+  record('录像面板显示状态与存储位置', /录像中（1\/1 路）/.test(panelText) && /已授权目录/.test(panelText) && dirLabels.length === 1 && !/应用数据/.test(JSON.stringify(dirLabels)), panelText.slice(0, 90));
+  if (!hasTab) { await resetMock(true); return; }
+
+  // 没有已授权共享目录：不提供应用数据选项，显示授权引导并禁用录像开关
+  await api('/__mock/recording?nodir=1');
+  await clickTab('显示');
+  await sleep(150);
+  await clickTab('录像');
+  await sleep(700);
+  const guideText = await js(`document.querySelector('[data-testid="rec-dir-guide"]')?.textContent || ''`);
+  const guideDirs = await js(`document.querySelectorAll('[data-testid="recording-panel"] .rec-dir-btn').length`);
+  const toggleDisabled = await js(`(() => { const p = document.querySelector('[data-testid="recording-panel"]'); const s = p && (p.querySelector('[role="switch"]') || p.querySelector('[aria-label="启用连续录像"]')); return s ? (!!s.disabled || s.getAttribute('aria-disabled') === 'true' || s.hasAttribute('data-disabled')) : null; })()`);
+  record('无共享目录时显示授权引导并禁用录像开关', /文件夹授权/.test(guideText) && /监控录像/.test(guideText) && guideDirs === 0 && toggleDisabled === true, `guide=${guideText.slice(0, 40)} disabled=${toggleDisabled}`);
+  await api('/__mock/recording?nodir=0');
+  await clickTab('显示');
+  await sleep(150);
+  await clickTab('录像');
+  await sleep(700);
+
+  const seq = await maxSeq();
+  await js(`(() => {
+    const p = document.querySelector('[data-testid="recording-panel"]');
+    const b = p && [...p.querySelectorAll('.seg button')].find((x) => x.textContent.trim() === '14 天');
+    if (!b) return false; b.click(); return true;
+  })()`);
+  await sleep(700);
+  const puts = (await logSince(seq)).filter((e) => e.method === 'PUT' && e.path === '/recording/settings');
+  record('修改保留天数提交 PUT', puts.length === 1 && /"retention_days":14/.test(puts[0].body || ''), puts[0]?.body || '');
+
+  const openedFiles = await js(`(() => {
+    const p = document.querySelector('[data-testid="recording-panel"]');
+    const b = p && [...p.querySelectorAll('button')].find((x) => x.textContent.includes('查看录像文件'));
+    if (!b) return false; b.click(); return true;
+  })()`);
+  record('点击查看录像文件', openedFiles === true);
+  record('录像回看抽屉打开', await session.waitFor(`!!document.querySelector('[data-testid="recording-drawer"]')`, 4000));
+  await session.waitFor(`document.querySelectorAll('[data-testid="recording-drawer"] .rec-tl-seg').length === 2`, 4000);
+  const segs = await js(`document.querySelectorAll('[data-testid="recording-drawer"] .rec-tl-seg').length`);
+  const dayText = await js(`document.querySelector('[data-testid="recording-drawer"] [data-testid="rec-day"]')?.textContent || ''`);
+  record('录像时间轴按日期渲染分片', segs === 2 && dayText === '12月20日', `segs=${segs} day=${dayText}`);
+  await session.screenshot(resolve(SHOTS, '13-recording.png'));
+
+  const seq2 = await maxSeq();
+  await js(`(() => {
+    const d = document.querySelector('[data-testid="recording-drawer"]');
+    const b = d && d.querySelector('[data-testid="rec-delete"]');
+    if (!b) return false; b.click(); return true;
+  })()`);
+  await session.waitFor(`!!document.querySelector('.confirm-card')`, 3000);
+  await js(`(() => {
+    const b = [...document.querySelectorAll('.confirm-card button')].find((x) => x.textContent.trim() === '确定');
+    if (!b) return false; b.click(); return true;
+  })()`);
+  await sleep(700);
+  const dels = (await logSince(seq2)).filter((e) => e.method === 'DELETE' && e.path === '/recording/file');
+  const segsAfter = await js(`document.querySelectorAll('[data-testid="recording-drawer"] .rec-tl-seg').length`);
+  record('删除录像提交 DELETE 并刷新时间轴', dels.length === 1 && segsAfter === 1, `dels=${dels.length} segs=${segsAfter}`);
+  await js(`document.querySelector('[data-testid="recording-drawer"] [aria-label="关闭"]')?.click()`);
+  await sleep(300);
+
+  await api('/__mock/recording?enabled=0');
+  await api('/__mock/gateway?enabled=0');
+  await seed();
+  await openSettings();
+  const noTab = await clickTab('录像');
+  const tabLabels = await js(`[...document.querySelectorAll('[data-testid="settings-drawer"] [role="tab"]')].map((x) => x.textContent.trim())`);
+  record('非录像网关隐藏录像 tab', noTab === false && !tabLabels.includes('录像'), JSON.stringify(tabLabels));
+  await closeDialog();
+  await resetMock(true);
+}
+
 const ONLY = (process.env.VERIFY_ONLY || '').split(',').map((s) => s.trim()).filter(Boolean);
 const scenarios = [
   ['mount', s_mount],
@@ -1446,6 +1528,7 @@ const scenarios = [
   ['relogin', s_relogin],
   ['copy text', s_copy],
   ['gateway', s_gateway],
+  ['recording', s_recording],
   ['clear', s_clear],
   ['reimport', s_reimport],
   ['reimport applies rename', s_reimport_applies_rename],

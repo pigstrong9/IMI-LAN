@@ -65,7 +65,7 @@ function Signal({ level = 0, ip = '', rate = null }) {
   );
 }
 
-function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChange, onDelete, onQuality, onOpenPtz, onToggleLens, demo = false }) {
+function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChange, onDelete, onQuality, onOpenPtz, onToggleLens, demo = false, recording = false }) {
   const { toast, state, dispatch } = useApp();
   const playerRef = useRef(null);
   const [status, setStatus] = useState('connecting'); // connecting | live | err | timeout
@@ -503,6 +503,7 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
         <div className="card-info">
           <div className="card-title" title={[displayName, camera.ip ? `IP ${camera.ip}` : '', mode, codec].filter(Boolean).join(' · ')}>
             {compact && status === 'live' && !paused && <i className="card-live-dot" aria-label="在线" />}
+            {recording && <i className="card-rec-dot" aria-label="录制中" title="录制中" />}
             <b>{displayName}</b>
             {(status === 'err' && errorText) || status === 'timeout' ? (
               // 卡栏只放一个固定宽度的错误码徽标：完整原因/步骤在弹窗里看，

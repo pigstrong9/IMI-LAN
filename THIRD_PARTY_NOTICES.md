@@ -54,13 +54,20 @@ SOFTWARE.
 - 说明：本项目未包含其 Python 代码、模板或 `legacy-miio.json` 转换数据。
 - 许可证：Apache License 2.0，全文见上游仓库的 `LICENSE`。
 
-## ffmpeg（GPL-3，仓库不含，仅本机使用）
+## ffmpeg（LGPL-3.0-or-later，仅 fnOS fpk 随包附带）
+
+- 项目：https://ffmpeg.org （源码版本 `N-130365-g34cdb7c1ee`，即提交 `34cdb7c1ee`）
+- 使用方式：`fpk/build.py` 下载固定日期 tag（`autobuild-2026-12-20-12-53`）的 [BtbN/FFmpeg-Builds](https://github.com/BtbN/FFmpeg-Builds) `linux64-lgpl` 静态构建，按 SHA-256 `b4841a740445c833dcf8ed5238f4d878feff220601c5be820ed10d3052415f8d` 校验后，仅把 `bin/ffmpeg` 与 `LICENSE.txt` 放进 fpk 的 `app/bin/`。网关以**独立子进程**调用它（`-c:v copy` 分段封装录像，非链接），go2rtc 也仅作为独立外部进程调用。
+- 许可：构建启用 `--enable-version3`、**未启用** `--enable-gpl` / `--enable-nonfree`，且 `libx264` / `libx265` 被禁用，属于 **LGPL-3.0-or-later**。随包的 `app/bin/ffmpeg.LICENSE.txt` 即该构建附带的 LGPLv3 全文；对应源码可从 https://github.com/FFmpeg/FFmpeg/tree/34cdb7c1ee 获取，构建脚本见 https://github.com/BtbN/FFmpeg-Builds 。本项目不包含 ffmpeg 源码，也不与它链接。
+- 注意：该 LGPL 构建**不含 libx264/libx265**。如需用 go2rtc 做 H.265 软转码，请确认编码器可用；不要用 GPL 构建替换随包文件（`fpk/build.py` 的 `verify_ffmpeg()` 会拒绝 `--enable-gpl`/`--enable-nonfree`）。
+
+## ffmpeg（GPL-3，仓库不含，仅本机自备）
 
 - 项目：https://ffmpeg.org
-- 使用方式：`go2rtc.yaml` 的 `ffmpeg.bin` 指向 `bin/ffmpeg.exe`，go2rtc 以**独立进程**调用它做 H.265 转码兜底。本项目代码不与它链接，也不包含其任何源码。
-- 分发范围：`bin/` 已在 `.gitignore` 中，仓库里**没有** ffmpeg 的任何文件，请按 README 自行下载。
-- **许可类型要注意**：开发时用的那个构建带 `--enable-gpl --enable-version3`，属于 **GPL-3.0 或更高**，不是 LGPL。GPL 的义务在**再分发**时才触发——把 `bin/` 连同便携版目录打包发给别人，就必须同时提供该构建的完整对应源码或书面源码要约。
-- 实践结论：便携版目录只自用；要分享给别人就别带 `bin/`，或改用 LGPL 构建并附许可证与源码链接。
+- 使用方式：桌面版 / 安卓端不随包附 ffmpeg；若用户自行把 `ffmpeg.exe` 放进 `bin/`（或 `go2rtc.yaml` 的 `ffmpeg.bin` 指向本机构建）用于 H.265 转码兜底，属于用户本机行为。
+- 分发范围：`bin/` 已在 `.gitignore` 中，仓库里**没有** ffmpeg 的任何文件。
+- **许可类型要注意**：常见的本机自备构建带 `--enable-gpl --enable-version3`，属于 **GPL-3.0 或更高**，不是 LGPL。GPL 的义务在**再分发**时才触发——把 `bin/` 连同便携版目录打包发给别人，就必须同时提供该构建的完整对应源码或书面源码要约。
+- 实践结论：便携版目录只自用；要分享给别人就别带 `bin/`，或改用上面随 fpk 分发的 LGPL 构建并附许可证与源码链接。
 
 ## Electron 与 Chromium（MIT / BSD 等）
 

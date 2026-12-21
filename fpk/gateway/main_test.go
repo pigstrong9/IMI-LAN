@@ -131,8 +131,8 @@ func TestProxyNormalizesWSOrigin(t *testing.T) {
 func TestWSOriginGuard(t *testing.T) {
 	cases := []struct {
 		name, origin, forwarded, forwardedProto, secFetchSite string
-		isWS                                                   bool
-		wantStatus                                             int
+		isWS                                                  bool
+		wantStatus                                            int
 	}{
 		{"direct cross-site ws rejected", "https://evil.example", "", "", "", true, http.StatusForbidden},
 		{"direct cross-site ws rejected with port", "http://192.0.2.9:8080", "", "", "", true, http.StatusForbidden},
@@ -197,5 +197,92 @@ func TestIsStreamPath(t *testing.T) {
 		if got := isStreamPath(tc.path); got != tc.want {
 			t.Errorf("isStreamPath(%q) = %v, want %v", tc.path, got, tc.want)
 		}
+	}
+}
+
+func TestSameOriginReverseProxy(t *testing.T) {
+	oldProxy, oldForwarded := trustProxy, trustForwardedHost
+	defer func() { trustProxy, trustForwardedHost = oldProxy, oldForwarded }()
+	trustProxy, trustForwardedHost = false, false
+
+	mk := func(origin, host, xfh string) *http.Request {
+		r := httptest.NewRequest(http.MethodPut, "/recording/settings", nil)
+		if origin != "" {
+			r.Header.Set("Origin", origin)
+		}
+		if xfh != "" {
+			r.Header.Set("X-Forwarded-Host", xfh)
+		}
+		r.Host = host
+		return r
+	}
+
+	// 直连：Origin == Host 放行；不同源拒绝（无论是否 trust-proxy）
+	if !sameOrigin(mk("http://nas:1984", "nas:1984", "")) {
+		t.Fatal("same-origin direct should pass")
+	}
+	if sameOrigin(mk("http://evil.example", "nas:1984", "")) {
+		t.Fatal("cross-origin direct should be rejected")
+	}
+	// 反代改写 Host：未开启 trust-proxy 时仍拒绝（防止伪造 XFH 绕过 CSRF）
+	if sameOrigin(mk("https://nas.example.com", "127.0.0.1:1984", "nas.example.com")) {
+		t.Fatal("forwarded host must not be trusted when trust-proxy is off")
+	}
+	// 开启 trust-proxy 后，Origin 命中反代声明的外部 Host 才放行
+	trustProxy = true
+	if !sameOrigin(mk("https://nas.example.com", "127.0.0.1:1984", "nas.example.com")) {
+		t.Fatal("forwarded host should be trusted when trust-proxy is on")
+	}
+	if sameOrigin(mk("https://evil.example", "127.0.0.1:1984", "nas.example.com")) {
+		t.Fatal("origin not matching forwarded host must still be rejected")
+	}
+
+	// -trust-forwarded-host 与 trust-proxy 解耦：只信任来自回环地址的反代
+	trustProxy = false
+	trustForwardedHost = true
+	loop := mk("https://nas.example.com", "127.0.0.1:1984", "nas.example.com")
+	loop.RemoteAddr = "127.0.0.1:51234"
+	if !sameOrigin(loop) {
+		t.Fatal("loopback reverse proxy forwarded host should be trusted with -trust-forwarded-host")
+	}
+	remote := mk("https://nas.example.com", "127.0.0.1:1984", "nas.example.com")
+	remote.RemoteAddr = "192.168.1.50:51234"
+	if sameOrigin(remote) {
+		t.Fatal("non-loopback request must not trust forwarded host")
+	}
+	evil := mk("https://evil.example", "127.0.0.1:1984", "nas.example.com")
+	evil.RemoteAddr = "127.0.0.1:51234"
+	if sameOrigin(evil) {
+		t.Fatal("origin not matching forwarded host must still be rejected")
+	}
+}
+
+func TestSameOriginHostPortNormalization(t *testing.T) {
+	oldProxy, oldForwarded := trustProxy, trustForwardedHost
+	defer func() { trustProxy, trustForwardedHost = oldProxy, oldForwarded }()
+	trustProxy, trustForwardedHost = true, false
+
+	mk := func(origin, host, xfh string) *http.Request {
+		r := httptest.NewRequest(http.MethodPut, "/recording/settings", nil)
+		r.Header.Set("Origin", origin)
+		if xfh != "" {
+			r.Header.Set("X-Forwarded-Host", xfh)
+		}
+		r.Host = host
+		return r
+	}
+	// 默认端口写法等价：https 的 :443 与省略端口视为相同
+	if !sameOrigin(mk("https://nas.example.com:443", "127.0.0.1:1984", "nas.example.com")) {
+		t.Fatal("default https port should be normalized")
+	}
+	if !sameOrigin(mk("http://nas.example.com:80", "nas.example.com", "")) {
+		t.Fatal("default http port should be normalized")
+	}
+	// 非默认端口必须一致（XFH 缺少端口不能匹配 :8443）
+	if sameOrigin(mk("https://nas.example.com:8443", "127.0.0.1:1984", "nas.example.com")) {
+		t.Fatal("non-default origin port must not match port-less forwarded host")
+	}
+	if !sameOrigin(mk("https://nas.example.com:8443", "127.0.0.1:1984", "nas.example.com:8443")) {
+		t.Fatal("matching non-default port should pass")
 	}
 }

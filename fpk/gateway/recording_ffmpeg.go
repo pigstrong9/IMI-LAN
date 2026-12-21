@@ -1,0 +1,108 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/url"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type ffmpegProbe struct {
+	Path    string
+	Version string
+}
+
+// lookPath is replaceable for tests.
+var lookPath = exec.LookPath
+
+const (
+	rtspReadTimeoutMicros = "10000000"
+	segmentOutputPattern  = "%Y%m%d-%H%M%S.mp4"
+)
+
+// detectFFmpeg 依次尝试显式路径与 PATH 中的 ffmpeg，并执行 -version 确认可运行。
+func detectFFmpeg(explicitPath string) (ffmpegProbe, error) {
+	var candidates []string
+	seen := map[string]bool{}
+	add := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" || seen[p] {
+			return
+		}
+		seen[p] = true
+		candidates = append(candidates, p)
+	}
+	if explicitPath != "" {
+		add(explicitPath)
+	}
+	if p, err := lookPath("ffmpeg"); err == nil {
+		add(p)
+	}
+	if len(candidates) == 0 {
+		return ffmpegProbe{}, errors.New("未找到 ffmpeg（随包二进制缺失且 PATH 中没有 ffmpeg）")
+	}
+	var lastErr error
+	for _, p := range candidates {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		cmd := exec.CommandContext(ctx, p, "-hide_banner", "-version")
+		out, err := cmd.CombinedOutput()
+		cancel()
+		if err != nil {
+			lastErr = fmt.Errorf("%s 无法运行：%w", p, err)
+			continue
+		}
+		lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+		ver := ""
+		if len(lines) > 0 {
+			ver = strings.TrimSpace(lines[0])
+		}
+		if ver == "" {
+			lastErr = fmt.Errorf("%s -version 输出为空", p)
+			continue
+		}
+		return ffmpegProbe{Path: p, Version: ver}, nil
+	}
+	if lastErr == nil {
+		lastErr = errors.New("未找到可用的 ffmpeg")
+	}
+	return ffmpegProbe{}, lastErr
+}
+
+// buildSegmentArgs 构造 ffmpeg 参数（不含可执行文件本身）。
+// 仅做封装（-c:v copy），不录音频，按关键帧切成 mp4 分片。
+func buildSegmentArgs(ffmpegPath, rtspURL, camera, outDir string, segmentSecs int) []string {
+	_ = ffmpegPath
+	if segmentSecs < 1 {
+		segmentSecs = 300
+	}
+	// ffmpeg 的 -strftime 1 会把整个输出模式当模板展开，目录段里若含 %Y 等
+	// 指令会被错误展开。对非时间部分做 %% 转义，只保留结尾时间格式为单个 % 指令。
+	escapeStrftime := func(s string) string { return strings.ReplaceAll(s, "%", "%%") }
+	pattern := filepath.Join(escapeStrftime(outDir), escapeStrftime(camera), segmentOutputPattern)
+	return []string{
+		"-hide_banner",
+		"-loglevel", "warning",
+		"-nostdin",
+		"-rtsp_transport", "tcp",
+		"-timeout", rtspReadTimeoutMicros,
+		"-i", rtspURL,
+		"-map", "0:v:0",
+		"-an",
+		"-c:v", "copy",
+		"-f", "segment",
+		"-segment_time", strconv.Itoa(segmentSecs),
+		"-segment_format", "mp4",
+		"-reset_timestamps", "1",
+		"-strftime", "1",
+		pattern,
+	}
+}
+
+func buildStreamRTSPURL(rtspBase, name string) string {
+	return strings.TrimRight(rtspBase, "/") + "/" + url.PathEscape(name)
+}

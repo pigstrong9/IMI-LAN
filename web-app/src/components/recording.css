@@ -1,0 +1,69 @@
+/* 录像设置面板与录像文件抽屉 */
+.rec-panel { display: flex; flex-direction: column; }
+.rec-status { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface-2); font-size: 12px; }
+.rec-ok { color: var(--success-soft-fg); }
+.rec-meta { color: var(--muted); font-size: 10.5px; line-height: 1.55; word-break: break-word; }
+.rec-error { color: var(--danger, #e5484d); font-size: 11px; line-height: 1.5; }
+
+.rec-dirs { display: grid; gap: 6px; }
+.rec-dir-btn { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 44px; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); color: var(--foreground); font-size: 12px; text-align: left; }
+.rec-dir-btn b { font-weight: 600; }
+.rec-dir-btn span { color: var(--muted); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 45%; }
+.rec-dir-btn.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-soft-fg); }
+.rec-dir-btn.on span { color: inherit; opacity: .8; }
+.rec-dir-desktop { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.rec-dir-path { flex: 1; min-width: 0; }
+.rec-dir-guide { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border: 1px dashed var(--border); border-radius: var(--r-lg); background: var(--surface-2); font-size: 12px; line-height: 1.5; }
+.rec-dir-guide b { font-weight: 600; color: var(--foreground); }
+.rec-dir-guide p { margin: 0; color: var(--muted); }
+.rec-dir-guide ol { margin: 0; padding-left: 18px; color: var(--muted); display: flex; flex-direction: column; gap: 2px; }
+
+.rec-cam-row { align-items: center; }
+.rec-cam-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.rec-cam-info b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+.rec-block { margin-bottom: 14px; }
+.rec-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.rec-chips button { min-height: 34px; padding: 0 12px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); color: var(--muted); font-size: 11.5px; font-weight: 550; }
+.rec-chips button.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent-soft-fg); }
+
+/* 录像回看全屏页（复用云端事件 event-page 的全屏布局，时间轴 + 自定义控制条） */
+.rec-page { z-index: 1300; }
+.rec-head-cams { flex: none; flex-wrap: nowrap; margin-right: 4px; }
+.rec-head-cams button { min-height: 28px; padding: 0 10px; border-radius: 8px; background: var(--surface-2); white-space: nowrap; }
+.rec-tl-daynav { flex: none; display: inline-flex; align-items: center; gap: 6px; }
+.rec-tl-day { min-width: 72px; text-align: center; font-weight: 600; font-size: 12.5px; white-space: nowrap; }
+.rec-tl-wrap { flex: none; padding: 8px 14px 0; background: var(--surface); border-top: 1px solid var(--separator); }
+.rec-tl-top { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.rec-tl-clock { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 12.5px; }
+.rec-tl-state { font-size: 11px; color: var(--muted); border: 1px solid var(--border); border-radius: 999px; padding: 1px 8px; }
+.rec-tl-state.on { color: var(--warning, #f5a623); border-color: color-mix(in oklab, var(--warning, #f5a623) 45%, transparent); }
+.rec-tl-track { position: relative; height: 44px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); overflow: hidden; cursor: pointer; touch-action: none; }
+.rec-tl-track:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.rec-tl-seg { position: absolute; top: 9px; bottom: 9px; background: var(--warning, #f5a623); border-radius: 3px; pointer-events: none; opacity: .78; }
+.rec-tl-seg.on { opacity: 1; box-shadow: 0 0 0 1px var(--background), 0 0 0 2px var(--warning, #f5a623); }
+.rec-tl-playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--foreground); pointer-events: none; z-index: 2; }
+.rec-tl-marks { display: flex; justify-content: space-between; padding: 4px 2px 0; font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.rec-controls { flex-wrap: wrap; row-gap: 6px; }
+.rec-dl-link { text-decoration: none; display: inline-flex; align-items: center; }
+
+.rec-file-list { display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--r-lg); overflow: hidden; }
+.rec-file-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; min-height: 52px; border-bottom: 1px solid var(--separator); }
+.rec-file-row:last-child { border-bottom: 0; }
+.rec-file-meta { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; min-width: 0; font-size: 12px; }
+.rec-file-meta b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.rec-file-meta span { color: var(--muted); font-size: 11px; }
+.rec-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.rec-download { display: inline-flex; align-items: center; min-height: 34px; padding: 0 11px; border: 1px solid var(--border); border-radius: var(--r-md); color: var(--foreground); font-size: 11.5px; font-weight: 550; text-decoration: none; }
+.rec-download:hover { border-color: var(--accent); }
+
+.rec-play-backdrop { z-index: 2100; }
+.rec-player { width: min(820px, 100%); max-height: 88vh; display: flex; flex-direction: column; background: var(--overlay); color: var(--overlay-foreground); border: 1px solid var(--border); border-radius: var(--r-2xl); overflow: hidden; box-shadow: 0 24px 70px rgba(0,0,0,.45); }
+.rec-player video { width: 100%; max-height: 68vh; background: #000; display: block; }
+.rec-player-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 16px 14px; }
+.rec-play-error { flex: 1; }
+
+.card-rec-dot { display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: 50%; background: #e5484d; box-shadow: 0 0 0 2px rgba(229,72,77,.25); vertical-align: middle; }
+
+body.is-tv .rec-dir-btn, body.is-tv .rec-chips button, body.is-tv .rec-file-row { min-height: 48px; }
+body.is-tv .rec-download { min-height: 44px; }
