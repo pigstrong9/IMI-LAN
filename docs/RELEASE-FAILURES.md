@@ -89,6 +89,30 @@ failed to run git: fatal: not a git repository (or any of the parent directories
 
 ---
 
+### F4 · 版本号 bump 后未重建 web/，缓存戳与 CI 不一致（2026-12-22，2.2.1）
+
+**现象**
+release.yml 的 `Web verify (gate)` 失败：`已提交的 web/ 与 npm run build:release 产物不一致，请本地执行 build:release 后提交 web/`。差异只有 `web/index.html` 的 `?v=` 缓存戳（`19107433e555` vs `76cc0dd5a21a`）。
+
+**根因**
+`web/index.html` 的 `?v=` 是源码内容哈希，参与计算的源码包含 `web-app/package.json`。PR #18 只把版本号从 2.2.0 升到 2.2.1，没有重新 `npm run build:release` 并提交 `web/index.html`；日常 PR 的 `Web build + UI verify` 不跑「已提交 web/ == 现场构建」门禁，release.yml 才跑。
+
+**为什么本地没发现**
+版本准备只跑了 `preflight-local.py --quick`（跳过构建一致性检查），又只试构建了 fpk，没有重建 web。
+
+**修法**
+```bash
+cd web-app && npm run build:release && cd ..
+git add web/ && git commit ...
+# 合入 main 后把 tag 移到最新 main 重新触发 release.yml
+git tag -f v2.2.1 -m "IMI-LAN 2.2.1" && git push --force origin v2.2.1
+```
+
+**预防**
+- 版本号改动清单必须包含「重建 web/ 并提交」；bump 后跑全量 `python scripts/preflight-local.py`（不要 `--quick`）。
+
+---
+
 ## 高发风险点（尚未造成失败，但容易踩）
 
 | 风险 | 触发条件 | 预防 |
