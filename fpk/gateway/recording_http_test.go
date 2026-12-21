@@ -264,7 +264,7 @@ func TestRecordingDeleteActiveFileConflict(t *testing.T) {
 	camDir := filepath.Join(cand.Path, "cam_1")
 	now := time.Now()
 	activeName := now.Format("20060102-150405") + ".mp4"
-	oldName := now.Add(-5 * time.Minute).Format("20060102-150405") + ".mp4"
+	oldName := now.Add(-5*time.Minute).Format("20060102-150405") + ".mp4"
 	if err := os.WriteFile(filepath.Join(camDir, oldName), []byte("old"), 0o640); err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +372,7 @@ func TestRecordingFilesSummaryAndDuration(t *testing.T) {
 
 func TestBuildRecordingFilesCapsGapDuration(t *testing.T) {
 	// 23:00、23:05 连续录制（间隔 300s，应输出 duration），
-	// 次日 08:00 续录（间隔 9h，属于录制中断缺口，不应输出 duration）。
+	// 次日 08:00 续录（间隔 9h，属于录制中断缺口，不应输出 duration 且标记 gap）。
 	parse := func(s string) time.Time {
 		tm, ok := parseSegmentStart(s, time.Local)
 		if !ok {
@@ -389,16 +389,35 @@ func TestBuildRecordingFilesCapsGapDuration(t *testing.T) {
 	if len(out) != 3 {
 		t.Fatalf("want 3 files, got %d", len(out))
 	}
-	// out[0] 最新，无 duration；out[1] 到 out[0] 是 9h 缺口 -> 无 duration
+	// out[0] 最新，无 duration；out[1] 到 out[0] 是 9h 缺口 -> 无 duration + gap
 	if out[0].Duration != nil {
 		t.Fatalf("newest must have no duration: %+v", out[0])
 	}
-	if out[1].Duration != nil {
-		t.Fatalf("9h gap must not produce duration, got %d", *out[1].Duration)
+	if out[1].Duration != nil || !out[1].Gap {
+		t.Fatalf("9h gap must not produce duration and must be marked gap: %+v", out[1])
 	}
 	// out[2] 到 out[1] 是连续 300s -> 有 duration
-	if out[2].Duration == nil || *out[2].Duration != 300 {
-		t.Fatalf("continuous 300s gap want duration=300, got %+v", out[2].Duration)
+	if out[2].Duration == nil || *out[2].Duration != 300 || out[2].Gap {
+		t.Fatalf("continuous 300s gap want duration=300, got %+v", out[2])
+	}
+
+	// 300s 配置下 1200s 中断（漏掉多个分片）同样必须判为缺口
+	gapSegs := []recordingSegment{
+		{Name: "20261220-122500.mp4", Start: parse("20261220-122500.mp4")},
+		{Name: "20261220-120500.mp4", Start: parse("20261220-120500.mp4")},
+	}
+	gapOut := buildRecordingFiles(gapSegs, 300)
+	if gapOut[1].Duration != nil || !gapOut[1].Gap {
+		t.Fatalf("1200s interruption must be marked gap without duration: %+v", gapOut[1])
+	}
+
+	// 调整设置前录制的历史 300s 分片在 segment_secs=60 下仍应输出 duration
+	histOut := buildRecordingFiles(segs, 60)
+	if histOut[2].Duration == nil || *histOut[2].Duration != 300 || histOut[2].Gap {
+		t.Fatalf("historical 300s segment under segment_secs=60 want duration=300, got %+v", histOut[2])
+	}
+	if histOut[1].Duration != nil || !histOut[1].Gap {
+		t.Fatalf("9h gap under segment_secs=60 must stay gap: %+v", histOut[1])
 	}
 }
 

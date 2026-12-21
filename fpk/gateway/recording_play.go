@@ -54,9 +54,16 @@ func buildPlayArgs(input, output string) []string {
 	}
 }
 
-// removeTranscodeCache 删除某分片的转码缓存（不存在则忽略）。
+// removeTranscodeCache 删除某分片的转码缓存（不存在或缓存目录不安全则跳过）。
 func removeTranscodeCache(dir, camera, name string) {
-	_ = os.Remove(transcodeCachePath(dir, camera, name))
+	if !recordingSegmentRe.MatchString(name) {
+		return
+	}
+	camDir, err := realSubdir(dir, transcodeDirName, camera)
+	if err != nil {
+		return
+	}
+	_ = os.Remove(filepath.Join(camDir, name))
 }
 
 // sourceExists 判断某摄像头分片是否仍存在。folder 由设置解析（可能是中文目录名），
@@ -68,6 +75,10 @@ type sourceExistsFn func(camera, name string) bool
 // sourceExists 为 nil 时回退到旧平铺判断（仅供兼容测试夹具）。返回删除的文件数。
 func sweepTranscodeCache(dir string, sourceExists sourceExistsFn) int {
 	root := filepath.Join(dir, transcodeDirName)
+	// .transcode 本身若是指向外部目录的符号链接，直接放弃清理，避免删除共享目录外的文件。
+	if st, err := os.Lstat(root); err != nil || st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return 0
+	}
 	cams, err := os.ReadDir(root)
 	if err != nil {
 		return 0
@@ -80,7 +91,7 @@ func sweepTranscodeCache(dir string, sourceExists sourceExistsFn) int {
 	}
 	removed := 0
 	for _, ce := range cams {
-		if !ce.IsDir() {
+		if !ce.IsDir() || ce.Type()&os.ModeSymlink != 0 {
 			continue
 		}
 		cam := ce.Name()
@@ -90,7 +101,7 @@ func sweepTranscodeCache(dir string, sourceExists sourceExistsFn) int {
 			continue
 		}
 		for _, e := range entries {
-			if e.IsDir() {
+			if e.IsDir() || e.Type()&os.ModeSymlink != 0 {
 				continue
 			}
 			name := e.Name()
@@ -129,6 +140,9 @@ func pruneTranscodeCacheBySize(dir string, maxBytes int64) int {
 		maxBytes = transcodeCacheMaxBytes
 	}
 	root := filepath.Join(dir, transcodeDirName)
+	if st, err := os.Lstat(root); err != nil || st.Mode()&os.ModeSymlink != 0 || !st.IsDir() {
+		return 0
+	}
 	type item struct {
 		path string
 		size int64
@@ -229,8 +243,14 @@ func (s *recordingService) handlePlay(w http.ResponseWriter, r *http.Request) {
 
 func (s *recordingService) ensurePlayCache(dir, camera, name, input string) (string, error) {
 	cache := transcodeCachePath(dir, camera, name)
-	if st, err := os.Stat(cache); err == nil && st.Mode().IsRegular() && st.Size() > 0 {
-		return cache, nil
+	// 缓存目录若已存在，必须是录像根下的真实目录（拒绝 .transcode/<camera> 符号链接）。
+	if safeDir, err := realSubdir(dir, transcodeDirName, camera); err == nil {
+		cache = filepath.Join(safeDir, name)
+		if st, statErr := os.Stat(cache); statErr == nil && st.Mode().IsRegular() && st.Size() > 0 {
+			return cache, nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("转码缓存目录不可用：%v", err)
 	}
 	if !s.ffmpegAvailable || s.ffmpegPath == "" {
 		return "", errPlayFFmpegUnavailable
@@ -281,10 +301,14 @@ func (s *recordingService) ensurePlayCache(dir, camera, name, input string) (str
 }
 
 func (s *recordingService) runTranscode(cache, input string) (string, error) {
-	dir := filepath.Dir(cache)
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return "", fmt.Errorf("创建转码缓存目录失败：%v", err)
+	name := filepath.Base(cache)
+	root := filepath.Dir(filepath.Dir(filepath.Dir(cache)))
+	camera := filepath.Base(filepath.Dir(cache))
+	dir, err := ensureRealSubdir(root, transcodeDirName, camera)
+	if err != nil {
+		return "", fmt.Errorf("转码缓存目录不可用：%v", err)
 	}
+	cache = filepath.Join(dir, name)
 	tmp, err := os.CreateTemp(dir, ".play-*.mp4")
 	if err != nil {
 		return "", fmt.Errorf("创建临时文件失败：%v", err)

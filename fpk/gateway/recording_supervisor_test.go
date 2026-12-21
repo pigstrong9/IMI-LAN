@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -183,6 +184,39 @@ func enabledSettings(cam string) recordingSettings {
 		SegmentSecs:   300,
 		RetentionDays: 7,
 		Cameras:       map[string]cameraSetting{cam: {Enabled: true}},
+	}
+}
+
+func TestOrganizeRejectsSymlinkedDateDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink test requires Unix")
+	}
+	c := newFakeController(map[string]string{"cam_1": "xiaomi://u:p@192.0.2.1"})
+	settings := recordingSettings{
+		Enabled:       false,
+		SegmentSecs:   300,
+		RetentionDays: 7,
+		Cameras:       map[string]cameraSetting{"cam_1": {Enabled: false}},
+	}
+	m, cand := newTestManager(t, c, settings)
+	camDir := filepath.Join(cand.Path, "cam_1")
+	outside := t.TempDir()
+	if err := os.MkdirAll(camDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	seg := "20261221-090000.mp4"
+	if err := os.WriteFile(filepath.Join(camDir, seg), []byte("clip"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(camDir, "20261221")); err != nil {
+		t.Fatal(err)
+	}
+	m.call(func() { m.organizeLocked() })
+	if _, err := os.Lstat(filepath.Join(outside, seg)); err == nil {
+		t.Fatal("organizeLocked must not move clip through symlinked date dir")
+	}
+	if _, err := os.Lstat(filepath.Join(camDir, seg)); err != nil {
+		t.Fatalf("clip should stay in camera dir when date dir is symlink: %v", err)
 	}
 }
 
@@ -417,7 +451,7 @@ func TestRecorderPruneKeepsActiveDeletesOld(t *testing.T) {
 	camDir := filepath.Join(cand.Path, "cam_1")
 	now := time.Now()
 	activeName := now.Format("20060102-150405") + ".mp4"
-	oldName := now.Add(-48 * 24 * time.Hour).Format("20060102-150405") + ".mp4"
+	oldName := now.Add(-48*24*time.Hour).Format("20060102-150405") + ".mp4"
 	if err := os.WriteFile(filepath.Join(camDir, oldName), []byte("old"), 0o640); err != nil {
 		t.Fatal(err)
 	}

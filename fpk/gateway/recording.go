@@ -28,11 +28,11 @@ func (s *stringListFlag) Set(v string) error {
 
 // recordingSettingsPatch 用于 PUT /recording/settings 的部分更新。
 type recordingSettingsPatch struct {
-	Enabled       *bool                    `json:"enabled"`
-	Dir           *string                  `json:"dir"`
-	SegmentSecs   *int                     `json:"segment_secs"`
-	RetentionDays *int                     `json:"retention_days"`
-	MaxBytes      *int64                   `json:"max_bytes"`
+	Enabled       *bool                      `json:"enabled"`
+	Dir           *string                    `json:"dir"`
+	SegmentSecs   *int                       `json:"segment_secs"`
+	RetentionDays *int                       `json:"retention_days"`
+	MaxBytes      *int64                     `json:"max_bytes"`
 	Cameras       map[string]json.RawMessage `json:"cameras"`
 }
 
@@ -398,16 +398,23 @@ type recordingFileJSON struct {
 	Start    int64  `json:"start"`
 	Size     int64  `json:"size"`
 	Duration *int64 `json:"duration,omitempty"`
+	// Gap 标记该分片与下一段（更新的一段）之间存在录制中断缺口，duration 不可信而不输出；
+	// 前端据此把该片段按「未知时长」短块展示、不参与时间轴定位，避免把缺口画成长片段。
+	Gap bool `json:"gap,omitempty"`
 }
 
-// segmentGapLimitSecs 是分片间隔的合理上限：相邻分片起点差超过
-// 2×segment_secs + 30s 视为「录制中断后的缺口」，不再作为真实分片时长输出，
-// 否则时间轴色块/定位/片段信息会显示数小时的错误时长。0 表示用分片时长推断。
+// segmentGapLimitSecs 是相邻分片起点差的合理上限：超过该值视为「录制中断后的缺口」，
+// 不再作为真实分片时长输出，否则时间轴色块/定位/片段信息会显示数小时的错误时长。
+// 阈值按当前分片时长收紧到 segment+30s，同时保留 300s 下限兼容调整设置前的历史分片。
+// 0 表示用默认分片时长推断。
 func segmentGapLimitSecs(segmentSecs int) int64 {
 	if segmentSecs <= 0 {
 		segmentSecs = 300
 	}
-	return int64(segmentSecs)*2 + 30
+	if segmentSecs < 300 {
+		segmentSecs = 300
+	}
+	return int64(segmentSecs) + 30
 }
 
 func buildRecordingFiles(segs []recordingSegment, segmentSecs int) []recordingFileJSON {
@@ -418,8 +425,10 @@ func buildRecordingFiles(segs []recordingSegment, segmentSecs int) []recordingFi
 		if i > 0 {
 			if d := segs[i-1].Start.Unix() - s.Start.Unix(); d > 0 && d <= limit {
 				f.Duration = &d
+			} else if d > limit {
+				f.Gap = true
 			}
-			// 超阈值缺口不输出 duration，前端会按「未知/录制中」处理，不参与定位
+			// 超阈值缺口不输出 duration 并标记 gap，前端按「未知时长」短块处理，不参与定位
 		}
 		out = append(out, f)
 	}
@@ -615,7 +624,7 @@ func (s *recordingService) deleteRecordingFile(w http.ResponseWriter, r *http.Re
 		writeRecordingError(w, http.StatusInternalServerError, "删除录像文件失败")
 		return
 	}
-	// 顺手清掉该分片的回放转码缓存（不存在就忽略）
-	_ = os.Remove(transcodeCachePath(dir, camera, name))
+	// 顺手清掉该分片的回放转码缓存（不存在或缓存目录不安全就跳过）
+	removeTranscodeCache(dir, camera, name)
 	w.WriteHeader(http.StatusNoContent)
 }

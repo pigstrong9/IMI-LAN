@@ -151,26 +151,56 @@ export function recordingFileUrl(support, camera, name, { inline = false, play =
   return recUrl(support, `/recording/file?${qs.toString()}`);
 }
 
-// 分片间隔的合理上限（2×最大分片 3600s + 30s）。超过此值的间隔视为录制中断
-// 缺口，不作为真实分片时长：否则时间轴色块横跨数小时、点击定位被钳到片尾连播。
+// 分片间隔的合理上限（2×最大分片 3600s + 30s）。显式 duration 超过此值的视为脏数据，
+// 按「未知时长」处理而不是钳成超大色块；缺失/标记 gap 的片段也用固定短块展示。
 export const MAX_CLIP_GAP_SECS = 7230;
+// 未知时长分片（录制缺口后的片段、缺少 duration 的非活动分片）的展示宽度（秒）。
+export const UNKNOWN_CLIP_SECS = 60;
 
 /**
- * 给升序分片补上 end：优先用网关给的 duration，缺失时用下一段起点推算；
- * 最后一段离现在很近就按已录时长算，否则兜底 60 秒。
- * 显式/推算 duration 都按 MAX_CLIP_GAP_SECS 钳制，缺口不参与定位。
+ * 给升序分片补上 end。只有网关明确给出的可信 duration 才作为片段时长；
+ * 缺失 duration、gap=true 或超过 MAX_CLIP_GAP_SECS 的片段标记 unknown，按固定短块
+ * （UNKNOWN_CLIP_SECS）展示，不再用下一段起点推算（否则缺口会被画成长片段）。
+ * 正在录制中的活动分片按已录时长（now - start）估算；其余未知片段不参与时间轴定位。
  */
-export function withRanges(files) {
+export function withRanges(files, { activeName = '', now = Math.floor(Date.now() / 1000) } = {}) {
   const asc = [...(files || [])].sort((a, b) => Number(a.start) - Number(b.start));
-  return asc.map((f, i) => {
+  return asc.map((f) => {
     const start = Number(f.start);
-    let dur = Number(f.duration) || 0;
-    if (!dur && i < asc.length - 1) dur = Math.max(0, Number(asc[i + 1].start) - start);
-    if (!dur) {
-      const age = Math.floor(Date.now() / 1000) - start;
-      dur = age > 0 && age < 3600 ? age : 60;
+    const raw = Number(f.duration) || 0;
+    const active = !!activeName && f.name === activeName;
+    let dur = raw;
+    let unknown = false;
+    if (f.gap || raw <= 0 || raw > MAX_CLIP_GAP_SECS) {
+      if (active) {
+        const age = now - start;
+        dur = age > 0 && age <= MAX_CLIP_GAP_SECS ? age : UNKNOWN_CLIP_SECS;
+      } else {
+        dur = UNKNOWN_CLIP_SECS;
+        unknown = true;
+      }
     }
-    if (dur > MAX_CLIP_GAP_SECS) dur = MAX_CLIP_GAP_SECS;
-    return { ...f, start, end: start + dur, dur };
+    return { ...f, start, end: start + dur, dur, active, unknown };
   });
+}
+
+/**
+ * 时间轴定位：命中有明确时长（非 unknown）的片段时返回相对片段起点的偏移；
+ * 落在录制缺口或未知时长片段上时改为最近的片段并从片段开头播放（offset=0），
+ * 绝不把 offset 钳到片尾导致立刻 ended 并自动连播跳走。
+ */
+export function pickClipAt(clips, ts) {
+  if (!clips || !clips.length) return null;
+  const hit = clips.find((c) => !c.unknown && ts >= c.start && ts < c.end);
+  if (hit) return { clip: hit, offset: Math.max(0, ts - hit.start) };
+  let best = clips[0];
+  let bestDist = Infinity;
+  for (const c of clips) {
+    const dist = ts < c.start ? c.start - ts : ts > c.end ? ts - c.end : 0;
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = c;
+    }
+  }
+  return { clip: best, offset: 0 };
 }

@@ -8,7 +8,8 @@ import {
   recordingClock,
   formatDuration,
   withRanges,
-  MAX_CLIP_GAP_SECS,
+  pickClipAt,
+  UNKNOWN_CLIP_SECS,
 } from '../src/lib/recording.js';
 
 test('desktop query wins over gateway health', () => {
@@ -71,28 +72,64 @@ test('state text covers disabled / disk low / missing ffmpeg / recording', () =>
   }), /录像中（1\/2 路）/);
 });
 
-test('withRanges caps interruption gap so timeline does not span hours', () => {
+test('withRanges marks missing duration / gap as unknown fixed short blocks', () => {
   const base = 1766000000; // 任意起点
+  // 300s 配置下中断 1200s 后恢复：后端对前一段标 gap 且不输出 duration；最新非活动段也无 duration。
   const files = [
-    { name: '20261220-230000.mp4', start: base, duration: 300 },
-    // 显式 duration 为 9h 缺口：必须被钳制
-    { name: '20261221-080000.mp4', start: base + 9 * 3600, duration: 9 * 3600 },
+    { name: '20261220-120500.mp4', start: base, gap: true },
+    { name: '20261220-122500.mp4', start: base + 1200 },
   ];
-  const r = withRanges(files);
+  const r = withRanges(files, { activeName: '', now: base + 1300 });
   assert.equal(r.length, 2);
-  assert.equal(r[0].dur, 300);
-  assert.equal(r[1].dur, MAX_CLIP_GAP_SECS);
-  assert.equal(r[1].end - r[1].start, MAX_CLIP_GAP_SECS);
+  assert.equal(r[0].dur, UNKNOWN_CLIP_SECS);
+  assert.equal(r[0].unknown, true);
+  assert.equal(r[1].dur, UNKNOWN_CLIP_SECS);
+  assert.equal(r[1].unknown, true);
+  // 缺口不再被推算成 1200s 或钳成 2h 大色块
+  assert.ok(r[0].end - r[0].start <= 60);
 });
 
-test('withRanges infers duration but caps next-start gap', () => {
+test('withRanges treats absurd explicit duration as unknown and uses age only for active clip', () => {
   const base = 1766000000;
-  const files = [
-    { name: 'a', start: base },
-    { name: 'b', start: base + 30 * 3600 }, // 推算 gap 30h -> 钳制
-  ];
-  const r = withRanges(files);
-  assert.equal(r[0].dur, MAX_CLIP_GAP_SECS);
+  const r = withRanges(
+    [
+      { name: 'a', start: base, duration: 9 * 3600 },
+      { name: 'b', start: base + 9 * 3600, dur: 0 },
+      { name: 'c', start: base + 10 * 3600 },
+    ],
+    { activeName: 'c', now: base + 10 * 3600 + 1800 },
+  );
+  assert.equal(r[0].unknown, true);
+  assert.equal(r[0].dur, UNKNOWN_CLIP_SECS);
+  assert.equal(r[1].unknown, true);
+  assert.equal(r[1].dur, UNKNOWN_CLIP_SECS);
+  assert.equal(r[2].active, true);
+  assert.equal(r[2].unknown, false);
+  assert.equal(r[2].dur, 1800);
+});
+
+test('pickClipAt hits known clips but never clamps gap clicks to clip end', () => {
+  const base = 1766000000;
+  const clips = withRanges(
+    [
+      { name: 'a', start: base, duration: 300 },
+      { name: 'b', start: base + 1200 },
+    ],
+    { activeName: '', now: base + 1300 },
+  );
+  const hit = pickClipAt(clips, base + 120);
+  assert.equal(hit.clip.name, 'a');
+  assert.equal(hit.offset, 120);
+  // 落在缺口（a 结束之后、b 开始之前）：选最近片段并从片段开头播放
+  for (const ts of [base + 600, base + 1500]) {
+    const picked = pickClipAt(clips, ts);
+    assert.equal(picked.offset, 0);
+    assert.ok(picked.offset < picked.clip.dur || picked.clip.unknown);
+  }
+  // 落在未知时长片段 b 的短块范围内：不参与命中，仍从片段开头播放
+  const unknownHit = pickClipAt(clips, base + 1210);
+  assert.equal(unknownHit.clip.name, 'b');
+  assert.equal(unknownHit.offset, 0);
 });
 
 test('clock and duration formatting', () => {

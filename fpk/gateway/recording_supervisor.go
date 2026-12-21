@@ -156,12 +156,12 @@ type timerFiredEvent struct {
 }
 
 type recordingManager struct {
-	deps      recorderDeps
+	deps       recorderDeps
 	candidates []dirCandidate
 	allowAny   bool
 	defaultDir string
 
-	settings    recordingSettings
+	settings     recordingSettings
 	effectiveDir string
 	dirLabel     string
 	dirWritable  bool
@@ -177,10 +177,10 @@ type recordingManager struct {
 
 	cams map[string]*cameraRuntime
 
-	cmdCh  chan func()
-	events chan any
-	stop   chan struct{}
-	done   chan struct{}
+	cmdCh     chan func()
+	events    chan any
+	stop      chan struct{}
+	done      chan struct{}
 	closeOnce sync.Once
 
 	shuttingDown bool
@@ -543,9 +543,9 @@ func (m *recordingManager) startProcLocked(rt *cameraRuntime, now time.Time) {
 			mergeCameraDir(legacy, camDir)
 		}
 	}
-	if err := os.MkdirAll(camDir, 0o750); err != nil {
+	if _, err := ensureRealSubdir(m.effectiveDir, folder); err != nil {
 		rt.restarts++
-		m.scheduleBackoffLocked(rt, fmt.Sprintf("无法创建录像目录：%v", err))
+		m.scheduleBackoffLocked(rt, fmt.Sprintf("录像目录不可用：%v", err))
 		return
 	}
 	rtspURL := buildStreamRTSPURL(m.deps.rtspBase, rt.name)
@@ -658,7 +658,10 @@ func (m *recordingManager) organizeLocked() {
 	now := m.deps.now()
 	for _, name := range m.cameraNamesLocked() {
 		folder := m.settings.folderFor(name)
-		camDir := filepath.Join(m.effectiveDir, folder)
+		camDir, err := realSubdir(m.effectiveDir, folder)
+		if err != nil {
+			continue
+		}
 		entries, err := os.ReadDir(camDir)
 		if err != nil {
 			continue
@@ -680,8 +683,8 @@ func (m *recordingManager) organizeLocked() {
 			if !isDateDirName(date) {
 				continue
 			}
-			dateDir := filepath.Join(camDir, date)
-			if err := os.MkdirAll(dateDir, 0o750); err != nil {
+			dateDir, err := ensureRealSubdir(m.effectiveDir, folder, date)
+			if err != nil {
 				continue
 			}
 			if err := os.Rename(filepath.Join(camDir, seg), filepath.Join(dateDir, seg)); err == nil {

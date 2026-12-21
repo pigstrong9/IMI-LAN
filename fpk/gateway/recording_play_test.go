@@ -271,8 +271,8 @@ func TestPruneRemovesTranscodeCacheForDeletedSegments(t *testing.T) {
 	camDir := filepath.Join(cand.Path, "cam_1")
 	now := time.Now()
 	activeName := now.Format("20060102-150405") + ".mp4"
-	oldName := now.Add(-48 * 24 * time.Hour).Format("20060102-150405") + ".mp4"
-	orphanName := now.Add(-72 * 24 * time.Hour).Format("20060102-150405") + ".mp4"
+	oldName := now.Add(-48*24*time.Hour).Format("20060102-150405") + ".mp4"
+	orphanName := now.Add(-72*24*time.Hour).Format("20060102-150405") + ".mp4"
 	write := func(p, body string) {
 		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
 			t.Fatal(err)
@@ -339,5 +339,67 @@ func TestPruneTranscodeCacheBySizeLRU(t *testing.T) {
 		if _, err := os.Stat(p); err != nil {
 			t.Fatalf("recent cache should be kept: %s: %v", p, err)
 		}
+	}
+}
+
+func TestTranscodeCacheRejectsSymlinkedDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink test requires Unix")
+	}
+	name := "20200101-000000.mp4"
+	// 场景一：.transcode 本身是指向外部目录的符号链接
+	root := t.TempDir()
+	outside := filepath.Join(root, "outside")
+	if err := os.MkdirAll(outside, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile := filepath.Join(outside, name)
+	if err := os.WriteFile(outsideFile, []byte("secret"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, transcodeDirName)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := realSubdir(root, transcodeDirName, "cam_1"); err == nil {
+		t.Fatal("realSubdir must reject symlinked .transcode")
+	}
+	removeTranscodeCache(root, "cam_1", name)
+	if _, err := os.Stat(outsideFile); err != nil {
+		t.Fatalf("removeTranscodeCache must not delete outside file: %v", err)
+	}
+	if removed := sweepTranscodeCache(root, func(string, string) bool { return false }); removed != 0 {
+		t.Fatalf("sweepTranscodeCache must skip symlinked root, removed=%d", removed)
+	}
+	if _, err := os.Stat(outsideFile); err != nil {
+		t.Fatalf("sweepTranscodeCache must not delete outside file: %v", err)
+	}
+	svc := &recordingService{}
+	if _, err := svc.runTranscode(transcodeCachePath(root, "cam_1", name), "input.mp4"); err == nil || !strings.Contains(err.Error(), "转码缓存目录不可用") {
+		t.Fatalf("runTranscode must reject symlinked cache dir, got %v", err)
+	}
+
+	// 场景二：.transcode 真实，但 <camera> 子目录为符号链接
+	root2 := t.TempDir()
+	outside2 := filepath.Join(root2, "outside2")
+	if err := os.MkdirAll(filepath.Join(root2, transcodeDirName), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(outside2, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	outsideFile2 := filepath.Join(outside2, name)
+	if err := os.WriteFile(outsideFile2, []byte("secret"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside2, filepath.Join(root2, transcodeDirName, "cam_1")); err != nil {
+		t.Fatal(err)
+	}
+	svc2 := &recordingService{ffmpegAvailable: true, ffmpegPath: "ffmpeg"}
+	if _, err := svc2.ensurePlayCache(root2, "cam_1", name, "input.mp4"); err == nil || !strings.Contains(err.Error(), "转码缓存目录不可用") {
+		t.Fatalf("ensurePlayCache must reject symlinked camera cache dir, got %v", err)
+	}
+	removeTranscodeCache(root2, "cam_1", name)
+	if _, err := os.Stat(outsideFile2); err != nil {
+		t.Fatalf("removeTranscodeCache must not delete file under symlinked camera dir: %v", err)
 	}
 }

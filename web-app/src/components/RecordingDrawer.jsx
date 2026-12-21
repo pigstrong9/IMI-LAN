@@ -9,6 +9,7 @@ import {
   fetchRecordingStatus,
   formatDuration,
   groupRecordingFilesByDate,
+  pickClipAt,
   recordingFileUrl,
   withRanges,
 } from '../lib/recording.js';
@@ -180,7 +181,7 @@ export default function RecordingDrawer({ support, onClose }) {
 
   const dayClips = useMemo(() => {
     const g = groups.find((x) => x.date === day);
-    return withRanges(g?.files || []).map((c) => ({ ...c, active: !!activeName && c.name === activeName }));
+    return withRanges(g?.files || [], { activeName });
   }, [groups, day, activeName]);
 
   // 数据刷新后让当前片段对齐到最新对象；未手动选择时默认落在当日最新的「已完成」分片。
@@ -212,20 +213,8 @@ export default function RecordingDrawer({ support, onClose }) {
     if (!dayClips.length) return;
     const base = dayStart(dashDate(day));
     if (base == null) return;
-    const ts = base + sec;
-    let clip = dayClips.find((c) => ts >= c.start && ts < c.end);
-    let offset = clip ? ts - clip.start : 0;
-    if (!clip) {
-      let best = dayClips[0];
-      let bestDist = Infinity;
-      for (const c of dayClips) {
-        const dist = ts < c.start ? c.start - ts : ts > c.end ? ts - c.end : 0;
-        if (dist < bestDist) { bestDist = dist; best = c; }
-      }
-      clip = best;
-      offset = ts > clip.end ? Math.max(0, clip.dur - 1) : 0;
-    }
-    playClip(clip, { offset, auto: true });
+    const picked = pickClipAt(dayClips, base + sec);
+    if (picked) playClip(picked.clip, { offset: picked.offset, auto: true });
   }, [dayClips, day, playClip]);
 
   const handleMeta = (e) => {
@@ -520,10 +509,14 @@ export default function RecordingDrawer({ support, onClose }) {
                     )}
                   </button>
                   <span className="event-control-time">
-                    {fmtElapsed(videoPos)} / {fmtElapsed(current?.dur || 0)}
+                    {fmtElapsed(videoPos)} / {current?.unknown ? '--:--' : fmtElapsed(current?.dur || 0)}
                   </span>
                   <span className="event-control-title">
-                    {current ? `${formatClock(current.start)} – ${formatClock(current.end)} · ${formatDuration(current.dur)} · ${formatBytes(current.size)}` : '该日期没有录像'}
+                    {current
+                      ? `${formatClock(current.start)}${current.unknown
+                        ? ' 起 · 时长未知'
+                        : ` – ${formatClock(current.end)} · ${formatDuration(current.dur)}`} · ${formatBytes(current.size)}`
+                      : '该日期没有录像'}
                   </span>
                   <div className="event-rate" role="group" aria-label="回放倍速">
                     {SPEEDS.map((sp) => (

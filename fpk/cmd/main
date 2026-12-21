@@ -211,6 +211,7 @@ start_all() {
             -go2rtc "http://127.0.0.1:${API_PORT}" \
             -go2rtc-user "${API_USER}" \
             -go2rtc-pass-file "${API_SECRET_FILE}" \
+            -trust-forwarded-host \
             -helper "http://127.0.0.1:${HELPER_PORT}" \
             -user imi \
             -pass-file "${PASS_FILE}" \

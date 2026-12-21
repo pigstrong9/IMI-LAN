@@ -194,6 +194,73 @@ func dirUsageBytes(dir string) (int64, error) {
 	return total, err
 }
 
+// cleanSubdirParts 校验并返回录像根下的相对子路径分量，拒绝空、.、.. 与含分隔符的分量。
+func cleanSubdirParts(parts []string) ([]string, error) {
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if p == "" || p == "." || p == ".." || strings.ContainsAny(p, `/\`) {
+			return nil, fmt.Errorf("录像子目录名不合法：%q", p)
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// realSubdir 校验 root 下的 parts 各级均已存在、为真实目录（非符号链接），且解析结果
+// 位于 root 的真实路径内；不创建任何目录。用于读取/归档/清理等不得落盘新建的路径。
+func realSubdir(root string, parts ...string) (string, error) {
+	return checkRealSubdir(root, parts, false)
+}
+
+// ensureRealSubdir 同 realSubdir，但缺失的层级会逐级创建（创建后再次 Lstat 复核），
+// 用于录制写入、转码缓存等需要落盘的路径，杜绝经由中间符号链接写到共享目录之外。
+func ensureRealSubdir(root string, parts ...string) (string, error) {
+	return checkRealSubdir(root, parts, true)
+}
+
+func checkRealSubdir(root string, parts []string, create bool) (string, error) {
+	if strings.TrimSpace(root) == "" {
+		return "", fmt.Errorf("录像根目录为空")
+	}
+	parts, err := cleanSubdirParts(parts)
+	if err != nil {
+		return "", err
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", fmt.Errorf("录像根目录不可用：%w", err)
+	}
+	cur := root
+	for _, p := range parts {
+		cur = filepath.Join(cur, p)
+		st, err := os.Lstat(cur)
+		if errors.Is(err, os.ErrNotExist) && create {
+			if mkErr := os.Mkdir(cur, 0o750); mkErr != nil && !errors.Is(mkErr, os.ErrExist) {
+				return "", fmt.Errorf("创建录像子目录失败：%w", mkErr)
+			}
+			st, err = os.Lstat(cur)
+		}
+		if err != nil {
+			return "", err
+		}
+		if st.Mode()&os.ModeSymlink != 0 {
+			return "", fmt.Errorf("录像子目录不能是符号链接：%q", cur)
+		}
+		if !st.IsDir() {
+			return "", fmt.Errorf("录像子目录不是目录：%q", cur)
+		}
+	}
+	realCur, err := filepath.EvalSymlinks(cur)
+	if err != nil {
+		return "", fmt.Errorf("录像子目录不可解析：%w", err)
+	}
+	rel, err := filepath.Rel(realRoot, realCur)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("录像子目录越界：%q", cur)
+	}
+	return cur, nil
+}
+
 // segmentFilePath 校验 camera/name 并返回分片绝对/完整路径；拒绝穿越与符号链接。
 func segmentFilePath(dir, folder, name string) (string, error) {
 	if !validFolderName(folder) {
@@ -225,9 +292,16 @@ func segmentFilePath(dir, folder, name string) (string, error) {
 	}
 
 	// 规范化后的真实目录前缀，防止链接/.. 组合绕过词法检查。
-	realCam := camDir
-	if resolved, err := filepath.EvalSymlinks(camDir); err == nil {
+	// camDir 已存在时 EvalSymlinks 失败必须拒绝（fail-closed），不能退回词法路径放行。
+	realCam := ""
+	if _, err := os.Lstat(camDir); err == nil {
+		resolved, err := filepath.EvalSymlinks(camDir)
+		if err != nil {
+			return "", fmt.Errorf("录像路径校验失败：%w", err)
+		}
 		realCam = resolved
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", err
 	}
 	// 优先日期子目录（YYYYMMDD/name），兼容早期平铺在摄像头目录下的分片
 	cands := []string{
@@ -248,11 +322,16 @@ func segmentFilePath(dir, folder, name string) (string, error) {
 		if st.Mode()&os.ModeSymlink != 0 || !st.Mode().IsRegular() {
 			return "", fmt.Errorf("录像文件不是普通文件")
 		}
-		// 解析真实文件路径，确认仍位于规范化摄像头目录内。
-		if realFull, err := filepath.EvalSymlinks(full); err == nil {
-			if rel, err := filepath.Rel(realCam, realFull); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				return "", fmt.Errorf("非法录像路径（越界）")
-			}
+		if realCam == "" {
+			return "", fmt.Errorf("非法录像路径（越界）")
+		}
+		// 解析真实文件路径，确认仍位于规范化摄像头目录内；解析失败一律拒绝。
+		realFull, err := filepath.EvalSymlinks(full)
+		if err != nil {
+			return "", fmt.Errorf("录像路径校验失败：%w", err)
+		}
+		if rel, err := filepath.Rel(realCam, realFull); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "", fmt.Errorf("非法录像路径（越界）")
 		}
 		return full, nil
 	}
@@ -261,15 +340,32 @@ func segmentFilePath(dir, folder, name string) (string, error) {
 
 // mergeCameraDir 把 src 目录下的录像（含日期子目录）合并移动到 dst；同名文件不覆盖，
 // 移动失败的保留原处；源目录清空后删除。用于摄像头目录改名（如 cam_xxx → 中文名）。
+// src/dst 及其递归子目录都必须是真实目录，遇到符号链接直接跳过，不允许经由链接搬移外部文件。
 func mergeCameraDir(src, dst string) {
 	if src == "" || dst == "" || filepath.Clean(src) == filepath.Clean(dst) {
+		return
+	}
+	if !isRealDir(src) {
+		return
+	}
+	if _, err := os.Lstat(dst); err == nil {
+		if !isRealDir(dst) {
+			return
+		}
+	} else if errors.Is(err, os.ErrNotExist) {
+		if err := os.MkdirAll(dst, 0o750); err != nil {
+			return
+		}
+		if !isRealDir(dst) {
+			return
+		}
+	} else {
 		return
 	}
 	entries, err := os.ReadDir(src)
 	if err != nil {
 		return
 	}
-	_ = os.MkdirAll(dst, 0o750)
 	for _, ent := range entries {
 		if ent.Type()&os.ModeSymlink != 0 {
 			continue
@@ -281,10 +377,23 @@ func mergeCameraDir(src, dst string) {
 			_ = os.Remove(from)
 			continue
 		}
-		if _, err := os.Stat(to); err == nil {
+		if !ent.Type().IsRegular() {
+			continue
+		}
+		// 用 Lstat 判断目标是否已存在（含悬空/符号链接），存在就不覆盖。
+		if _, err := os.Lstat(to); err == nil {
 			continue
 		}
 		_ = os.Rename(from, to)
 	}
 	_ = os.Remove(src)
+}
+
+// isRealDir 判断路径存在、是目录且本身不是符号链接。
+func isRealDir(p string) bool {
+	st, err := os.Lstat(p)
+	if err != nil {
+		return false
+	}
+	return st.IsDir() && st.Mode()&os.ModeSymlink == 0
 }

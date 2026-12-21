@@ -128,6 +128,8 @@ python fpk/build.py --go /path/to/go --ffmpeg /path/to/ffmpeg
 
 不建议直接把 `1984` 端口映射到公网。Basic Auth 走的是明文 HTTP；如果要外网访问，请在前面加 HTTPS 反向代理（例如飞牛自带的反代或 Caddy/Nginx），并只允许 HTTPS。
 
+经反代访问时，浏览器 `Origin` 是外部域名而网关收到的 `Host` 可能被改写为内部地址。应用默认启动参数带 `-trust-forwarded-host`：仅当请求来自回环地址（本机反代）时信任反代声明的 `X-Forwarded-Host` / `Forwarded: host=`，使「设置 → 录像」保存与删除分片等同源写操作不被误拒；因此反代必须**覆写**而不是透传客户端自带的 `X-Forwarded-Host`。若改用非本机反代，请改传 `-trust-proxy`（同时会影响登录限速键，需确认代理覆盖 `X-Forwarded-For`）。
+
 ## 录制到 NAS
 
 - 安装时应用会声明一个名为 `imi-lan/recordings` 的共享目录（需要飞牛系统支持 `data-share` 资源），默认录像保存在这里，可在飞牛「文件管理 → 应用文件」中查看、播放、下载或删除。
