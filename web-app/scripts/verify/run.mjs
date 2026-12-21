@@ -1442,17 +1442,17 @@ async function s_recording() {
     if (!b) return false; b.click(); return true;
   })()`);
   record('点击查看录像文件', openedFiles === true);
-  record('录像文件抽屉打开', await session.waitFor(`!!document.querySelector('[data-testid="recording-drawer"]')`, 4000));
-  await sleep(600);
-  const rows = await js(`document.querySelectorAll('[data-testid="recording-drawer"] .rec-file-row').length`);
-  const chipGroups = await js(`[...document.querySelectorAll('[data-testid="recording-drawer"] .rec-chips')].map((c) => c.querySelectorAll('button').length)`);
-  record('录像文件按日期分组列出', rows === 2 && chipGroups[1] === 2, `rows=${rows} chips=${JSON.stringify(chipGroups)}`);
+  record('录像回看抽屉打开', await session.waitFor(`!!document.querySelector('[data-testid="recording-drawer"]')`, 4000));
+  await session.waitFor(`document.querySelectorAll('[data-testid="recording-drawer"] .rec-tl-seg').length === 2`, 4000);
+  const segs = await js(`document.querySelectorAll('[data-testid="recording-drawer"] .rec-tl-seg').length`);
+  const dayText = await js(`document.querySelector('[data-testid="recording-drawer"] [data-testid="rec-day"]')?.textContent || ''`);
+  record('录像时间轴按日期渲染分片', segs === 2 && dayText === '12月20日', `segs=${segs} day=${dayText}`);
   await session.screenshot(resolve(SHOTS, '13-recording.png'));
 
   const seq2 = await maxSeq();
   await js(`(() => {
     const d = document.querySelector('[data-testid="recording-drawer"]');
-    const b = d && [...d.querySelectorAll('.rec-file-row button')].find((x) => x.textContent.trim() === '删除');
+    const b = d && d.querySelector('[data-testid="rec-delete"]');
     if (!b) return false; b.click(); return true;
   })()`);
   await session.waitFor(`!!document.querySelector('.confirm-card')`, 3000);
@@ -1462,8 +1462,8 @@ async function s_recording() {
   })()`);
   await sleep(700);
   const dels = (await logSince(seq2)).filter((e) => e.method === 'DELETE' && e.path === '/recording/file');
-  const rowsAfter = await js(`document.querySelectorAll('[data-testid="recording-drawer"] .rec-file-row').length`);
-  record('删除录像提交 DELETE 并刷新列表', dels.length === 1 && rowsAfter === 1, `dels=${dels.length} rows=${rowsAfter}`);
+  const segsAfter = await js(`document.querySelectorAll('[data-testid="recording-drawer"] .rec-tl-seg').length`);
+  record('删除录像提交 DELETE 并刷新时间轴', dels.length === 1 && segsAfter === 1, `dels=${dels.length} segs=${segsAfter}`);
   await js(`document.querySelector('[data-testid="recording-drawer"] [aria-label="关闭"]')?.click()`);
   await sleep(300);
 

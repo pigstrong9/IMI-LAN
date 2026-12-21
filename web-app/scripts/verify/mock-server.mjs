@@ -51,9 +51,9 @@ function initialRecordingSettings() {
 function initialRecordingFiles() {
   return {
     cam_1001: [
-      { name: '20261220-230500.mp4', start: 1797782700, size: 8000000 },
-      { name: '20261220-230000.mp4', start: 1797782400, size: 9000000, duration: 300 },
-      { name: '20261219-100000.mp4', start: 1797693600, size: 7000000 },
+      { name: '20261220-230500.mp4', start: 1797779100, size: 8000000 },
+      { name: '20261220-230000.mp4', start: 1797778800, size: 9000000, duration: 300 },
+      { name: '20261219-100000.mp4', start: 1797645600, size: 7000000 },
     ],
     cam_1002: [],
   };
@@ -263,6 +263,10 @@ function startWeb() {
           const cam = url.searchParams.get('camera') || '';
           const files = (state.recordingFiles[cam] || []).slice();
           return send(res, 200, 'application/json', JSON.stringify({ camera: cam, files }));
+        }
+        if (p === '/recording/play' && req.method === 'GET') {
+          logRequest('engine', req, url);
+          return send(res, 200, 'video/mp4', Buffer.alloc(0));
         }
         if (p === '/recording/file') {
           if (req.method === 'DELETE') {

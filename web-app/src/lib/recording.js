@@ -143,8 +143,10 @@ export async function deleteRecordingFile(support, camera, name) {
   await recFetch(support, `/recording/file?${qs.toString()}`, { method: 'DELETE' });
 }
 
-export function recordingFileUrl(support, camera, name, { inline = false } = {}) {
+export function recordingFileUrl(support, camera, name, { inline = false, play = false } = {}) {
   const qs = new URLSearchParams({ camera, name });
   if (inline) qs.set('inline', '1');
+  // play=1 走网关的 HEVC→H.264 转码回放端点（浏览器无法直接解码 HEVC 时使用）
+  if (play) return recUrl(support, `/recording/play?${qs.toString()}`);
   return recUrl(support, `/recording/file?${qs.toString()}`);
 }

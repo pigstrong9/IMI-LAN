@@ -43,6 +43,11 @@ type recordingService struct {
 	ffmpegAvailable bool
 	ffmpegVersion   string
 	ffmpegError     string
+	ffmpegPath      string
+
+	// 回放转码（HEVC → H.264）的同名缓存互斥：同一缓存文件只跑一个 ffmpeg
+	playMu       sync.Mutex
+	playInflight map[string]*playJob
 
 	mu       sync.Mutex
 	settings recordingSettings
@@ -88,6 +93,7 @@ func newRecordingService(settingsPath, defaultDir string, extraCandidates []stri
 	} else {
 		svc.ffmpegAvailable = true
 		svc.ffmpegVersion = probe.Version
+		svc.ffmpegPath = probe.Path
 		ffmpegPath = probe.Path
 	}
 
@@ -127,6 +133,7 @@ func (s *recordingService) register(mux *http.ServeMux) {
 	mux.HandleFunc("/recording/settings", s.handleSettings)
 	mux.HandleFunc("/recording/files", s.handleFiles)
 	mux.HandleFunc("/recording/file", s.handleFile)
+	mux.HandleFunc("/recording/play", s.handlePlay)
 }
 
 func writeRecordingJSON(w http.ResponseWriter, status int, v any) {
@@ -508,5 +515,7 @@ func (s *recordingService) deleteRecordingFile(w http.ResponseWriter, r *http.Re
 		writeRecordingError(w, http.StatusInternalServerError, "删除录像文件失败")
 		return
 	}
+	// 顺手清掉该分片的回放转码缓存（不存在就忽略）
+	_ = os.Remove(transcodeCachePath(dir, camera, name))
 	w.WriteHeader(http.StatusNoContent)
 }

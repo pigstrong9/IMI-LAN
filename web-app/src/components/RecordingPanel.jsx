@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Switch } from '@heroui/react';
 import { useApp } from '../state/AppContext.jsx';
 import { formatBytes } from '../lib/storage.js';
@@ -42,7 +42,13 @@ function lastSeg(p) {
 }
 
 export default function RecordingPanel({ support, onOpenFiles }) {
-  const { toast } = useApp();
+  const { toast, state } = useApp();
+  // 网关返回的摄像头名是流名（cam_<did>），界面统一展示米家设备中文名
+  const displayName = (stream) => state?.meta?.[stream]?.name || stream;
+  // support 是父组件每次渲染新建的对象，不能直接进 effect 依赖，否则面板会被反复重建/重复请求
+  const supportRef = useRef(support);
+  supportRef.current = support;
+  const supportKey = `${support?.base || ''}|${support?.desktop ? 'd' : 'g'}`;
   const [status, setStatus] = useState(null);
   const [settings, setSettings] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -51,8 +57,8 @@ export default function RecordingPanel({ support, onOpenFiles }) {
   const reload = useCallback(async (quiet = false) => {
     try {
       const [st, se] = await Promise.all([
-        fetchRecordingStatus(support),
-        fetchRecordingSettings(support),
+        fetchRecordingStatus(supportRef.current),
+        fetchRecordingSettings(supportRef.current),
       ]);
       setStatus(st);
       setSettings(se);
@@ -60,15 +66,15 @@ export default function RecordingPanel({ support, onOpenFiles }) {
     } catch (e) {
       if (!quiet) setError(e?.message || '读取录像状态失败');
     }
-  }, [support]);
+  }, [supportKey]);
 
   useEffect(() => {
     let off = false;
     const load = async (quiet = false) => {
       try {
         const [st, se] = await Promise.all([
-          fetchRecordingStatus(support),
-          fetchRecordingSettings(support),
+          fetchRecordingStatus(supportRef.current),
+          fetchRecordingSettings(supportRef.current),
         ]);
         if (off) return;
         setStatus(st);
@@ -83,13 +89,13 @@ export default function RecordingPanel({ support, onOpenFiles }) {
       if (document.visibilityState === 'visible') load(true);
     }, 15000);
     return () => { off = true; clearInterval(timer); };
-  }, [support]);
+  }, [supportKey]);
 
   const apply = useCallback(async (patch) => {
     if (busy) return;
     setBusy(true);
     try {
-      await saveRecordingSettings(support, patch);
+      await saveRecordingSettings(supportRef.current, patch);
       toast('已保存');
       await reload(true);
     } catch (e) {
@@ -97,7 +103,7 @@ export default function RecordingPanel({ support, onOpenFiles }) {
     } finally {
       setBusy(false);
     }
-  }, [busy, reload, support, toast]);
+  }, [busy, reload, toast]);
 
   const pickDesktopDir = useCallback(async () => {
     const api = window.imiDesktopRecording;
@@ -215,10 +221,10 @@ export default function RecordingPanel({ support, onOpenFiles }) {
             {status.cameras.map((c) => (
               <div className="settings-row rec-cam-row" key={c.name}>
                 <div className="rec-cam-info">
-                  <b>{c.name}</b>
+                  <b title={c.name}>{displayName(c.name)}</b>
                   <span className="rec-meta">{c.state === 'recording' ? '录制中' : c.last_error || (c.enabled ? '等待中' : '未启用')}</span>
                 </div>
-                <Toggle label={`录制 ${c.name}`} checked={c.enabled} disabled={busy}
+                <Toggle label={`录制 ${displayName(c.name)}`} checked={c.enabled} disabled={busy}
                   onChange={(v) => apply({ cameras: { [c.name]: !!v } })} />
               </div>
             ))}

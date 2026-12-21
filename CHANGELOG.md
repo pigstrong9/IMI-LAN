@@ -9,6 +9,15 @@
   后续提交 `329db0d` 已修正 manifest 并加入 tag 与版本一致性防线，但已发布 tag 未移动。此后的版本统一由 `scripts/check-versions.py` 在 `release.yml` 的 Preflight 里校验。
 - **v1.0.0 / v1.0.1**：同期的 `desktop/package.json` / `package-lock.json` 与 `fpk/manifest` 存在漏改（见版本历史审查记录）。
 
+## v2.2.0 — 2026-12-21
+
+- 新增 NAS 连续录像（飞牛 fnOS / 桌面端）：网关管理 ffmpeg 按摄像头连续分段录制，支持保留天数/容量上限自动清理与磁盘低水位保护；fnOS 打包内置 LGPL ffmpeg（含 libopenh264）。
+- 新增「录像回看」全屏页：顶栏摄像头切换与日期导航，24 小时时间轴（分片色块、播放头、点击/拖动/方向键定位），自定义控制条（播放/暂停、片段信息、1×/4×/16×、静音与音量、下载、删除），片段播完自动连播下一段。
+- HEVC 回放转码：摄像头原始流为 HEVC（hev1），浏览器普遍无法直接解码；网关新增 `/recording/play`，按需用 ffmpeg 的 libopenh264 转成 H.264/MP4（限宽 1280、faststart、缓存到 `.transcode/`、同名并发去重、支持 Range），删除分片时同步清理缓存；前端直接播放失败时自动回退到转码播放并提示首次等待。
+- 录像面板与回看页的摄像头名称显示为米家设备中文名（原始流名保留在 `title`）。
+- 修复：录像回看默认选中正在写入的分片导致转码失败（改为默认选最近一个已完成分片，录制中的分片显示提示并禁用播放/删除/下载）；修复父组件重渲染导致录像页状态被反复重置、视频循环重播的问题。
+- 版本号提升到 2.2.0（`desktop/package.json`、`package-lock`、`fpk/manifest`、`web-app/package.json`、`fnpack.json`）。
+
 ## v2.1.9 — 2026-12-15
 
 - 修复群晖套件默认配置与安装权限：WebRTC 改为 `:8555` 监听、`static_dir` 置空、api 段启用 Basic Auth（新装与升级迁移）；postinst 改为先建文件再统一 chown/chmod，修复网关读不到 `access.pass` 导致服务起不来的问题。
