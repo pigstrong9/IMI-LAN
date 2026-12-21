@@ -219,6 +219,10 @@ PATCH_ORDER = [
     "timeline-cache.patch",
     "timeline-cache2.patch",
     "cloud-events.patch",
+    # 放宽转码链路超时：ffmpeg 输入默认读超时 5s → 45s；RTSP 被动生产者 15s → 50s
+    "ffmpeg-timeout.patch",
+    # 放宽小米 miss 生产者读超时：10s → 40s（SD 回放保持 15s），避免 UDP 短暂停流就销毁重建
+    "miss-read-timeout.patch",
     # 必须放最后：改 internal/api/api.go 的 /api 处理器，与其他补丁无重叠
     "api-concurrency.patch",
 ]
@@ -251,6 +255,8 @@ PATCH_MARKERS: dict[str, tuple[str, ...]] = {
     "timeline-cache.patch": ("type timelineStore struct {",),
     "timeline-cache2.patch": ('filepath.Base(filepath.Dir(appRoot)) == "@appcenter"',),
     "cloud-events.patch": ("func isSmartCameraURL(",),
+    "ffmpeg-timeout.patch": ("IMI-LAN ffmpeg-timeout:", '"timeout": "45"'),
+    "miss-read-timeout.patch": ("IMI-LAN miss-read-timeout:", "timeout := 40 * time.Second"),
     "api-concurrency.patch": ("info := make(map[string]any, len(app.Info))",),
 }
 

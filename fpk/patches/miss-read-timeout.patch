@@ -1,0 +1,14 @@
+--- a/pkg/xiaomi/miss/producer.go
++++ b/pkg/xiaomi/miss/producer.go
+@@ -633,7 +633,10 @@
+ 	var audioTS uint32
+ 
+ 	for {
+-		timeout := 10 * time.Second
++		// IMI-LAN miss-read-timeout: Wi-Fi/UDP cameras can pause 10-40s; the old
++		// 10s deadline tore down a healthy producer and forced a full reconnect
++		// (freeze -> black -> reconnect loop). Live waits 40s; SD playback keeps 15s.
++		timeout := 40 * time.Second
+ 		if p.isPlayback.Load() {
+ 			timeout = 15 * time.Second
+ 		}

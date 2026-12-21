@@ -42,6 +42,8 @@ PATCH_ORDER=(
   timeline-cache
   timeline-cache2
   cloud-events
+  ffmpeg-timeout
+  miss-read-timeout
   api-concurrency
 )
 patch_marker() {
@@ -56,6 +58,8 @@ patch_marker() {
     timeline-cache)     echo 'type timelineStore struct {' ;;
     timeline-cache2)    echo 'filepath.Base(filepath.Dir(appRoot)) == "@appcenter"' ;;
     cloud-events)       echo 'func isSmartCameraURL(' ;;
+    ffmpeg-timeout)     echo 'IMI-LAN ffmpeg-timeout:' ;;
+    miss-read-timeout)  echo 'IMI-LAN miss-read-timeout:' ;;
     api-concurrency)    echo 'info := make(map[string]any, len(app.Info))' ;;
     *) echo '' ;;
   esac

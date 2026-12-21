@@ -16,7 +16,7 @@ func TestBuildSegmentArgs(t *testing.T) {
 	joined := strings.Join(args, " ")
 	for _, want := range []string{
 		"-hide_banner", "-loglevel warning", "-nostdin",
-		"-rtsp_transport tcp", "-timeout 10000000", "-i rtsp://127.0.0.1:8554/cam_1",
+		"-rtsp_transport tcp", "-timeout 45000000", "-i rtsp://127.0.0.1:8554/cam_1",
 		"-map 0:v:0", "-an", "-c:v copy",
 		"-f segment", "-segment_time 300", "-segment_format mp4",
 		"-reset_timestamps 1", "-strftime 1",
