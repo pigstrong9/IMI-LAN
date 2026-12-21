@@ -108,3 +108,83 @@ func TestPlayServesCacheWithRange(t *testing.T) {
 		t.Fatalf("range code=%d body=%q", rec.Code, rec.Body.String())
 	}
 }
+
+func TestSweepTranscodeCacheRemovesOrphans(t *testing.T) {
+	dir := t.TempDir()
+	write := func(p, body string) string {
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	write(filepath.Join(dir, "cam_1", "20200101-000000.mp4"), "src")
+	keep := write(transcodeCachePath(dir, "cam_1", "20200101-000000.mp4"), "cache")
+	orphan := write(transcodeCachePath(dir, "cam_1", "20200101-000100.mp4"), "cache")
+	oldTmp := write(filepath.Join(dir, ".transcode", "cam_1", ".play-old.mp4"), "tmp")
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(oldTmp, old, old); err != nil {
+		t.Fatal(err)
+	}
+	freshTmp := write(filepath.Join(dir, ".transcode", "cam_1", ".play-new.mp4"), "tmp")
+
+	if n := sweepTranscodeCache(dir); n != 2 {
+		t.Fatalf("sweep removed=%d want 2", n)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("cache with live source must be kept: %v", err)
+	}
+	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
+		t.Fatalf("orphan cache must be removed")
+	}
+	if _, err := os.Stat(oldTmp); !os.IsNotExist(err) {
+		t.Fatalf("stale tmp must be removed")
+	}
+	if _, err := os.Stat(freshTmp); err != nil {
+		t.Fatalf("fresh tmp must be kept: %v", err)
+	}
+}
+
+func TestPruneRemovesTranscodeCacheForDeletedSegments(t *testing.T) {
+	c := newFakeController(map[string]string{"cam_1": "xiaomi://u:p@192.0.2.1"})
+	m, cand := newTestManager(t, c, enabledSettings("cam_1"))
+	waitCam(t, m, "cam_1", func(s cameraStatus) bool { return s.State == stateRecording })
+	camDir := filepath.Join(cand.Path, "cam_1")
+	now := time.Now()
+	activeName := now.Format("20060102-150405") + ".mp4"
+	oldName := now.Add(-48 * 24 * time.Hour).Format("20060102-150405") + ".mp4"
+	orphanName := now.Add(-72 * 24 * time.Hour).Format("20060102-150405") + ".mp4"
+	write := func(p, body string) {
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o640); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(camDir, oldName), "old")
+	time.Sleep(10 * time.Millisecond)
+	write(filepath.Join(camDir, activeName), "active")
+	oldCache := transcodeCachePath(cand.Path, "cam_1", oldName)
+	activeCache := transcodeCachePath(cand.Path, "cam_1", activeName)
+	orphanCache := transcodeCachePath(cand.Path, "cam_1", orphanName)
+	write(oldCache, "cache")
+	write(activeCache, "cache")
+	write(orphanCache, "cache")
+
+	m.pruneNow()
+	if _, err := os.Stat(filepath.Join(camDir, oldName)); !os.IsNotExist(err) {
+		t.Fatalf("old segment should be pruned")
+	}
+	if _, err := os.Stat(oldCache); !os.IsNotExist(err) {
+		t.Fatalf("transcode cache of pruned segment must be removed")
+	}
+	if _, err := os.Stat(activeCache); err != nil {
+		t.Fatalf("active segment cache must be kept: %v", err)
+	}
+	if _, err := os.Stat(orphanCache); !os.IsNotExist(err) {
+		t.Fatalf("orphan transcode cache must be swept by prune")
+	}
+}

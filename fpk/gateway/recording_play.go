@@ -49,6 +49,59 @@ func buildPlayArgs(input, output string) []string {
 	}
 }
 
+// removeTranscodeCache 删除某分片的转码缓存（不存在则忽略）。
+func removeTranscodeCache(dir, camera, name string) {
+	_ = os.Remove(transcodeCachePath(dir, camera, name))
+}
+
+// sweepTranscodeCache 清理无主的转码缓存：源分片已不存在的缓存文件，以及
+// 超过 15 分钟残留的转码临时文件（较新的临时文件可能正在被 ffmpeg 写入，跳过）。
+// 返回删除的文件数。
+func sweepTranscodeCache(dir string) int {
+	root := filepath.Join(dir, transcodeDirName)
+	cams, err := os.ReadDir(root)
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, ce := range cams {
+		if !ce.IsDir() {
+			continue
+		}
+		cam := ce.Name()
+		camDir := filepath.Join(root, cam)
+		entries, err := os.ReadDir(camDir)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			name := e.Name()
+			full := filepath.Join(camDir, name)
+			if strings.HasPrefix(name, ".play-") {
+				info, err := e.Info()
+				if err == nil && time.Since(info.ModTime()) > 15*time.Minute {
+					if os.Remove(full) == nil {
+						removed++
+					}
+				}
+				continue
+			}
+			if !recordingSegmentRe.MatchString(name) {
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(dir, cam, name)); errors.Is(err, os.ErrNotExist) {
+				if os.Remove(full) == nil {
+					removed++
+				}
+			}
+		}
+	}
+	return removed
+}
+
 // handlePlay 提供浏览器可播放的分片：命中缓存直接返回；未命中先用 ffmpeg 转码落盘，
 // 再走 http.ServeContent（支持 Range，可段内拖动）。同一分片的并发请求只转码一次。
 func (s *recordingService) handlePlay(w http.ResponseWriter, r *http.Request) {

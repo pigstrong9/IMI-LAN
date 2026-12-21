@@ -636,6 +636,10 @@ func (m *recordingManager) pruneLocked() {
 	if m.effectiveDir == "" || !m.dirWritable {
 		return
 	}
+	// 清掉源分片已不存在的转码缓存（历史清理/手动删除留下的），避免长期占用磁盘
+	if n := sweepTranscodeCache(m.effectiveDir); n > 0 {
+		m.deps.logf("[recording] 已清理 %d 个无主的转码缓存", n)
+	}
 	now := m.deps.now()
 	var all []recordingSegment
 	active := map[string]string{}
@@ -669,6 +673,9 @@ func (m *recordingManager) pruneLocked() {
 		}
 		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
 			m.deps.logf("[recording] 清理失败 %s/%s：%v", s.Camera, s.Name, err)
+		} else {
+			// 分片删掉后它的转码缓存也不再有用
+			removeTranscodeCache(m.effectiveDir, s.Camera, s.Name)
 		}
 	}
 	if len(rm) > 0 {

@@ -92,6 +92,8 @@ export default function RecordingDrawer({ support, onClose }) {
   const dragRef = useRef(false);
   const reqRef = useRef({ offset: 0, auto: false });
   const userPickedRef = useRef(false);
+  const cameraRef = useRef('');
+  cameraRef.current = camera;
   // 父组件每次渲染都会传入新的 support 对象；拿它做 effect 依赖会让录像页在父组件重渲染时
   // 反复重置（重新拉状态、清空 files、视频从头），这里用稳定的 key 做依赖、ref 取最新值。
   const supportRef = useRef(support);
@@ -135,6 +137,33 @@ export default function RecordingDrawer({ support, onClose }) {
     }
   }, [supportKey]);
 
+  // 手动/自动刷新：只更新 status 与 files，不重置当前播放（同名片段原样保留）
+  const refreshAll = useCallback(async ({ quiet = true } = {}) => {
+    const cam = cameraRef.current;
+    if (!cam) return;
+    try {
+      const [st, r] = await Promise.all([
+        fetchRecordingStatus(supportRef.current),
+        fetchRecordingFiles(supportRef.current, cam),
+      ]);
+      setStatus(st);
+      setFiles(r.files || []);
+      setLoadError('');
+    } catch (e) {
+      if (!quiet) toast(e?.message || '刷新失败', true);
+    }
+  }, [supportKey, toast]);
+
+  // 打开期间每 15 秒静默刷新一次：录制中新产生的分片无需重新打开即可出现
+  useEffect(() => {
+    if (!camera) return undefined;
+    const timer = setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      refreshAll({ quiet: true });
+    }, 15000);
+    return () => clearInterval(timer);
+  }, [camera, refreshAll]);
+
   // 切摄像头：清空播放状态后再拉取文件
   useEffect(() => {
     if (!camera) return;
@@ -171,16 +200,16 @@ export default function RecordingDrawer({ support, onClose }) {
     return withRanges(g?.files || []).map((c) => ({ ...c, active: !!activeName && c.name === activeName }));
   }, [groups, day, activeName]);
 
-  // 数据刷新后让当前片段对齐到最新对象；未手动选择时默认落在当日最新的「已完成」分片
+  // 数据刷新后让当前片段对齐到最新对象；未手动选择时默认落在当日最新的「已完成」分片。
+  // 轮询刷新时保留当前片段（不打断播放）；只有当前还停在录制中的分片且用户没手动选过时才自动纠正。
   useEffect(() => {
     if (!dayClips.length) { setCurrent(null); return; }
-    if (!userPickedRef.current) {
-      setCurrent(pickDefaultClip(dayClips));
-      return;
-    }
     setCurrent((prev) => {
       if (!prev) return pickDefaultClip(dayClips);
-      return dayClips.find((c) => c.name === prev.name) || pickDefaultClip(dayClips);
+      const same = dayClips.find((c) => c.name === prev.name);
+      if (!same) return pickDefaultClip(dayClips);
+      if (same.active && !userPickedRef.current) return pickDefaultClip(dayClips);
+      return same;
     });
   }, [dayClips]);
 
@@ -396,6 +425,8 @@ export default function RecordingDrawer({ support, onClose }) {
                 disabled={!canNext} onClick={() => stepDay(1)}>›</button>
             </div>
           )}
+          <button type="button" className="event-refresh" aria-label="刷新录像列表" title="刷新"
+            onClick={() => refreshAll({ quiet: false })}>刷新</button>
           <button type="button" className="event-page-close" aria-label="关闭" title="关闭" onClick={onClose}>×</button>
         </header>
 
