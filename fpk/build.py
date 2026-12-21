@@ -219,6 +219,8 @@ PATCH_ORDER = [
     "timeline-cache.patch",
     "timeline-cache2.patch",
     "cloud-events.patch",
+    # 必须放最后：改 internal/api/api.go 的 /api 处理器，与其他补丁无重叠
+    "api-concurrency.patch",
 ]
 
 
@@ -249,6 +251,7 @@ PATCH_MARKERS: dict[str, tuple[str, ...]] = {
     "timeline-cache.patch": ("type timelineStore struct {",),
     "timeline-cache2.patch": ('filepath.Base(filepath.Dir(appRoot)) == "@appcenter"',),
     "cloud-events.patch": ("func isSmartCameraURL(",),
+    "api-concurrency.patch": ("info := make(map[string]any, len(app.Info))",),
 }
 
 

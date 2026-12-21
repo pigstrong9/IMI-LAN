@@ -1,0 +1,60 @@
+diff --git a/internal/api/api.go b/internal/api/api.go
+index 0ad1d19..0d4af61 100644
+--- a/internal/api/api.go
++++ b/internal/api/api.go
+@@ -263,11 +263,18 @@ func middlewareCORS(next http.Handler) http.Handler {
+ var mu sync.Mutex
+ 
+ func apiHandler(w http.ResponseWriter, r *http.Request) {
++	// IMI: app.Info 每次请求都会写入 host；在锁内克隆一份快照后再序列化，
++	// 避免一个请求在 json 编码遍历 map 时被另一请求写入，触发
++	// fatal error: concurrent map iteration and map write。
+ 	mu.Lock()
+ 	app.Info["host"] = r.Host
++	info := make(map[string]any, len(app.Info))
++	for k, v := range app.Info {
++		info[k] = v
++	}
+ 	mu.Unlock()
+ 
+-	ResponseJSON(w, app.Info)
++	ResponseJSON(w, info)
+ }
+ 
+ func exitHandler(w http.ResponseWriter, r *http.Request) {
+diff --git a/internal/api/api_concurrent_test.go b/internal/api/api_concurrent_test.go
+new file mode 100644
+index 0000000..5943d7e
+--- /dev/null
++++ b/internal/api/api_concurrent_test.go
+@@ -0,0 +1,30 @@
++package api
++
++import (
++	"net/http/httptest"
++	"sync"
++	"testing"
++)
++
++// 并发访问 /api 时，apiHandler 必须在锁内对 app.Info 做快照：
++// 否则一个请求正在序列化遍历 app.Info，另一个请求写 app.Info["host"]，
++// 会触发 fatal error: concurrent map iteration and map write。
++func TestAPIHandlerConcurrentRequests(t *testing.T) {
++	var wg sync.WaitGroup
++	for i := 0; i < 16; i++ {
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			for j := 0; j < 40; j++ {
++				req := httptest.NewRequest("GET", "http://127.0.0.1/api", nil)
++				w := httptest.NewRecorder()
++				apiHandler(w, req)
++				if w.Code != 200 {
++					t.Errorf("status=%d", w.Code)
++					return
++				}
++			}
++		}()
++	}
++	wg.Wait()
++}
