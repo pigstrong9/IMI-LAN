@@ -16,6 +16,7 @@ PASS_FILE="${ETC}/access.pass"
 SECRET_FILE="${ETC}/access.secret"
 API_USER="imi-api"
 API_SECRET_FILE="${ETC}/api.secret"
+IPV6_CONF="${ETC}/ipv6.conf"
 
 G2R_BIN="${APP}/server/go2rtc"
 GW_BIN="${APP}/server/imi-gateway"
@@ -176,6 +177,23 @@ ensure_api_auth() {
     fi
 }
 
+# 是否允许 IPv6 监听：仅当用户在应用设置中显式选择开启（ipv6.conf 内容为 true）时启用；
+# 文件不存在或任何其他值一律按仅 IPv4 处理，避免 1984/8555 端口暴露在公网 IPv6 上。
+ipv6_enabled() {
+    [ -r "${IPV6_CONF}" ] || return 1
+    [ "$(tr -d '[:space:]' < "${IPV6_CONF}" 2>/dev/null)" = "true" ]
+}
+
+# 启动 go2rtc：默认仅 IPv4（WebRTC 8555 TCP/UDP），只有用户显式开启时才放行 IPv6。
+launch_go2rtc() {
+    if ipv6_enabled; then
+        nohup env IMI_ALLOW_IPV6=1 "${G2R_BIN}" -config "${CONFIG}" >> "${VAR}/go2rtc.log" 2>&1 &
+    else
+        nohup "${G2R_BIN}" -config "${CONFIG}" >> "${VAR}/go2rtc.log" 2>&1 &
+    fi
+    echo $! > "${VAR}/go2rtc.pid"
+}
+
 start_all() {
     [ -x "${G2R_BIN}" ] || fail "引擎文件缺失：${G2R_BIN}，请重新安装应用"
     [ -x "${GW_BIN}" ] || fail "网关文件缺失：${GW_BIN}，请重新安装应用"
@@ -183,14 +201,18 @@ start_all() {
     [ -s "${PASS_FILE}" ] || fail "访问密码缺失，请在应用设置里重新设置访问密码"
     [ -s "${SECRET_FILE}" ] || fail "网关密钥缺失，请重新安装应用"
 
+    local listen_ipv6="false"
+    if ipv6_enabled; then
+        listen_ipv6="true"
+    fi
+
     ensure_api_auth
 
     if pid_alive "$(read_pid "${VAR}/go2rtc.pid")" "${G2R_BIN}"; then
         log "go2rtc already running"
     else
         trim_log "${VAR}/go2rtc.log"
-        nohup "${G2R_BIN}" -config "${CONFIG}" >> "${VAR}/go2rtc.log" 2>&1 &
-        echo $! > "${VAR}/go2rtc.pid"
+        launch_go2rtc
         if ! wait_port "${API_PORT}" 30 || ! pid_alive "$(read_pid "${VAR}/go2rtc.pid")" "${G2R_BIN}"; then
             fail "go2rtc 启动失败，详见 ${VAR}/go2rtc.log"
         fi
@@ -211,6 +233,7 @@ start_all() {
             -go2rtc "http://127.0.0.1:${API_PORT}" \
             -go2rtc-user "${API_USER}" \
             -go2rtc-pass-file "${API_SECRET_FILE}" \
+            -listen-ipv6="${listen_ipv6}" \
             -trust-forwarded-host \
             -helper "http://127.0.0.1:${HELPER_PORT}" \
             -user imi \
@@ -271,8 +294,7 @@ start_watchdog() {
                 else
                     log "watchdog: go2rtc not running, restarting"
                     trim_log "${VAR}/go2rtc.log"
-                    nohup "${G2R_BIN}" -config "${CONFIG}" >> "${VAR}/go2rtc.log" 2>&1 &
-                    echo $! > "${VAR}/go2rtc.pid"
+                    launch_go2rtc
                     if wait_port "${API_PORT}" 30 && pid_alive "$(read_pid "${VAR}/go2rtc.pid")" "${G2R_BIN}"; then
                         log "watchdog: go2rtc restarted pid=$(read_pid "${VAR}/go2rtc.pid")"
                     else

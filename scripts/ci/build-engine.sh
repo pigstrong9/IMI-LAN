@@ -45,6 +45,7 @@ PATCH_ORDER=(
   ffmpeg-timeout
   miss-read-timeout
   api-concurrency
+  webrtc-ipv4-default
 )
 patch_marker() {
   case "$1" in
@@ -61,6 +62,7 @@ patch_marker() {
     ffmpeg-timeout)     echo 'IMI-LAN ffmpeg-timeout:' ;;
     miss-read-timeout)  echo 'IMI-LAN miss-read-timeout:' ;;
     api-concurrency)    echo 'info := make(map[string]any, len(app.Info))' ;;
+    webrtc-ipv4-default) echo 'os.Getenv("IMI_ALLOW_IPV6")' ;;
     *) echo '' ;;
   esac
 }

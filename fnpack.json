@@ -186,6 +186,17 @@
               "size": 75961224
             }
           }
+        },
+        "2.2.2": {
+          "updated_at": "2026-12-22T15:05:00+08:00",
+          "changelog": "修复应用审核指出的公网 IPv6 暴露问题：网关（1984/TCP）与 WebRTC 媒体（8555/TCP+UDP）默认仅监听 IPv4；如需 IPv6 可在应用中心 → IMI-LAN → 设置 → 网络访问安全 中主动开启（默认关闭，并明确公网暴露风险）。",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/pigstrong9/IMI-LAN/releases/download/v2.2.2/imi-lan_2.2.2_x86.fpk",
+              "sha256": "997cb115bbd13bb0ab9885f55ed2aa9a8a8b15e7dc385c6b40d940c730d41d22",
+              "size": 76451031
+            }
+          }
         }
       }
     }

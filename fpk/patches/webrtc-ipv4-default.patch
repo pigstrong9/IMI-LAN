@@ -1,0 +1,53 @@
+diff --git a/internal/webrtc/webrtc.go b/internal/webrtc/webrtc.go
+index 90d4f79..7311760 100644
+--- a/internal/webrtc/webrtc.go
++++ b/internal/webrtc/webrtc.go
+@@ -3,6 +3,7 @@ package webrtc
+ import (
+ 	"errors"
+ 	"net"
++	"os"
+ 	"strings"
+ 
+ 	"github.com/AlexxIT/go2rtc/internal/api"
+@@ -32,6 +33,18 @@ func Init() {
+ 
+ 	app.LoadConfig(&cfg)
+ 
++	// IMI: 默认仅监听 IPv4（WebRTC 8555 TCP/UDP），避免在拥有公网 IPv6 的网络
++	// 环境中把媒体端口直接暴露到公网。需要 IPv6 时由启动脚本设置环境变量
++	// IMI_ALLOW_IPV6=true 主动开启，或在配置中显式写入 webrtc.filters.networks。
++	if len(cfg.Mod.Filters.Networks) == 0 {
++		switch strings.ToLower(strings.TrimSpace(os.Getenv("IMI_ALLOW_IPV6"))) {
++		case "1", "true", "yes":
++			cfg.Mod.Filters.Networks = []string{"udp4", "udp6", "tcp4", "tcp6"}
++		default:
++			cfg.Mod.Filters.Networks = []string{"udp4", "tcp4"}
++		}
++	}
++
+ 	log = app.GetLogger("webrtc")
+ 
+ 	filters = cfg.Mod.Filters
+diff --git a/pkg/webrtc/api.go b/pkg/webrtc/api.go
+index 53b4419..7436d77 100644
+--- a/pkg/webrtc/api.go
++++ b/pkg/webrtc/api.go
+@@ -1,7 +1,6 @@
+ package webrtc
+ 
+ import (
+-	"fmt"
+ 	"net"
+ 	"slices"
+ 
+@@ -215,7 +214,8 @@ func newUDPMux(address string, filters *Filters) ice.UDPMux {
+ 	var addrs []string
+ 	if host == "" {
+ 		for _, ip := range filters.NetIPs() {
+-			addrs = append(addrs, fmt.Sprintf("%s:%s", ip, port))
++			// IMI: 用 JoinHostPort，IPv6 地址会加上方括号，开启 IPv6 时 UDP 也能正确监听
++			addrs = append(addrs, net.JoinHostPort(ip.String(), port))
+ 		}
+ 	} else {
+ 		addrs = []string{address}
