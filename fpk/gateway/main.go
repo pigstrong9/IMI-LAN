@@ -639,9 +639,17 @@ func newProxy(raw, user, pass string, flush time.Duration) *httputil.ReverseProx
 	return proxy
 }
 
+func listenNetwork(allowIPv6 bool) string {
+	if allowIPv6 {
+		return "tcp"
+	}
+	return "tcp4"
+}
+
 func main() {
 	var (
 		listen         = flag.String("listen", "0.0.0.0:1984", "listen address")
+		listenIPv6     = flag.Bool("listen-ipv6", false, "also listen on IPv6 (dual-stack); OFF by default to avoid exposing the service on public IPv6")
 		staticDir      = flag.String("static", "", "web root directory")
 		go2rtcAddr     = flag.String("go2rtc", "http://127.0.0.1:1986", "go2rtc upstream")
 		go2rtcUser     = flag.String("go2rtc-user", "", "basic auth user for the go2rtc API (when local_auth is on)")
@@ -834,7 +842,10 @@ func main() {
 	}
 
 	// 先绑定端口再打日志，端口被占用时立即退出，方便 App 识别启动失败。
-	ln, err := net.Listen("tcp", *listen)
+	// 默认用 tcp4：Go 的 Listen("tcp", "0.0.0.0:1984") 实际会绑定 IPv6 双栈
+	// （[::]:1984），在拥有公网 IPv6 的 NAS 上等于把管理端口直接暴露公网；
+	// 只有用户显式开启 -listen-ipv6 时才使用双栈。
+	ln, err := net.Listen(listenNetwork(*listenIPv6), *listen)
 	if err != nil {
 		log.Fatalf("listen %s: %v", *listen, err)
 	}

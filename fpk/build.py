@@ -225,6 +225,8 @@ PATCH_ORDER = [
     "miss-read-timeout.patch",
     # 必须放最后：改 internal/api/api.go 的 /api 处理器，与其他补丁无重叠
     "api-concurrency.patch",
+    # WebRTC 默认仅监听 IPv4（公网 IPv6 默认关闭），环境变量 IMI_ALLOW_IPV6 可开启
+    "webrtc-ipv4-default.patch",
 ]
 
 
@@ -258,6 +260,7 @@ PATCH_MARKERS: dict[str, tuple[str, ...]] = {
     "ffmpeg-timeout.patch": ("IMI-LAN ffmpeg-timeout:", '"timeout": "45"'),
     "miss-read-timeout.patch": ("IMI-LAN miss-read-timeout:", "timeout := 40 * time.Second"),
     "api-concurrency.patch": ("info := make(map[string]any, len(app.Info))",),
+    "webrtc-ipv4-default.patch": ('os.Getenv("IMI_ALLOW_IPV6")',),
 }
 
 

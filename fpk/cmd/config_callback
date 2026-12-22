@@ -1,5 +1,5 @@
 #!/bin/bash
-# 应用设置里修改访问密码；留空表示保持原密码
+# 应用设置：修改访问密码（留空保持原密码）、切换 IPv6 监听（默认关闭，高风险）
 set -u
 umask 077
 
@@ -7,6 +7,7 @@ export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 ETC="${TRIM_PKGETC}"
 PASS_FILE="${ETC}/access.pass"
+IPV6_CONF="${ETC}/ipv6.conf"
 
 fail() {
     if [ -n "${TRIM_TEMP_LOGFILE:-}" ]; then
@@ -16,26 +17,50 @@ fail() {
     exit 1
 }
 
+CHANGED=0
+
+# IPv6 监听开关：只接受 true/false；未提供或留空保持现状。文件不存在按 false 处理。
+ALLOW_IPV6="${wizard_allow_ipv6:-}"
+ALLOW_IPV6="${ALLOW_IPV6%$'\r'}"
+if [ -n "${ALLOW_IPV6}" ]; then
+    case "${ALLOW_IPV6}" in
+        true|false) ;;
+        *) fail "无效的 IPv6 设置：${ALLOW_IPV6}" ;;
+    esac
+    CURRENT_IPV6="false"
+    if [ -r "${IPV6_CONF}" ]; then
+        CURRENT_IPV6="$(tr -d '[:space:]' < "${IPV6_CONF}" 2>/dev/null || true)"
+        [ -n "${CURRENT_IPV6}" ] || CURRENT_IPV6="false"
+    fi
+    if [ "${CURRENT_IPV6}" != "${ALLOW_IPV6}" ]; then
+        printf '%s\n' "${ALLOW_IPV6}" > "${IPV6_CONF}.tmp" || fail "无法保存 IPv6 设置"
+        mv -f "${IPV6_CONF}.tmp" "${IPV6_CONF}" || fail "无法保存 IPv6 设置"
+        chmod 600 "${IPV6_CONF}" 2>/dev/null || true
+        CHANGED=1
+    fi
+fi
+
 PASSWORD="${wizard_access_password:-}"
 PASSWORD="${PASSWORD%$'\r'}"
 
-if [ -z "${PASSWORD}" ]; then
+if [ -n "${PASSWORD}" ]; then
+    case "${PASSWORD}" in
+        *$'\n'*|*$'\r'*)
+            fail "访问密码不能包含换行"
+            ;;
+    esac
+    if [ "${#PASSWORD}" -lt 6 ]; then
+        fail "访问密码至少 6 位"
+    fi
+    printf '%s' "${PASSWORD}" > "${PASS_FILE}.tmp" || fail "无法写入访问密码"
+    mv -f "${PASS_FILE}.tmp" "${PASS_FILE}" || fail "无法写入访问密码"
+    chmod 600 "${PASS_FILE}" 2>/dev/null || true
+    CHANGED=1
+fi
+
+if [ "${CHANGED}" = "0" ]; then
     exit 0
 fi
-
-case "${PASSWORD}" in
-    *$'\n'*|*$'\r'*)
-        fail "访问密码不能包含换行"
-        ;;
-esac
-
-if [ "${#PASSWORD}" -lt 6 ]; then
-    fail "访问密码至少 6 位"
-fi
-
-printf '%s' "${PASSWORD}" > "${PASS_FILE}.tmp" || fail "无法写入访问密码"
-mv -f "${PASS_FILE}.tmp" "${PASS_FILE}"
-chmod 600 "${PASS_FILE}" 2>/dev/null || true
 
 MAIN="/var/apps/${TRIM_APPNAME}/cmd/main"
 if [ ! -x "${MAIN}" ]; then

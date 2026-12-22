@@ -9,6 +9,14 @@
   后续提交 `329db0d` 已修正 manifest 并加入 tag 与版本一致性防线，但已发布 tag 未移动。此后的版本统一由 `scripts/check-versions.py` 在 `release.yml` 的 Preflight 里校验。
 - **v1.0.0 / v1.0.1**：同期的 `desktop/package.json` / `package-lock.json` 与 `fpk/manifest` 存在漏改（见版本历史审查记录）。
 
+## v2.2.2 — 2026-12-22
+
+- 安全修复（飞牛应用审核整改）：默认关闭公网 IPv6 监听。
+  - 网关 `1984/TCP` 改用 `tcp4` 绑定（此前 Go 对 `0.0.0.0:1984` 实际绑定双栈 `[::]`）；新增 `-listen-ipv6` 开关（默认关闭）。
+  - 引擎 WebRTC `8555/TCP` + `8555/UDP` 默认只启用 IPv4 网络（新增 `webrtc-ipv4-default.patch`；设置 `IMI_ALLOW_IPV6=1` 或在 `go2rtc.yaml` 显式写入 `webrtc.filters.networks` 可开启）。同时修正 WebRTC UDP 监听地址的 IPv6 拼接，开启后 UDP 也能监听 IPv6。
+  - 飞牛应用设置新增「网络访问安全 → 允许 IPv6 访问（默认关闭，高风险）」选项，保存到 `${ETC}/ipv6.conf` 并自动重启应用生效；选项说明明确提示公网 IPv6 暴露风险。新装默认 `false`，升级后默认按关闭处理。
+  - `fpk/README.md` 补充 IPv4/IPv6 监听说明与开启方式（含高级配置）。
+
 ## v2.2.1 — 2026-12-22
 
 - 修复摄像头短暂停流（10~40 秒）导致的画面反复「黑屏 → 重连」与录像频繁中断（issue #16）：小米 `miss` 生产者直播读超时 10s → 40s（SD 回放保持 15s），转码 ffmpeg 输入读超时 5s → 45s，go2rtc RTSP 被动生产者超时 15s → 50s，录像 ffmpeg RTSP 读超时 10s → 45s。短暂停流期间生产者不再销毁重建，观看端冻结后直接续播，录像分段不再被打断（单次停流超过 40s 仍会重建一次）。

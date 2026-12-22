@@ -60,6 +60,14 @@ fi
 [ -s "${PASS_FILE}" ] || fail "访问密码写入失败"
 [ -s "${SECRET_FILE}" ] || fail "网关密钥生成失败"
 
+# IPv6 监听默认关闭（仅 IPv4）：文件内容为 true 时才允许 IPv6，设置入口在应用设置里。
+IPV6_CONF="${ETC}/ipv6.conf"
+if [ ! -s "${IPV6_CONF}" ]; then
+    printf 'false\n' > "${IPV6_CONF}.tmp" || fail "无法初始化 IPv6 设置"
+    mv -f "${IPV6_CONF}.tmp" "${IPV6_CONF}"
+fi
+chmod 600 "${IPV6_CONF}" 2>/dev/null || true
+
 # 引擎 API 认证用的随机令牌（0600）。fnOS 是多用户 NAS，回环 127.0.0.1:1986 对所有本机
 # 账号可达，不能把「只监听回环」当安全边界；网关/助手都从该文件读，不经 argv 外泄。
 API_USER="imi-api"

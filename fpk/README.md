@@ -13,7 +13,7 @@ Web 界面第一次打开会弹出浏览器登录框，用户名固定为 `imi`�
 | | Windows 桌面版 | fnOS 原生版 |
 | --- | --- | --- |
 | 引擎 | `go2rtc.exe` | 交叉编译的 Linux 版，带小米登录 401 补丁 |
-| 访问范围 | 只监听 `127.0.0.1` | 监听 `0.0.0.0:1984` |
+| 访问范围 | 只监听 `127.0.0.1` | 默认只监听 IPv4（`0.0.0.0:1984`）；IPv6 默认关闭，可在应用设置中显式开启 |
 | 密码 | 无 | Basic Auth + 登录 Cookie |
 | 扫码助手 | 独立端口 `1985` | 只监听回环地址，由网关合并到 `1984` |
 | 入口 | 桌面窗口 | 飞牛应用中心图标 |
@@ -24,6 +24,13 @@ Web 界面第一次打开会弹出浏览器登录框，用户名固定为 `imi`�
 - `1984/tcp`：网页、API、WebRTC 信令、扫码助手（唯一需要对外开放的 HTTP 端口）
 - `8555/tcp` + `8555/udp`：WebRTC 音视频
 - 内部使用、不对外开放：`127.0.0.1:1985`（扫码助手）、`127.0.0.1:1986`（go2rtc API）、`127.0.0.1:8554`（RTSP）
+
+### 网络监听范围（IPv4 / IPv6）
+
+- **默认只监听 IPv4**：网关（1984/TCP）强制使用 `tcp4`，引擎的 WebRTC（8555/TCP + UDP）默认只启用 `udp4`/`tcp4` 网络，不会在公网 IPv6 地址上暴露端口。
+- **需要 IPv6 时由用户显式开启**：在飞牛「应用中心 → IMI-LAN → 设置 → 网络访问安全」把「允许 IPv6 访问」切到开启（默认关闭），保存后应用会自动重启并同时监听 IPv6，状态保存在 `${TRIM_PKGETC}/ipv6.conf`（仅 `true` 时开启）。
+- **开启风险**：如果飞牛设备所在网络具备公网 IPv6 且路由器/防火墙未限制入站，开启后 1984 与 8555 会直接暴露在公网，存在被扫描、暴力破解或未授权访问的风险；请先确认已拦截公网 IPv6 入站。
+- 高级用法（其他平台或绕过开关）：在 `go2rtc.yaml` 显式写入 `webrtc.filters.networks: [udp4, udp6, tcp4, tcp6]`，或给引擎进程设置环境变量 `IMI_ALLOW_IPV6=1`（两者优先级高于默认开关）。
 
 ## 构建
 
@@ -48,7 +55,7 @@ fpk/dist/imi-lan_1.0.2_x86.fpk.sha256
 
 构建脚本做了这些事：
 
-1. 下载固定版本 go2rtc 1.10.0（校验 SHA-256），按 `fpk/build.py::PATCH_ORDER` 的顺序应用全部 10 个补丁（`xiaomi-login` → `android-webrtc-net` → `xiaomi-control` → `credential-redaction` → `decode-inplace` → `h265-compat` → `sd-playback` → `timeline-cache` → `timeline-cache2` → `cloud-events`），并用源码标记核对每个补丁确实生效；
+1. 下载固定版本 go2rtc 1.10.0（校验 SHA-256），按 `fpk/build.py::PATCH_ORDER` 的顺序应用全部补丁（含登录/控制/回放/云事件/并发/超时/WebRTC 默认 IPv4 等），并用源码标记核对每个补丁确实生效；
 2. 交叉编译 `linux/amd64` 的 go2rtc 和 `fpk/gateway` 网关；
 3. 把 `web/`、`qr-login.js`、两个二进制、图标和生命周期脚本打进 fpk；
 4. 校验 `app.tgz` 的 MD5、ELF 架构和必要文件。
