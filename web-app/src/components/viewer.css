@@ -304,6 +304,51 @@
 .viewer-still { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; z-index: 1; }
 .viewer-mirror { position: absolute; inset: 0; width: 100%; height: 100%; display: block; background: transparent; z-index: 1; }
 
+/* Waiting-for-picture stage: theme-aware skeleton (light/dark) with the brand
+   spinner, so opening a camera never flashes a black stage. Sits at the same
+   layer as .viewer-still (z-index 1) — below HUD (6), title bar (5) and the
+   slow hint (5). */
+.viewer-connecting {
+  position: absolute; inset: 0; z-index: 1;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 10px; padding: 24px; text-align: center;
+  background: radial-gradient(
+    120% 100% at 50% 0%,
+    color-mix(in oklab, var(--accent) 14%, var(--surface)) 0%,
+    var(--surface) 58%,
+    var(--background) 100%
+  );
+  color: var(--muted);
+  pointer-events: none;
+  animation: viewer-connecting-fade .3s ease-out both;
+}
+.viewer-connecting-name {
+  max-width: 100%;
+  color: var(--foreground); font-size: 15px; font-weight: 650; line-height: 1.25;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.viewer-connecting-hint {
+  font-size: 12px; line-height: 1.2; color: var(--muted);
+  animation: viewer-connecting-breathe 1.9s ease-in-out infinite;
+}
+/* Cover frame + a frosted chip while the stream reconnects over it. Hidden
+   once .viewer-slow ("正在重试…") takes the same spot. */
+.viewer-connecting-chip {
+  position: absolute; left: 50%; bottom: 14%; transform: translateX(-50%); z-index: 2;
+  display: inline-flex; align-items: center; gap: 7px;
+  max-width: 80%; padding: 7px 14px; border-radius: 999px;
+  background: rgba(0,0,0,.55); color: #fff; font-size: 11.5px; line-height: 1.2;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  backdrop-filter: blur(6px); pointer-events: none;
+  animation: viewer-connecting-fade .24s ease-out both;
+}
+.viewer-connecting-chip .spinner { width: 14px; height: 14px; }
+@keyframes viewer-connecting-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes viewer-connecting-breathe { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .viewer-connecting, .viewer-connecting-hint, .viewer-connecting-chip { animation: none; }
+}
+
 /* viewer slow hint */
 .viewer-slow { position: absolute; left: 50%; bottom: 18%; transform: translateX(-50%); z-index: 5; padding: 7px 14px; border-radius: 999px; background: rgba(0,0,0,.62); color: #fff; font-size: 11.5px; }
 
@@ -704,6 +749,7 @@
 .viewer.is-mini .viewer-bottom,
 .viewer.is-mini .zoom-hud,
 .viewer.is-mini .ptz-pad,
+.viewer.is-mini .viewer-connecting-chip,
 .viewer.is-mini .viewer-slow { display: none !important; }
 .viewer.is-mini .viewer-stage { pointer-events: none; }
 .viewer.is-mini .mini-actions {
@@ -737,6 +783,8 @@
 .viewer.is-pip .viewer-bottom,
 .viewer.is-pip .zoom-hud,
 .viewer.is-pip .ptz-pad,
+.viewer.is-pip .viewer-connecting,
+.viewer.is-pip .viewer-connecting-chip,
 .viewer.is-pip .viewer-slow,
 .viewer.is-pip .mini-actions,
 .viewer.is-pip .viewer-still { display: none !important; }

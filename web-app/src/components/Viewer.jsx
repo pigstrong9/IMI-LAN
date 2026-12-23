@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Spinner } from '@heroui/react';
 import VideoStreamElement, { pickPlayerMode } from '../player/VideoStreamElement.jsx';
 import PtzPad from './PtzPad.jsx';
 import TimelineDrawer from './TimelineDrawer.jsx';
@@ -106,7 +107,7 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
   const muted = state.audioName !== camera?.name;
   // 壳里声音由 AudioBridge 出声，这里恒静音，避免开/关声音时重建播放器
   const elementMuted = (HAS_SHELL || IS_TAURI) ? true : muted;
-  const playerMode = pickPlayerMode({ isTauri: IS_TAURI, hasShell: HAS_SHELL });
+  const playerMode = pickPlayerMode({ isTauri: IS_TAURI, hasShell: HAS_SHELL, forceMse: !!state.settings.forceMse });
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
   // Exclusive audio follows the watched camera: opening or switching the viewer
@@ -211,6 +212,24 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
     () => (canTryMirror ? mirrorVideoRef.current : playerRef.current?.video) || null,
     [canTryMirror],
   );
+
+  // Keep the cached cover frame fresh while live, so a reload shows the last
+  // frame instead of a black stage (mirrors the CameraCard sampler).
+  useEffect(() => {
+    if (!live || demo || !camera?.name) return undefined;
+    const capture = () => {
+      const v = getActiveVideo();
+      if (v && v.videoWidth) {
+        try { rememberStill(camera.name, v); } catch { /* noop */ }
+      }
+    };
+    const timer = setInterval(capture, 4000);
+    window.addEventListener('pagehide', capture);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('pagehide', capture);
+    };
+  }, [live, demo, camera?.name, getActiveVideo]);
 
   const stopRecorder = useCallback(() => {
     const rec = recorderRef.current;
@@ -568,6 +587,7 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
 
   const viewerRef = useRef(null);
   useModalFocus(!miniPlayer, viewerRef);
+  const viewerStill = !live && camera ? getStill(camera.name) : '';
 
   return (
     <div ref={viewerRef} tabIndex={-1} className={`viewer${miniPlayer ? ' is-mini' : ''}${pipMode ? ' is-pip' : ''}${timelineOpen ? ' timeline-open' : ''}`} role="dialog" aria-modal={miniPlayer ? 'false' : 'true'} aria-label={`查看 ${displayName}`} data-testid="viewer">
@@ -577,8 +597,21 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
         onClick={handleSurfaceClick}
       >
         <div ref={zoomTargetRef} className="viewer-zoom-surface">
-          {!live && camera && getStill(camera.name) && (
-            <img className="viewer-still" src={getStill(camera.name)} alt="" style={{ objectFit: contain ? 'contain' : 'cover' }} />
+          {!live && camera && viewerStill && (
+            <img className="viewer-still" src={viewerStill} alt="" style={{ objectFit: contain ? 'contain' : 'cover' }} />
+          )}
+          {!live && camera && !demo && viewerStill && !slow && (
+            <div className="viewer-connecting-chip" aria-hidden="true">
+              <Spinner size="sm" color="current" />
+              <span>正在连接…</span>
+            </div>
+          )}
+          {!live && camera && !demo && !viewerStill && (
+            <div className="viewer-connecting" aria-hidden="true">
+              <Spinner size="lg" color="accent" />
+              <span className="viewer-connecting-name">{displayName}</span>
+              <span className="viewer-connecting-hint">正在连接…</span>
+            </div>
           )}
           {!demo && camera && canTryMirror && (
             <video
@@ -630,7 +663,12 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
         <>
           <div className="viewer-top">
             <div className="viewer-title">
-              {live ? <span className="live-pill"><i />LIVE</span> : <span className="state-pill">连接中</span>}
+              {live ? <span className="live-pill"><i />LIVE</span> : (
+                <span className="state-pill wait">
+                  <Spinner size="sm" color="current" className="state-pill-spinner" aria-label="正在连接" />
+                  连接中
+                </span>
+              )}
               <b>{displayName}</b>
               <span className="model-chip">{camera?.model || camera?.name}</span>
             </div>

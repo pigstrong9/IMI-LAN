@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Dropdown } from '@heroui/react';
+import { Dropdown, Spinner } from '@heroui/react';
 import VideoStreamElement, { pickPlayerMode } from '../player/VideoStreamElement.jsx';
 import TimelineDrawer from './TimelineDrawer.jsx';
 import EventDrawer from './EventDrawer.jsx';
@@ -19,15 +19,6 @@ import { useZoom } from '../state/useZoom.js';
 import { copyDiagnostic, explainStreamError, isAuthExpired, recordStreamError } from '../lib/diagnostics.js';
 import ErrorHelp from './ErrorHelp.jsx';
 
-// Scene placeholder while the real stream is connecting — mirrors the
-// gradient placeholders in the design mockup (design/heroui/index.html).
-export const SCENE_BG = {
-  living: 'linear-gradient(165deg,#57493a 0%,#342c25 48%,#17120f 100%)',
-  bed: 'linear-gradient(160deg,#39455a 0%,#222b3b 50%,#0f141d 100%)',
-  door: 'linear-gradient(155deg,#4a4d4f 0%,#2c2f31 52%,#141617 100%)',
-  yard: 'linear-gradient(165deg,#243a2d 0%,#16251c 52%,#0a110c 100%)',
-};
-
 const CONNECT_TIMEOUT_MS = 30000;
 const SLOW_HINT_MS = 12000;
 
@@ -43,13 +34,19 @@ function playerCodec(el) {
   return '';
 }
 
-function ScenePlaceholder({ variant, name }) {
+// Waiting-for-picture placeholder: a theme-aware (light/dark) skeleton with the
+// brand-coloured HeroUI spinner, shown until the stream paints its first frame.
+// Only the `connecting` state spins / claims "正在连接…": after a failure or a
+// timeout the skeleton keeps just the camera name (the error badge in the bar
+// carries the retry action), so the tile never lies about a connection that is
+// not happening.
+function ConnectingPlaceholder({ name, connecting = true, slow = false }) {
+  const hint = slow ? '较慢…' : '正在连接…';
   return (
-    <div className={`scene scene--${variant}`} aria-hidden="true">
-      <div className="scene-glow" />
-      <div className="scene-obj" />
-      <div className="scene-noise" />
-      <div className="scene-empty"><IconCamera size={26} /><span>{name}</span></div>
+    <div className={`card-connecting${connecting ? '' : ' card-connecting--quiet'}`} aria-hidden="true">
+      {connecting && <Spinner size="lg" color="accent" />}
+      <span className="card-connecting-name">{name}</span>
+      {connecting && <span className="card-connecting-hint">{hint}</span>}
     </div>
   );
 }
@@ -85,7 +82,7 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
   // 壳里声音由 Dashboard 的 AudioBridge（纯音频 WebRTC）播放，MSE 播放器恒静音：
   // 这样开/关声音不会重建视频播放器，画面不会闪。
   const elementMuted = (HAS_SHELL || IS_TAURI) ? true : muted;
-  const playerMode = pickPlayerMode({ isTauri: IS_TAURI, hasShell: HAS_SHELL });
+  const playerMode = pickPlayerMode({ isTauri: IS_TAURI, hasShell: HAS_SHELL, forceMse: !!state.settings.forceMse });
   const forceH264 = transcodeOn(state.streams);
   const paused = state.paused.has(camera.name);
   const quality = state.meta[camera.name]?.quality || state.settings.quality || 'sd';
@@ -134,7 +131,6 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
     });
   };
 
-  const variant = camera.variant || 'living';
   const displayName = state.meta[camera.name]?.name || camera.name;
   const cardMeta = state.meta[camera.name];
   const togglePause = () => dispatch({ type: 'paused', name: camera.name, add: !paused });
@@ -315,6 +311,25 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
     unregisterCardVideo(camera.name, v);
   }, [camera.name]);
 
+  // Keep the cached cover close to the live picture: sample while playing and
+  // on pagehide, so a reload (or a later reconnect) shows the *final* frame
+  // rather than the frozen frame from when the stream first became ready.
+  useEffect(() => {
+    if (!ready || paused || demo) return undefined;
+    const capture = () => {
+      const v = playerRef.current?.video;
+      if (v && v.videoWidth) {
+        try { rememberStill(camera.name, v); } catch { /* noop */ }
+      }
+    };
+    const timer = setInterval(capture, 4000);
+    window.addEventListener('pagehide', capture);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('pagehide', capture);
+    };
+  }, [ready, paused, demo, camera.name]);
+
   // Pausing unmounts the player; resuming must start from "connecting", not
   // keep the previous LIVE badge.
   const prevPaused = useRef(paused);
@@ -427,9 +442,12 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
           {status === 'timeout' ? '超时' : '失败'}
         </button>
       )
-      : slow
-        ? <span className="state-pill wait">较慢…</span>
-        : <span className="state-pill wait">连接中</span>;
+      : (
+        <span className="state-pill wait">
+          <Spinner size="sm" color="current" className="state-pill-spinner" aria-label="正在连接" />
+          {slow ? '较慢…' : '连接中'}
+        </span>
+      );
 
   const onMoreAction = (key) => {
     const act = String(key);
@@ -457,6 +475,13 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
   // what the wall exists to show, so it is exempt from the `display: fill` mode
   // (previously `&& !wall` forced cover and every tile was centre-cropped).
   const containMedia = wall || state.settings.display === 'fit';
+  // Only "connecting" gets the spinner / "正在连接…" copy; err / timeout keep
+  // the plain skeleton so a failed stream never looks like it is still retrying.
+  const waiting = status === 'connecting';
+  // Cover shown until the recreated player paints its first frame — after a
+  // reload / app restart this comes back from localStorage (last frame before
+  // the stream went away).
+  const still = !ready && !paused ? getStill(camera.name) : '';
 
   return (
     <article className={`camera-card${status === 'live' ? ' live' : ''}${paused ? ' paused' : ''}`} data-name={camera.name}>
@@ -481,8 +506,16 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
               onError={handleError}
             />
           )}
-          {!ready && !paused && getStill(camera.name) && <img className="card-still" src={getStill(camera.name)} alt="" />}
-          {!ready && !paused && !getStill(camera.name) && <ScenePlaceholder variant={variant} name={displayName} />}
+          {!ready && !paused && still && <img className="card-still" src={still} alt="" />}
+          {!ready && !paused && still && waiting && (
+            <div className="card-still-chip" aria-hidden="true">
+              <Spinner size="sm" color="current" />
+              <span>{slow ? '较慢…' : '正在连接…'}</span>
+            </div>
+          )}
+          {!ready && !paused && !still && (
+            <ConnectingPlaceholder name={displayName} connecting={waiting} slow={slow} />
+          )}
         </div>
         {paused && (
           <div className="paused-mask">
