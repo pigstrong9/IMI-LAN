@@ -34,7 +34,17 @@ function ensureRegistered() {
     script.type = 'module';
     const v = appAssetVersion();
     script.src = './video-stream.js' + (v ? '?v=' + encodeURIComponent(v) : '');
-    script.onload = () => resolve();
+    script.onload = () => {
+      if (customElements.get('video-stream')) {
+        resolve();
+        return;
+      }
+      // video-stream.js 用顶层 await 动态 import video-rtc.js；Chromium/Electron
+      // 在顶层 await 完成前就可能触发 <script type=module> 的 load 事件，此时元素
+      // 尚未注册。直接 createElement 会拿到未升级元素，el.src 变成普通属性、
+      // onconnect 永不触发，画面会一直停在「连接中」。必须等 whenDefined 真正注册。
+      customElements.whenDefined('video-stream').then(resolve, reject);
+    };
     script.onerror = () => {
       loadPromise = null;
       reject(new Error('failed to load video-stream.js'));
