@@ -354,6 +354,13 @@ export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, o
                 <Toggle label="后台 2 分钟后休眠" checked={s.bgSleep !== false}
                   onChange={(v) => patch({ bgSleep: v })} />
               </div>
+              {!HAS_SHELL && <>
+                <div className="settings-row"><span>MSE 播放（实验）</span>
+                  <Toggle label="MSE 播放（实验）" checked={!!s.forceMse}
+                    onChange={(v) => patch({ forceMse: v })} />
+                </div>
+                <p className="set-hint">关闭 WebRTC，只用 MSE 播放（切换后画面会自动重连）；用于对比首屏速度与延迟，如遇卡顿/延迟变大可关闭。</p>
+              </>}
               {HAS_SHELL && <div className="settings-row"><span>屏幕常亮</span>
                 <Toggle label="屏幕常亮" checked={s.keepScreen !== false}
                   onChange={(v) => patch({ keepScreen: v })} />

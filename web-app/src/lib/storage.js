@@ -40,6 +40,9 @@ export const DEFAULT_SETTINGS = {
   ptzStep: 1,
   setTab: 'display',
   timelineAutoRefresh: false,
+  // 实验开关：强制 MSE 播放（播放器模式等价于安卓壳的 'mse,mjpeg'，不建 WebRTC）。
+  // 用于对比首屏速度 / 延迟；默认关闭，不影响现有 WebRTC 行为。
+  forceMse: false,
   // 0 = follow platform default (tablets get the CSS zoom in viewer.css).
   // A positive number is applied as document.body.style.zoom by AppContext.
   uiScale: 0,

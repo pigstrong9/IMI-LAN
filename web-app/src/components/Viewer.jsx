@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { Spinner } from '@heroui/react';
 import VideoStreamElement, { pickPlayerMode } from '../player/VideoStreamElement.jsx';
 import PtzPad from './PtzPad.jsx';
 import TimelineDrawer from './TimelineDrawer.jsx';
@@ -106,7 +107,7 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
   const muted = state.audioName !== camera?.name;
   // 壳里声音由 AudioBridge 出声，这里恒静音，避免开/关声音时重建播放器
   const elementMuted = (HAS_SHELL || IS_TAURI) ? true : muted;
-  const playerMode = pickPlayerMode({ isTauri: IS_TAURI, hasShell: HAS_SHELL });
+  const playerMode = pickPlayerMode({ isTauri: IS_TAURI, hasShell: HAS_SHELL, forceMse: !!state.settings.forceMse });
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
   // Exclusive audio follows the watched camera: opening or switching the viewer
@@ -599,6 +600,19 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
           {!live && camera && viewerStill && (
             <img className="viewer-still" src={viewerStill} alt="" style={{ objectFit: contain ? 'contain' : 'cover' }} />
           )}
+          {!live && camera && !demo && viewerStill && !slow && (
+            <div className="viewer-connecting-chip" aria-hidden="true">
+              <Spinner size="sm" color="current" />
+              <span>正在连接…</span>
+            </div>
+          )}
+          {!live && camera && !demo && !viewerStill && (
+            <div className="viewer-connecting" aria-hidden="true">
+              <Spinner size="lg" color="accent" />
+              <span className="viewer-connecting-name">{displayName}</span>
+              <span className="viewer-connecting-hint">正在连接…</span>
+            </div>
+          )}
           {!demo && camera && canTryMirror && (
             <video
               key={camera.name}
@@ -649,7 +663,12 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
         <>
           <div className="viewer-top">
             <div className="viewer-title">
-              {live ? <span className="live-pill"><i />LIVE</span> : <span className="state-pill">连接中</span>}
+              {live ? <span className="live-pill"><i />LIVE</span> : (
+                <span className="state-pill wait">
+                  <Spinner size="sm" color="current" className="state-pill-spinner" aria-label="正在连接" />
+                  连接中
+                </span>
+              )}
               <b>{displayName}</b>
               <span className="model-chip">{camera?.model || camera?.name}</span>
             </div>

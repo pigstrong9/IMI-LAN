@@ -238,6 +238,10 @@ body.is-electron .viewer { -webkit-app-region: no-drag; }
   font-size: 9.5px; font-weight: 650; display: inline-flex; align-items: center;
   background: rgba(0,0,0,.42); border: 1px solid rgba(255,255,255,.18); color: #fff;
 }
+/* HeroUI's .spinner defaults to 24px (size-6); the 20px waiting badge needs a
+   ~11px ring. Two classes so it beats .spinner / .spinner--sm regardless of
+   stylesheet order (HeroUI styles load before dashboard.css). */
+.state-pill .state-pill-spinner { width: 11px; height: 11px; margin-right: 4px; }
 .card-bar {
   min-height: 36px; height: 36px; flex: none; display: flex; align-items: center; gap: 6px;
   flex-wrap: nowrap;
@@ -313,33 +317,63 @@ body.is-electron .viewer { -webkit-app-region: no-drag; }
 .card-actions button.quality-tool { width: auto; padding: 0 6px; font-size: 9.5px; font-weight: 650; }
 .card-actions button:hover, .card-actions .card-more-btn:hover { background: var(--surface-2); color: var(--foreground); }
 
-/* scene placeholders */
-.scene { position: absolute; inset: 0; overflow: hidden; z-index: 2; }
-/* Force scene gradients above any Tailwind/HeroUI utility background (e.g.
-   the 90deg shimmer that otherwise wins the cascade on these divs). */
-.scene--living { background-image: linear-gradient(165deg,#57493a 0%,#342c25 48%,#17120f 100%) !important; }
-.scene--bed { background-image: linear-gradient(160deg,#39455a 0%,#222b3b 50%,#0f141d 100%) !important; }
-.scene--door { background-image: linear-gradient(155deg,#4a4d4f 0%,#2c2f31 52%,#141617 100%) !important; }
-.scene--yard { background-image: linear-gradient(165deg,#243a2d 0%,#16251c 52%,#0a110c 100%) !important; }
-.scene-glow { position: absolute; border-radius: 50%; filter: blur(6px); }
-.scene-obj { position: absolute; }
-.scene-noise {
-  position: absolute; inset: 0; opacity: .16;
-  background-image: radial-gradient(rgba(255,255,255,.5) .5px, transparent .6px);
-  background-size: 3px 3px;
+/* Connecting skeleton (was: 4 hard-coded dark "scene" gradients).
+   Theme-aware on purpose: in light mode the token mix resolves to a pale
+   brand-tinted panel, in dark mode to a brand-tinted dark grey — never a
+   hard-coded near-black block that ignores the theme. */
+.card-connecting {
+  position: absolute; inset: 0; z-index: 2; overflow: hidden;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 8px; padding: 8px; text-align: center;
+  background: radial-gradient(
+    120% 100% at 50% 0%,
+    color-mix(in oklab, var(--accent) 14%, var(--surface)) 0%,
+    var(--surface) 58%,
+    var(--background) 100%
+  );
+  color: var(--muted);
+  pointer-events: none;
+  animation: connecting-fade .3s ease-out both;
 }
-.scene-empty {
-  position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 8px;
-  color: rgba(255,255,255,.5); font-size: 11px;
+.card-connecting-name {
+  max-width: 92%;
+  color: var(--foreground); font-size: 12px; font-weight: 600; line-height: 1.25;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.scene--living .scene-glow { width:180px;height:180px;left:18%;top:12%;background:radial-gradient(circle,rgba(255,196,120,.55),transparent 70%); }
-.scene--living .scene-obj { left:8%;right:8%;bottom:0;height:34%;background:linear-gradient(180deg,rgba(120,96,74,.55),rgba(30,24,20,.9));clip-path:polygon(0 40%,18% 20%,50% 14%,82% 20%,100% 40%,100% 100%,0 100%); }
-.scene--bed .scene-glow { width:150px;height:150px;right:12%;top:8%;background:radial-gradient(circle,rgba(150,185,255,.35),transparent 70%);filter:blur(8px); }
-.scene--bed .scene-obj { left:14%;right:14%;bottom:0;height:30%;background:linear-gradient(180deg,rgba(150,165,190,.45),rgba(30,38,52,.92));border-radius:40% 40% 0 0; }
-.scene--door .scene-glow { width:120px;height:200px;left:50%;top:6%;transform:translateX(-50%);background:radial-gradient(ellipse,rgba(230,235,240,.35),transparent 72%);filter:blur(8px); }
-.scene--door .scene-obj { left:34%;width:32%;top:8%;bottom:0;background:linear-gradient(180deg,rgba(180,188,194,.35),rgba(40,44,47,.9));border:2px solid rgba(255,255,255,.08);border-bottom:0; }
-.scene--yard .scene-glow { width:90px;height:90px;right:16%;top:10%;background:radial-gradient(circle,rgba(220,235,255,.75),transparent 65%);filter:blur(4px); }
-.scene--yard .scene-obj { left:0;right:0;bottom:0;height:38%;background:linear-gradient(180deg,rgba(46,86,55,.6),rgba(10,20,13,.95));clip-path:polygon(0 30%,12% 12%,26% 34%,44% 6%,62% 30%,80% 14%,100% 36%,100% 100%,0 100%); }
+.card-connecting-hint {
+  font-size: 10.5px; line-height: 1.2; color: var(--muted);
+  animation: connecting-breathe 1.9s ease-in-out infinite;
+}
+/* err / timeout: the stream is NOT reconnecting, so drop the brand tint and the
+   loud title — the tile just holds the camera name while the bar carries the
+   error badge / retry affordance. */
+.card-connecting--quiet {
+  background: linear-gradient(
+    180deg,
+    color-mix(in oklab, var(--surface) 92%, var(--background)) 0%,
+    var(--background) 100%
+  );
+}
+.card-connecting--quiet .card-connecting-name { color: var(--muted); }
+@keyframes connecting-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes connecting-breathe { 0%, 100% { opacity: .55; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) {
+  .card-connecting, .card-connecting-hint, .card-still-chip { animation: none; }
+}
+
+/* Cover frame + a frosted chip so the user still sees that it is reconnecting. */
+.card-still-chip {
+  position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 3;
+  display: inline-flex; align-items: center; gap: 6px;
+  max-width: calc(100% - 16px);
+  padding: 4px 10px; border-radius: 999px;
+  background: rgba(0, 0, 0, .55); color: #fff;
+  font-size: 10.5px; line-height: 1.2; white-space: nowrap;
+  backdrop-filter: blur(6px);
+  pointer-events: none;
+  animation: connecting-fade .24s ease-out both;
+}
+.card-still-chip .spinner { width: 12px; height: 12px; }
 
 .grid-empty {
   margin: auto; display: grid; place-items: center; gap: 12px; text-align: center;

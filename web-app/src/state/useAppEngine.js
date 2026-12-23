@@ -41,6 +41,41 @@ function sameStreams(a, b) {
   }
 }
 
+// ---- 首屏流列表本地缓存（stale-while-revalidate）--------------------------------
+// 冷启动时 useAppEngine 首轮要等 checkEngine(≤5s) → loadConfig(≤8s) → /api/streams，
+// 期间 Dashboard 一张卡片都没有（只有深色底）。缓存只为让 React 首帧就能画出上次的卡片；
+// 它不是状态源：真实 /api/streams 一回来就覆盖（见 refreshInner），清空操作也会移除它。
+const STREAMS_CACHE_KEY = 'imi.streams'; // 与 imi.settings / imi.meta 命名保持一致
+
+/**
+ * 读取上次成功拿到的流列表快照。缺失、JSON 损坏、形状不对（非 plain object）、
+ * 空对象一律返回 null —— 调用方据此什么都不做。隐私模式/存储被禁用时静默降级。
+ */
+function readStreamsCache() {
+  try {
+    const raw = localStorage.getItem(STREAMS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    // 只接受 plain object：数组 / null / 原始值都视为损坏，不能派发进 state.streams
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    // 空对象没有卡片可渲染，跳过（省掉一次无意义的 dispatch / onStreams）
+    if (!Object.keys(parsed).length) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/** 覆盖写入流列表快照；quota 超限或存储被禁用时静默忽略。 */
+function writeStreamsCache(streamData) {
+  try { localStorage.setItem(STREAMS_CACHE_KEY, JSON.stringify(streamData)); } catch { /* noop */ }
+}
+
+/** 清空/删除流之后移除快照，防止刷新页面时旧卡片从缓存复活。 */
+function removeStreamsCache() {
+  try { localStorage.removeItem(STREAMS_CACHE_KEY); } catch { /* noop */ }
+}
+
 /**
  * Engine polling + stream list + cloud nickname sync + bitrate EMA.
  * Mirrors checkEngine / refreshStreamsInner / applyRoomNames / updateSignals.
@@ -60,10 +95,16 @@ export function useAppEngine(onStreams) {
   useEffect(() => {
     let alive = true;
     let clearEpoch = 0;
+    // 本轮是否已经有真实 /api/streams 落地过（首屏 seed 用它让路，见文件末尾的 seedTimer）
+    let streamsLanded = false;
     // A clear-all/delete wipes meta synchronously; an in-flight poll that
     // fetched the stream list BEFORE the DELETEs landed must not resurrect
     // them afterwards (dispatch 'imi-streams-cleared' when wiping streams).
-    const onStreamsCleared = () => { clearEpoch += 1; };
+    const onStreamsCleared = () => {
+      clearEpoch += 1;
+      // 缓存里的旧流列表也要同步删掉，否则清空后刷新页面会从 localStorage 复活旧卡片
+      removeStreamsCache();
+    };
     window.addEventListener('imi-streams-cleared', onStreamsCleared);
     // Every engine fetch carries a timeout: a hung request must never hold the
     // `running` mutex below forever, or all 2s polling silently dies.
@@ -249,16 +290,29 @@ export function useAppEngine(onStreams) {
       // 清空/删除（Dashboard 派发 imi-streams-cleared → clearEpoch++）之后，在途轮询的
       // 每一个 await 之后、每一次 saveMeta/dispatch 之前都必须用 isStale() 拦下。
       const isStale = () => !alive || epoch0 !== clearEpoch;
-      await checkEngine();
-      await loadConfig();
+      // 首轮三个请求同时起飞：引擎/配置探测不再串行挡在流列表前面（原来是
+      // checkEngine(≤5s) → loadConfig(≤8s) → /api/streams，首屏卡片要多等十几秒）。
+      // 两个探测内部各自 try/catch，不会 reject；这里再挂一个空 catch 兜底，
+      // 保证后面提前 return（streams 请求失败）时也不会出现未处理 rejection。
+      const engineP = checkEngine().catch(() => {});
+      const configP = loadConfig().catch(() => {});
       let data;
       try { data = await get('/api/streams').then((r) => r.json()); }
       catch { return; }
       if (isStale()) return;
       const streamData = data || {};
       if (!sameStreams(stateRef.current.streams || {}, streamData)) {
+        // 只有「流列表结构真的变了」才写缓存：bytes_recv/bytes 每帧都在变，若每次轮询
+        // （2s）都 stringify + setItem，WebView/老平板上的同步写会吃掉省下来的首屏收益。
+        // 空列表不落 "{}"：直接移除快照，既不往 localStorage 留一条永远解析不出卡片的
+        // 记录，也保证「删光相机」之后刷新不会闪回旧卡片。
+        if (Object.keys(streamData).length === 0) removeStreamsCache();
+        else writeStreamsCache(streamData);
         dispatch({ type: 'streams', streams: streamData });
       }
+      // 真实 /api/streams 已经落地：首屏 seed 必须让路，不能拿旧缓存盖掉真实状态
+      // （典型如服务端返回 `{}`＝真的没有流，此时 state 也是 `{}`，仅看 state 分辨不出）。
+      streamsLanded = true;
 
       // (a) 先让相机列表出来：不再等云同步/房间同步（见 WC-04）
       const names = Object.keys(streamData);
@@ -266,6 +320,12 @@ export function useAppEngine(onStreams) {
 
       const doForceMeta = forceMeta.current;
       forceMeta.current = false;
+
+      // (a2) 首轮的 engine/config 探测在这里收口：卡片已经派发出去了，用户不用再等它们。
+      //      但 meta 解析前它们必须就位——syncDeviceMeta/syncNicknames 里的 streamDid 会用
+      //      state.streamUrls（loadConfig 的产品）反查 DID，晚到就会丢掉云端名字。
+      await Promise.all([engineP, configP]);
+      if (isStale()) return;
 
       // (b) 房间同步（最长 25s）放到所有 meta 变换之前：
       //     这样后面「读 meta → 变换 → 写 meta」是一段无 await 的同步提交（见 WC-03）
@@ -358,8 +418,25 @@ export function useAppEngine(onStreams) {
     window.addEventListener('imi-refresh', onRefresh);
     refresh();
     const t = setInterval(refresh, 2000);
+    // 首帧卡片：用上次 /api/streams 的快照先渲染，真实接口返回后会按 sameStreams 正常校正。
+    // 必须延到「本轮挂载 effect 全部跑完」之后再 seed：Dashboard 里 useAppEngine 的 effect
+    // 注册在自己那两个挂载 effect 之前，后者的 `onStreams(streamsRef.current)` 拿的是首次
+    // render 的 state.streams（初始 `{}`），同步 seed 会被它立刻覆盖成 0 张卡片（且引擎没起来
+    // 时卡片就再也回不来）。setTimeout 0 排在挂载 effect 之后执行。
+    // 只有「真实数据还没到」时才 seed：streamsLanded 为真或 state 已有流就跳过，避免旧缓存
+    // 覆盖真实状态（服务端返回 `{}` 时 state 同样是 `{}`，所以不能只看 state）。
+    const seedTimer = setTimeout(() => {
+      if (!alive || streamsLanded) return;
+      const cur = stateRef.current.streams;
+      if (cur && Object.keys(cur).length) return;
+      const cachedStreams = readStreamsCache();
+      if (!cachedStreams) return;
+      dispatch({ type: 'streams', streams: cachedStreams });
+      onStreamsRef.current?.(cachedStreams);
+    }, 0);
     return () => {
       alive = false;
+      clearTimeout(seedTimer);
       clearInterval(t);
       window.removeEventListener('imi-refresh', onRefresh);
       window.removeEventListener('imi-streams-cleared', onStreamsCleared);

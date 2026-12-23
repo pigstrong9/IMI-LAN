@@ -37,9 +37,100 @@
     if (dark) document.documentElement.classList.add('dark');
   } catch {}
   </script>
+  <!-- 首屏启动屏：内联 CSS，不依赖 JS/CSS bundle。实测桌面端应用页 DOM 就绪后 #root 还要空
+       2s+（只剩深色底 = 黑屏），这里先把品牌启动屏画出来。底色跟随主题引导脚本写下的
+       data-theme，防止白闪/深色跳变；主题脚本在 head 解析阶段就设好 data-theme，早于 body 绘制。
+       淡出由 body 末尾的内联脚本给 html 加 .boot-done 触发，不需要外部资源与字体请求。 -->
+  <style>
+    html { background-color: #0b0b0e; background-color: oklch(12% .005 285.823); }
+    html[data-theme="light"] { background-color: #f7f7f7; background-color: oklch(97.02% 0 0); }
+    #boot-splash {
+      position: fixed; top: 0; right: 0; bottom: 0; left: 0; inset: 0; z-index: 99999;
+      display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px;
+      background-color: #0b0b0e; background-color: oklch(12% .005 285.823);
+      color: #f7f7f9;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+      transition: opacity .25s ease, visibility .25s ease;
+    }
+    html[data-theme="light"] #boot-splash { background-color: #f7f7f7; background-color: oklch(97.02% 0 0); color: #0b0b0e; }
+    html.boot-done #boot-splash { opacity: 0; visibility: hidden; pointer-events: none; }
+    #boot-splash .bs-mark {
+      position: relative; display: flex; align-items: center; justify-content: center;
+      width: 56px; height: 56px; border-radius: 16px; background: #0b0f14;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, .35);
+      animation: bs-breathe 2.4s ease-in-out infinite;
+    }
+    #boot-splash .bs-ring { position: absolute; top: 0; left: 0; width: 100%; height: 100%; animation: bs-spin 1.6s linear infinite; }
+    #boot-splash .bs-dot { width: 6px; height: 6px; border-radius: 50%; background: #22b8cf; }
+    #boot-splash .bs-title { font-size: 15px; font-weight: 600; letter-spacing: .18em; }
+    #boot-splash .bs-sub { font-size: 12.5px; color: #a4a4ad; color: oklch(70.5% .015 286.067); }
+    html[data-theme="light"] #boot-splash .bs-sub { color: #6f6f7a; color: oklch(55.17% .0138 285.94); }
+    #boot-splash .bs-bar { position: relative; width: 148px; height: 3px; border-radius: 2px; overflow: hidden; background: rgba(255, 255, 255, .1); }
+    html[data-theme="light"] #boot-splash .bs-bar { background: rgba(0, 0, 0, .08); }
+    #boot-splash .bs-bar i {
+      position: absolute; top: 0; left: 0; width: 45%; height: 100%; border-radius: 2px;
+      background: linear-gradient(90deg, #22b8cf, #38d39f);
+      animation: bs-slide 1.15s ease-in-out infinite;
+    }
+    @keyframes bs-spin { to { transform: rotate(360deg); } }
+    @keyframes bs-breathe { 0%, 100% { transform: scale(1); } 50% { transform: scale(1.04); } }
+    /* 只动 transform：不触发重排，2s 轮询渲染时不会有布局抖动 */
+    @keyframes bs-slide { 0% { transform: translateX(-110%); } 100% { transform: translateX(230%); } }
+    /* 主题脚本异常（如 imi.settings 损坏）时 html 上没有 data-theme：按系统浅色兜底，
+       避免浅色系统下先用深色底再跳成浅色界面。 */
+    @media (prefers-color-scheme: light) {
+      html:not([data-theme]), html:not([data-theme]) #boot-splash { background-color: #f7f7f7; background-color: oklch(97.02% 0 0); }
+      html:not([data-theme]) #boot-splash { color: #0b0b0e; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      #boot-splash .bs-mark, #boot-splash .bs-ring, #boot-splash .bs-bar i { animation: none; }
+    }
+  </style>
 </head>
 <body>
   <div id="root"></div>
+  <!-- 启动屏内容沿用 favicon 的圆环标记（64x64 视框，几何与 data: svg 一致），纯内联 SVG，
+       不发图片/字体请求。role=status + aria-live 让读屏用户也能听到「正在启动」。 -->
+  <div id="boot-splash" role="status" aria-live="polite" aria-label="正在启动 IMI-LAN">
+    <div class="bs-mark">
+      <svg class="bs-ring" viewBox="0 0 64 64" aria-hidden="true" focusable="false">
+        <circle cx="32" cy="32" r="17" fill="none" stroke="#38d39f" stroke-width="6" stroke-linecap="round" stroke-dasharray="64 43"></circle>
+      </svg>
+      <span class="bs-dot"></span>
+    </div>
+    <div class="bs-title">IMI-LAN</div>
+    <div class="bs-sub">正在连接本机引擎…</div>
+    <div class="bs-bar"><i></i></div>
+  </div>
   <script type="module" src="/src/main.jsx"></script>
+  <script>
+  // 启动屏淡出：React 首次提交（含 ErrorBoundary 兜底）后 #root 才有子节点，那时才把
+  // html.boot-done 加上。经典脚本 + var/function 的保守写法，Electron、Android WebView
+  // 与浏览器都能跑；淡出后断开 observer，绝不删除 DOM 节点（避免影响无障碍朗读）。
+  (function () {
+    var doc = document;
+    var root = doc.getElementById('root');
+    var html = doc.documentElement;
+    var observer = null;
+    var timer = null;
+    var done = false;
+    function finish() {
+      if (done) return;
+      done = true;
+      if (html) html.classList.add('boot-done');
+      if (observer) { observer.disconnect(); observer = null; }
+      if (timer) { clearTimeout(timer); timer = null; }
+    }
+    // 8s 兜底：即使脚本异常或 React 永远没挂载，启动屏也会淡出（pointer-events:none 后不挡操作）
+    timer = setTimeout(finish, 8000);
+    if (root && typeof MutationObserver === 'function') {
+      observer = new MutationObserver(function () {
+        if (root.childElementCount > 0) finish();
+      });
+      observer.observe(root, { childList: true });
+      if (root.childElementCount > 0) finish();
+    }
+  })();
+  </script>
 </body>
 </html>

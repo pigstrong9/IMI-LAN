@@ -272,7 +272,11 @@ export default VideoStreamElement;
  * Platform-aware mode picker, extracted from makePlayer:
  * shell WebViews (Android) must skip WebRTC (tablet MSE-channel issue), so
  * they start at MSE with MJPEG fallback. isTauri is vestigial — see platform.js.
+ * forceMse is the experimental desktop/browser switch (settings.forceMse):
+ * when on, skip WebRTC entirely and use the same 'mse,mjpeg' chain as the
+ * Android shell, so first-frame latency can be compared without the ~1.8s
+ * first RTCPeerConnection construction. Defaults to off.
  */
-export function pickPlayerMode({ isTauri = false, hasShell = false } = {}) {
-  return (isTauri || hasShell) ? 'mse,mjpeg' : 'webrtc,mse,mjpeg';
+export function pickPlayerMode({ isTauri = false, hasShell = false, forceMse = false } = {}) {
+  return (isTauri || hasShell || forceMse) ? 'mse,mjpeg' : 'webrtc,mse,mjpeg';
 }
