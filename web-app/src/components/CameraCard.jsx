@@ -315,6 +315,25 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
     unregisterCardVideo(camera.name, v);
   }, [camera.name]);
 
+  // Keep the cached cover close to the live picture: sample while playing and
+  // on pagehide, so a reload (or a later reconnect) shows the *final* frame
+  // rather than the frozen frame from when the stream first became ready.
+  useEffect(() => {
+    if (!ready || paused || demo) return undefined;
+    const capture = () => {
+      const v = playerRef.current?.video;
+      if (v && v.videoWidth) {
+        try { rememberStill(camera.name, v); } catch { /* noop */ }
+      }
+    };
+    const timer = setInterval(capture, 4000);
+    window.addEventListener('pagehide', capture);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('pagehide', capture);
+    };
+  }, [ready, paused, demo, camera.name]);
+
   // Pausing unmounts the player; resuming must start from "connecting", not
   // keep the previous LIVE badge.
   const prevPaused = useRef(paused);
@@ -457,6 +476,9 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
   // what the wall exists to show, so it is exempt from the `display: fill` mode
   // (previously `&& !wall` forced cover and every tile was centre-cropped).
   const containMedia = wall || state.settings.display === 'fit';
+  // Cover shown until the recreated player paints its first frame — after a
+  // reload this comes back from sessionStorage (last frame before reload).
+  const still = !ready && !paused ? getStill(camera.name) : '';
 
   return (
     <article className={`camera-card${status === 'live' ? ' live' : ''}${paused ? ' paused' : ''}`} data-name={camera.name}>
@@ -481,8 +503,8 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
               onError={handleError}
             />
           )}
-          {!ready && !paused && getStill(camera.name) && <img className="card-still" src={getStill(camera.name)} alt="" />}
-          {!ready && !paused && !getStill(camera.name) && <ScenePlaceholder variant={variant} name={displayName} />}
+          {!ready && !paused && still && <img className="card-still" src={still} alt="" />}
+          {!ready && !paused && !still && <ScenePlaceholder variant={variant} name={displayName} />}
         </div>
         {paused && (
           <div className="paused-mask">

@@ -212,6 +212,24 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
     [canTryMirror],
   );
 
+  // Keep the cached cover frame fresh while live, so a reload shows the last
+  // frame instead of a black stage (mirrors the CameraCard sampler).
+  useEffect(() => {
+    if (!live || demo || !camera?.name) return undefined;
+    const capture = () => {
+      const v = getActiveVideo();
+      if (v && v.videoWidth) {
+        try { rememberStill(camera.name, v); } catch { /* noop */ }
+      }
+    };
+    const timer = setInterval(capture, 4000);
+    window.addEventListener('pagehide', capture);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('pagehide', capture);
+    };
+  }, [live, demo, camera?.name, getActiveVideo]);
+
   const stopRecorder = useCallback(() => {
     const rec = recorderRef.current;
     if (rec && rec.state !== 'inactive') {
@@ -568,6 +586,7 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
 
   const viewerRef = useRef(null);
   useModalFocus(!miniPlayer, viewerRef);
+  const viewerStill = !live && camera ? getStill(camera.name) : '';
 
   return (
     <div ref={viewerRef} tabIndex={-1} className={`viewer${miniPlayer ? ' is-mini' : ''}${pipMode ? ' is-pip' : ''}${timelineOpen ? ' timeline-open' : ''}`} role="dialog" aria-modal={miniPlayer ? 'false' : 'true'} aria-label={`查看 ${displayName}`} data-testid="viewer">
@@ -577,8 +596,8 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
         onClick={handleSurfaceClick}
       >
         <div ref={zoomTargetRef} className="viewer-zoom-surface">
-          {!live && camera && getStill(camera.name) && (
-            <img className="viewer-still" src={getStill(camera.name)} alt="" style={{ objectFit: contain ? 'contain' : 'cover' }} />
+          {!live && camera && viewerStill && (
+            <img className="viewer-still" src={viewerStill} alt="" style={{ objectFit: contain ? 'contain' : 'cover' }} />
           )}
           {!demo && camera && canTryMirror && (
             <video
