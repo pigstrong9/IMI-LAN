@@ -1,4 +1,5 @@
 import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { whenDefinedWithTimeout } from '../lib/domReady.js';
 
 // Ensure the custom element is defined. video-stream.js imports video-rtc.js
 // itself and calls customElements.define('video-stream', ...). This module is
@@ -19,6 +20,11 @@ function appAssetVersion() {
 }
 
 let loadPromise = null;
+// 等元素注册的上限：video-stream.js onload 但 video-rtc.js 取不到/求值失败时
+// whenDefined 永不 resolve（顶层 await import 失败仍只触发 load、不触发 error）。
+// 超时后清掉 loadPromise 并 reject，让上层走既有的 onError('player-ready-failed')
+// 错误态，且下一次重试可以重新注入脚本，而不是整页刷新。
+const REGISTER_TIMEOUT_MS = 8000;
 
 // Owners of the global H.264-only flag (one entry per mounted video player).
 // video-rtc.js reads window.IMI_FORCE_H264 when negotiating codecs.
@@ -43,7 +49,15 @@ function ensureRegistered() {
       // 在顶层 await 完成前就可能触发 <script type=module> 的 load 事件，此时元素
       // 尚未注册。直接 createElement 会拿到未升级元素，el.src 变成普通属性、
       // onconnect 永不触发，画面会一直停在「连接中」。必须等 whenDefined 真正注册。
-      customElements.whenDefined('video-stream').then(resolve, reject);
+      // whenDefined 对合法名字永不 reject，且 TLA 失败时 onerror 不会触发，所以
+      // 必须带超时：失败时复位 loadPromise，后续重试才能重新注入 <script>。
+      whenDefinedWithTimeout(customElements, 'video-stream', REGISTER_TIMEOUT_MS).then(
+        resolve,
+        (err) => {
+          loadPromise = null;
+          reject(err);
+        },
+      );
     };
     script.onerror = () => {
       loadPromise = null;

@@ -302,13 +302,12 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
     unregisterCardVideo(camera.name, playerRef.current?.video);
   }, [camera.name]);
 
-  // Save the latest frame and unregister the live video handle on unmount.
+  // Unregister the live video handle on unmount. (The old "save the final frame"
+  // here was dead code: React detaches refs before passive cleanup, so
+  // playerRef.current is already null; the 4s sampler + pagehide listener below
+  // are the actual capture paths.)
   useEffect(() => () => {
-    const v = playerRef.current?.video;
-    if (v) {
-      try { rememberStill(camera.name, v); } catch { /* noop */ }
-    }
-    unregisterCardVideo(camera.name, v);
+    unregisterCardVideo(camera.name, playerRef.current?.video);
   }, [camera.name]);
 
   // Keep the cached cover close to the live picture: sample while playing and
@@ -345,6 +344,25 @@ function CameraCard({ camera, compact = false, wall = false, onOpen, onStateChan
     setCodec('');
     if (!paused) setAttempt((n) => n + 1);
   }, [paused, camera.name]);
+
+  // 运行期切换播放模式（设置里的「MSE 播放（实验）」开关）时，VideoStreamElement 会
+  // 因 mode 依赖变化重建，但 ready/status 不会自动复位 —— 旧状态会让卡片在重连的
+  // 0.5~3s 内继续显示 LIVE 徽标 + 空白舞台（骨架/封面都被 ready 挡住）。这里复位成
+  // 「连接中」，让占位/转圈重新出现，直到新播放器 onReady。
+  const playerModeRef = useRef(playerMode);
+  useEffect(() => {
+    if (playerModeRef.current === playerMode) return;
+    playerModeRef.current = playerMode;
+    unregisterCardVideo(camera.name);
+    setReady(false);
+    setStatus('connecting');
+    setSlow(false);
+    setErrorText('');
+    setHelpInfo(null);
+    setHelpOpen(false);
+    setCodec('');
+    setMode('');
+  }, [playerMode, camera.name]);
 
   // Report live state up so the sidebar/status bar reflect reality.
   useEffect(() => {

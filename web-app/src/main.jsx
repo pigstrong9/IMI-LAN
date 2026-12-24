@@ -35,9 +35,11 @@ function afterFirstPaint(fn) {
 
 afterFirstPaint(() => {
   // 浏览器与桌面 Electron 的播放器模式是 'webrtc,mse,mjpeg'，首个 PC 构造很贵，
-  // 预热能让真实播放器的构造降到 1ms；安卓壳（HAS_SHELL）与旧 Tauri（IS_TAURI）
+  // 预热能让真实播放器的构造降到 1ms（但总耗时不变、首画面不提前：只是把这次阻塞
+  // 从挂载后的冻结挪到启动屏可见期间）；安卓壳（HAS_SHELL）与旧 Tauri（IS_TAURI）
   // 走 'mse,mjpeg' 不建 PC，跳过，避免低端平板白付构造开销。
-  // 实验开关 settings.forceMse 开启时播放器同样不建 PC，预热也一并跳过。
+  // 实验开关 settings.forceMse 开启时播放器同样不建 PC，预热也一并跳过（该模式才能
+  // 真正把 PC 初始化从启动路径上去掉、提前首画面）。
   let forceMse = false;
   try {
     const s = JSON.parse(localStorage.getItem('imi.settings') || '{}');

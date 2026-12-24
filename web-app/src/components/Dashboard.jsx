@@ -463,8 +463,25 @@ export default function Dashboard() {
   // rewritten (and the mode policy follows the client that changed it last).
   const cameraNames = useMemo(() => cameras.map((c) => c.name).join('|'), [cameras]);
   const viewerOpen = viewerIndex !== null;
+  // L3-P-01: 并行拉取后 /api/config（streamUrls，未脱敏源）可能晚于首屏卡片到达，
+  // 那一轮 streamSource 取不到 src 的摄像头会被整轮跳过且依赖不再变化。这里用
+  // 「当前摄像头在 streamUrls 里的源码指纹」只重试曾缺 src 的名字；**不能**把
+  // state.streamUrls 直接进主 effect 依赖——loadConfig 每 2s 都 dispatch 新对象，
+  // 会在关闭转码的过渡窗口（streams 状态尚未刷新）里把 ffmpeg producer 又写回去。
+  const pendingSrcRef = useRef(new Set());
+  const [srcRetryTick, setSrcRetryTick] = useState(0);
+  const streamUrlSig = useMemo(
+    () => cameras.map((c) => state.streamUrls?.[c.name] || '').join('|'),
+    [cameras, state.streamUrls],
+  );
   useEffect(() => {
-    if (!transcodeActive) { transcodeCapsRef.current = {}; return; }
+    if (!pendingSrcRef.current.size) return;
+    if (!transcodeOn(state.streams)) { pendingSrcRef.current.clear(); return; }
+    pendingSrcRef.current.clear();
+    setSrcRetryTick((n) => n + 1);
+  }, [streamUrlSig, state.streams]);
+  useEffect(() => {
+    if (!transcodeActive) { transcodeCapsRef.current = {}; pendingSrcRef.current.clear(); return; }
     const names = cameraNames ? cameraNames.split('|') : [];
     const live = new Set(names);
     for (const key of Object.keys(transcodeCapsRef.current)) {
@@ -477,7 +494,8 @@ export default function Dashboard() {
         const full = transcodeFullFor(name, state.settings.layout, viewerOpen, viewerCam);
         if (transcodeCapsRef.current[name] === full) continue;
         const src = streamSource(stateRef.current, name);
-        if (!src) continue;
+        if (!src) { pendingSrcRef.current.add(name); continue; }
+        pendingSrcRef.current.delete(name);
         try {
           await putStream(name, streamSources(name, src, true, full));
           if (id !== transcodeSyncRef.current) return;
@@ -487,7 +505,7 @@ export default function Dashboard() {
       }
       if (changed && id === transcodeSyncRef.current) dispatch({ type: 'reload' });
     })();
-  }, [transcodeActive, cameraNames, state.settings.layout, viewerOpen, viewerCam, dispatch]);
+  }, [transcodeActive, cameraNames, state.settings.layout, srcRetryTick, viewerOpen, viewerCam, dispatch]);
 
   // Clear all streams (real: DELETE each).
   const doClear = useCallback(async () => {

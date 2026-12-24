@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Button, Dropdown } from '@heroui/react';
 import { useApp } from '../state/AppContext.jsx';
 import { IMI_WIN } from '../lib/platform.js';
+import { clearStills } from '../lib/stills.js';
 import { IconChevron, IconIris, IconPlus, IconLogout, LAYOUT_ICONS } from './Icons.jsx';
 import { LAYOUT_KEYS, LAYOUT_LABELS } from '../lib/layout.js';
 
@@ -31,6 +32,11 @@ export default function AppHeader({
 
   const logout = async () => {
     try { await fetch('/__imi/logout', { method: 'POST', cache: 'no-store' }); } catch { /* noop */ }
+    // 退出登录意味着换人使用本机：网关密码只保护 HTTP 入口，不保护浏览器 profile 的
+    // localStorage。清掉封面与流列表缓存，否则下一使用者首帧仍会看到上一使用者的
+    // 摄像头卡片（imi.streams seed）与最后一帧画面（imi.still:*）。
+    try { clearStills(); } catch { /* noop */ }
+    try { localStorage.removeItem('imi.streams'); } catch { /* noop */ }
     location.reload();
   };
 
