@@ -123,11 +123,16 @@ test('Viewer: 失败态停掉连接占位/慢提示并给出重试，errored 与
   assert.match(viewerSource, /if \(live \|\| errored\) return undefined;/, 'errored 后不应再启动 12s slow 计时');
 });
 
-// ---------------------------------------------------------------- L3-P-01: 转码档位 effect 依赖 streamUrls
-test('Dashboard: transcode 同步 effect 依赖包含 state.streamUrls（并行拉取后 streamUrls 晚到能补写）', () => {
-  const m = dashboardSource.match(/\}, \[transcodeActive, cameraNames, state\.settings\.layout,([^\]]*)\]\);/);
+// ---------------------------------------------------------------- L3-P-01: 转码档位 effect 缺 src 时按 streamUrls 指纹补写
+test('Dashboard: 缺 src 时记为 pending，streamUrls 指纹变化后重试一次（不直接依赖每 2s 变更的 streamUrls 对象）', () => {
+  const m = dashboardSource.match(/\}, \[transcodeActive, cameraNames, state\.settings\.layout,([^\]]*)\]\);?/);
   assert.ok(m, '未找到 transcode 同步 effect 的依赖数组');
-  assert.match(m[1], /state\.streamUrls/, '依赖数组缺少 state.streamUrls');
+  assert.match(m[1], /srcRetryTick/, '依赖数组应包含补写触发器 srcRetryTick');
+  assert.doesNotMatch(m[1], /state\.streamUrls/, '不能直接依赖 state.streamUrls（每 2s 新对象会重跑并把 ffmpeg 写回）');
+  assert.match(dashboardSource, /const pendingSrcRef = useRef\(new Set\(\)\);/);
+  assert.match(dashboardSource, /if \(!src\) \{ pendingSrcRef\.current\.add\(name\); continue; \}/, '取不到 src 时必须记录待补写');
+  assert.match(dashboardSource, /const streamUrlSig = useMemo\([\s\S]{0,240}?\[cameras, state\.streamUrls\]/, '缺 streamUrls 指纹');
+  assert.match(dashboardSource, /pendingSrcRef\.current\.clear\(\);\s*\n\s*setSrcRetryTick\(\(n\) => n \+ 1\);/, 'streamUrls 指纹变化后必须触发一次重试');
 });
 
 // ---------------------------------------------------------------- L2-05: 畸形缓存/流数据不炸渲染
