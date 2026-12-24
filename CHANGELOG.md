@@ -9,6 +9,19 @@
   后续提交 `329db0d` 已修正 manifest 并加入 tag 与版本一致性防线，但已发布 tag 未移动。此后的版本统一由 `scripts/check-versions.py` 在 `release.yml` 的 Preflight 里校验。
 - **v1.0.0 / v1.0.1**：同期的 `desktop/package.json` / `package-lock.json` 与 `fpk/manifest` 存在漏改（见版本历史审查记录）。
 
+## v2.2.3 — 2026-12-24
+
+- 首屏启动体验优化：
+  - 新增内联品牌启动屏（主题自适应，不依赖 JS/CSS bundle，React 首帧后淡出，8 秒兜底）；桌面端/浏览器在启动屏首帧后预热 WebRTC，把首个 `RTCPeerConnection` 构造约 1.8 秒的同步阻塞挪到启动屏显示期间（不提前首画面，只消除「卡片已出现但冻住」）。
+  - 首屏并行拉取：`/api/streams`、`/api`、`/api/config` 并发发起，流列表不再被引擎/配置探测阻塞；新增 `imi.streams` 本地缓存（仅结构变化时写入，清空/删除即移除），首帧先用上次列表画出卡片，随后以真实接口覆盖。
+  - 等待期占位改为主题自适应骨架 + HeroUI `Spinner` 转圈（卡片 / 状态徽标 / 全屏查看器）；失败/超时不再显示「正在连接…」，全屏查看器新增「连接失败 + 重试」错误态。
+  - 记住上次画面：在线摄像头每 4 秒及 `pagehide` 采样最后一帧（480px JPEG），封面从纯内存改为 localStorage 持久化（最多 12 路，跨刷新/应用重启保留；配额不足时回退；退出登录、删除/清空摄像头时清理）。
+- 设置 → 其他新增「MSE 播放（实验）」开关（**默认关闭**，仅桌面/浏览器显示）：开启后只用 `mse,mjpeg`、不建 WebRTC，用于对比首屏速度与延迟；部分摄像头在该模式下可能没有声音。
+- 修复部分设备（Chromium / Electron）播放器一直停在「正在连接中」不出画面：等自定义元素 `video-stream` 真正注册后再创建播放器；注册等待加 8 秒超时，失败进入错误态并可重试。
+- 修复写放大：`sameStreams` 归一化补齐 `packets`/`drops`/`bytes_send`，有流在播时不再每 2 秒重写缓存与重渲染；转码档位同步在 `/api/config` 晚到时补写一次且不会把已关闭的转码写回。
+- 其他修复：退出登录清理本机封面与 `imi.streams`（共用设备换人不残留上一使用者画面/清单）；畸形缓存行不再导致渲染崩溃；切换播放模式（MSE 开关）时复位卡片/查看器连接状态；封面清理增加 15 秒冷却期，防止已删摄像头被采样写回。
+- 版本号提升到 2.2.3（`desktop/package.json`、`desktop/package-lock.json`、`fpk/manifest`、`web-app/package.json`、`web-app/package-lock.json`、`fnpack.json`），更新落地页与徽章。
+
 ## v2.2.2 — 2026-12-22
 
 - 安全修复（飞牛应用审核整改）：默认关闭公网 IPv6 监听。
