@@ -479,7 +479,11 @@ def manifest_text(version: str, checksum: str, changelog: str) -> bytes:
     else:
         text = text.rstrip("\n") + f"\nchecksum              = {checksum}\n"
     if re.search(r"^changelog\s*=.*$", text, flags=re.M):
-        text = re.sub(r"^changelog\s*=.*$", f"changelog             = {changelog}",
+        # changelog 可含字面 `\n`（fnOS App Center 用它表达换行，见 fnpack/manifest
+        # 规范：changelog 为单行 INI 值、换行用转义而非真实换行）。re.sub 的替换串
+        # 会把 `\n` 解释成真实换行，破坏该约定；用 callable 替换值原样写入。
+        text = re.sub(r"^changelog\s*=.*$",
+                      lambda _m: f"changelog             = {changelog}",
                       text, count=1, flags=re.M)
     else:
         text = text.rstrip("\n") + f"\nchangelog             = {changelog}\n"
