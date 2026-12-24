@@ -487,7 +487,7 @@ export default function Dashboard() {
       }
       if (changed && id === transcodeSyncRef.current) dispatch({ type: 'reload' });
     })();
-  }, [transcodeActive, cameraNames, state.settings.layout, viewerOpen, viewerCam, dispatch]);
+  }, [transcodeActive, cameraNames, state.settings.layout, state.streamUrls, viewerOpen, viewerCam, dispatch]);
 
   // Clear all streams (real: DELETE each).
   const doClear = useCallback(async () => {

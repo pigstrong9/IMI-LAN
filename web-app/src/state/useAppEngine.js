@@ -4,6 +4,7 @@ import { QR_ORIGIN, wakeHelper } from '../lib/platform.js';
 import { mergeDeviceMeta } from '../lib/devices.js';
 import { stripLensSuffix, lensDisplayName, syncDualLensMeta, reconcileLensMeta } from '../lib/dualLens.js';
 import { saveMeta } from '../lib/storage.js';
+import { sameStreams, readStreamsCache, writeStreamsCache, removeStreamsCache } from '../lib/streams.js';
 import { timeoutSignal } from '../lib/utils.js';
 
 /** Reverse-lookup a stream name's device DID from its go2rtc URL or meta. */
@@ -30,51 +31,9 @@ function levelForRate(mbps) {
   return 1;
 }
 
-// /api/streams 每 2s 轮询一次，其中 bytes_recv/bytes 这类累计计数器每帧都在变；
-// 比较时把它们归一化，其余字段没变就不 dispatch，避免整个 context 消费者重渲染。
-function sameStreams(a, b) {
-  try {
-    const norm = (v) => JSON.stringify(v, (k, x) => (k === 'bytes_recv' || k === 'bytes' ? 0 : x));
-    return norm(a) === norm(b);
-  } catch {
-    return false;
-  }
-}
-
-// ---- 首屏流列表本地缓存（stale-while-revalidate）--------------------------------
-// 冷启动时 useAppEngine 首轮要等 checkEngine(≤5s) → loadConfig(≤8s) → /api/streams，
-// 期间 Dashboard 一张卡片都没有（只有深色底）。缓存只为让 React 首帧就能画出上次的卡片；
-// 它不是状态源：真实 /api/streams 一回来就覆盖（见 refreshInner），清空操作也会移除它。
-const STREAMS_CACHE_KEY = 'imi.streams'; // 与 imi.settings / imi.meta 命名保持一致
-
-/**
- * 读取上次成功拿到的流列表快照。缺失、JSON 损坏、形状不对（非 plain object）、
- * 空对象一律返回 null —— 调用方据此什么都不做。隐私模式/存储被禁用时静默降级。
- */
-function readStreamsCache() {
-  try {
-    const raw = localStorage.getItem(STREAMS_CACHE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    // 只接受 plain object：数组 / null / 原始值都视为损坏，不能派发进 state.streams
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-    // 空对象没有卡片可渲染，跳过（省掉一次无意义的 dispatch / onStreams）
-    if (!Object.keys(parsed).length) return null;
-    return parsed;
-  } catch {
-    return null;
-  }
-}
-
-/** 覆盖写入流列表快照；quota 超限或存储被禁用时静默忽略。 */
-function writeStreamsCache(streamData) {
-  try { localStorage.setItem(STREAMS_CACHE_KEY, JSON.stringify(streamData)); } catch { /* noop */ }
-}
-
-/** 清空/删除流之后移除快照，防止刷新页面时旧卡片从缓存复活。 */
-function removeStreamsCache() {
-  try { localStorage.removeItem(STREAMS_CACHE_KEY); } catch { /* noop */ }
-}
+// /api/streams 的结构比较（sameStreams）与首屏缓存（read/write/removeStreamsCache）
+// 已抽到 lib/streams.js：归一化 bytes/packets/drops 等每帧递增的计数器，并校验缓存行；
+// 供 2s 轮询 dispatch 与缓存写入门禁共用。
 
 /**
  * Engine polling + stream list + cloud nickname sync + bitrate EMA.
@@ -418,20 +377,23 @@ export function useAppEngine(onStreams) {
     window.addEventListener('imi-refresh', onRefresh);
     refresh();
     const t = setInterval(refresh, 2000);
-    // 首帧卡片：用上次 /api/streams 的快照先渲染，真实接口返回后会按 sameStreams 正常校正。
+    // 首帧卡片：用上次 /api/streams 的快照先渲染，真实接口返回后会正常校正。
     // 必须延到「本轮挂载 effect 全部跑完」之后再 seed：Dashboard 里 useAppEngine 的 effect
     // 注册在自己那两个挂载 effect 之前，后者的 `onStreams(streamsRef.current)` 拿的是首次
     // render 的 state.streams（初始 `{}`），同步 seed 会被它立刻覆盖成 0 张卡片（且引擎没起来
     // 时卡片就再也回不来）。setTimeout 0 排在挂载 effect 之后执行。
     // 只有「真实数据还没到」时才 seed：streamsLanded 为真或 state 已有流就跳过，避免旧缓存
     // 覆盖真实状态（服务端返回 `{}` 时 state 同样是 `{}`，所以不能只看 state）。
+    // 缓存只给 onStreams 画卡片，**不 dispatch 进 state.streams**：state.streams 是权威状态，
+    // 下游有会写引擎的派生 effect（Dashboard 的 transcodeActive 会把带 ffmpeg: 的流 PUT 回
+    // /api/streams）。若把缓存当权威态派发，引擎侧已删除的摄像头会被缓存"复活"并写回配置。
+    // 真实 /api/streams 到达后由 refreshInner 正常 dispatch（state 为空 → 必然写入）。
     const seedTimer = setTimeout(() => {
       if (!alive || streamsLanded) return;
       const cur = stateRef.current.streams;
       if (cur && Object.keys(cur).length) return;
       const cachedStreams = readStreamsCache();
       if (!cachedStreams) return;
-      dispatch({ type: 'streams', streams: cachedStreams });
       onStreamsRef.current?.(cachedStreams);
     }, 0);
     return () => {

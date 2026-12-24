@@ -182,3 +182,53 @@ test('forgetStills 一次清掉多个摄像头（内存 + 持久化）', () => {
     globalThis.localStorage = saved;
   }
 });
+
+// ---- 清理冷却期（墓碑）：删除/清空后，仍未卸载的卡片定时器不能把封面写回 ----
+test('forgetStill 后冷却期内 rememberStill 被拒绝（墓碑挡住过期采样），过期后可恢复采样', () => {
+  const saved = globalThis.localStorage;
+  globalThis.localStorage = makeStorage();
+  const savedNow = Date.now;
+  const base = 1_700_000_000_000;
+  Date.now = () => base;
+  try {
+    const storage = globalThis.localStorage;
+    stills.rememberStill('cam_tomb_a', VIDEO);
+    assert.ok(storage.getItem('imi.still:cam_tomb_a'));
+    stills.forgetStill('cam_tomb_a');
+    assert.equal(storage.getItem('imi.still:cam_tomb_a'), null);
+    // 未卸载卡片的 4s 采样在清理窗口内触发：不应写回
+    stills.rememberStill('cam_tomb_a', VIDEO);
+    assert.equal(stills.getStill('cam_tomb_a'), '');
+    assert.equal(storage.getItem('imi.still:cam_tomb_a'), null);
+    // 冷却期过后（同名摄像头重新添加）恢复采样
+    Date.now = () => base + 20000;
+    stills.rememberStill('cam_tomb_a', VIDEO);
+    assert.equal(stills.getStill('cam_tomb_a'), 'data:image/jpeg;base64,FRAME');
+    assert.ok(storage.getItem('imi.still:cam_tomb_a'));
+  } finally {
+    Date.now = savedNow;
+    globalThis.localStorage = saved;
+  }
+});
+
+test('clearStills 记录的冷却期覆盖内存与持久层的所有已知摄像头', () => {
+  const saved = globalThis.localStorage;
+  globalThis.localStorage = makeStorage();
+  const savedNow = Date.now;
+  const base = 1_700_000_000_000;
+  Date.now = () => base;
+  try {
+    const storage = globalThis.localStorage;
+    stills.rememberStill('cam_tomb_b', VIDEO);
+    stills.rememberStill('cam_tomb_c', VIDEO);
+    stills.clearStills();
+    stills.rememberStill('cam_tomb_b', VIDEO);
+    stills.rememberStill('cam_tomb_c', VIDEO);
+    assert.equal(storage.getItem('imi.still:cam_tomb_b'), null);
+    assert.equal(storage.getItem('imi.still:cam_tomb_c'), null);
+    assert.equal(stills.getStill('cam_tomb_b'), '');
+  } finally {
+    Date.now = savedNow;
+    globalThis.localStorage = saved;
+  }
+});

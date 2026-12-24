@@ -35,7 +35,10 @@ export function transcodeSrc(name, full = false) {
 /** True when any configured stream already carries the ffmpeg fallback. */
 export function transcodeOn(streams) {
   for (const info of Object.values(streams || {})) {
-    for (const prod of info?.producers || []) {
+    // producers 来自 /api/streams 或首屏缓存；缓存可能被外部/旧版本写坏成非数组，
+    // 直接 for..of 会在渲染期抛 TypeError → ErrorBoundary，这里做形状守卫。
+    const producers = Array.isArray(info?.producers) ? info.producers : [];
+    for (const prod of producers) {
       if (String(prod?.url || '').startsWith('ffmpeg:')) return true;
     }
   }

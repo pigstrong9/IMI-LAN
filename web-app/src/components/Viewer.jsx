@@ -59,6 +59,10 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
   const [chromeVisible, setChromeVisible] = useState(!initialChromeHidden || !!initialPtzOpen);
   const [live, setLive] = useState(demo);
   const [slow, setSlow] = useState(false);
+  // 连接失败/超时（playstatus 错误文本或播放器 onError）：与 CameraCard 的 err 对齐，
+  // 失败后停掉「正在连接…」并给重试入口，而不是让大屏无限转圈。
+  const [errored, setErrored] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [ptzOpen, setPtzOpen] = useState(!!initialPtzOpen);
   const [zoomOn, setZoomOn] = useState(false);
   const {
@@ -238,6 +242,12 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
     }
   }, []);
 
+  const retryViewer = useCallback(() => {
+    setErrored(false);
+    setSlow(false);
+    setAttempt((n) => n + 1);
+  }, []);
+
   // Clamp index or close if the camera list shrinks while viewer is open.
   useEffect(() => {
     if (!cameras.length) {
@@ -251,8 +261,21 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
   // whenever the active camera changes, and stop any active recording on switch/unmount.
   useLayoutEffect(() => {
     setLive(demo);
+    setErrored(false);
+    setAttempt(0);
     return () => { stopRecorder(); };
   }, [camera?.name, demo, stopRecorder]);
+
+  // 运行期切换播放模式（MSE 实验开关）时播放器会重建，但 live/errored/slow 仍是旧值
+  // 会让大屏停在「LIVE + 空白舞台」或残留失败态；一并复位到连接中。
+  const playerModeRef = useRef(playerMode);
+  useEffect(() => {
+    if (playerModeRef.current === playerMode) return;
+    playerModeRef.current = playerMode;
+    setLive(demo);
+    setErrored(false);
+    setSlow(false);
+  }, [playerMode, demo]);
 
   // Instant mirror of the already-playing background card stream (0ms switch).
   useLayoutEffect(() => {
@@ -422,12 +445,13 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
   }, [elementMuted, live, canTryMirror]);
 
   // Legacy viewerSlow: after 12s without a picture, say so instead of spinning.
+  // Once the stream has failed (errored) wait for the user to retry instead.
   useEffect(() => {
     setSlow(false);
-    if (live) return undefined;
+    if (live || errored) return undefined;
     const t = setTimeout(() => setSlow(true), 12000);
     return () => clearTimeout(t);
-  }, [live, index]);
+  }, [live, index, errored]);
 
   // Shell fullscreen + keep-screen on entry; restore on exit.
   // Only leave page fullscreen when this viewer opened it (F key) — wall mode
@@ -600,17 +624,23 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
           {!live && camera && viewerStill && (
             <img className="viewer-still" src={viewerStill} alt="" style={{ objectFit: contain ? 'contain' : 'cover' }} />
           )}
-          {!live && camera && !demo && viewerStill && !slow && (
+          {!live && camera && !demo && viewerStill && !slow && !errored && (
             <div className="viewer-connecting-chip" aria-hidden="true">
               <Spinner size="sm" color="current" />
               <span>正在连接…</span>
             </div>
           )}
-          {!live && camera && !demo && !viewerStill && (
+          {!live && camera && !demo && !viewerStill && !slow && !errored && (
             <div className="viewer-connecting" aria-hidden="true">
               <Spinner size="lg" color="accent" />
               <span className="viewer-connecting-name">{displayName}</span>
               <span className="viewer-connecting-hint">正在连接…</span>
+            </div>
+          )}
+          {!live && camera && !demo && errored && (
+            <div className="viewer-error" role="status">
+              <span>连接失败</span>
+              <button type="button" onClick={retryViewer}>重试</button>
             </div>
           )}
           {!demo && camera && canTryMirror && (
@@ -633,13 +663,24 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
               mode={playerMode}
               media="video,audio"
               forceH264={forceH264}
-              reloadKey={state.reloadEpoch || 0}
+              reloadKey={`${attempt}:${state.reloadEpoch || 0}`}
               muted={elementMuted}
               visibilityCheck={state.settings.keepAlive === false}
               contain={contain}
-              onStatus={() => setLive(false)}
+              onStatus={(text) => {
+                if (!text) return;
+                setLive(false);
+                setErrored(true);
+                setSlow(false);
+              }}
+              onError={() => {
+                setLive(false);
+                setErrored(true);
+                setSlow(false);
+              }}
               onReady={() => {
                 setLive(true);
+                setErrored(false);
                 const v = playerRef.current?.video;
                 if (camera?.name && v) {
                   try { rememberStill(camera.name, v); } catch { /* noop */ }
@@ -656,17 +697,19 @@ export default function Viewer({ cameras, initialIndex = 0, initialPtzOpen = fal
             <button type="button" aria-label="放大" onClick={() => zoomBy(1.25)}>+</button>
           </div>
         )}
-        {slow && !live && <div className="viewer-slow">连接较慢，正在重试…</div>}
+        {slow && !live && !errored && <div className="viewer-slow">连接较慢，正在重试…</div>}
       </div>
 
       {chromeVisible && (
         <>
           <div className="viewer-top">
             <div className="viewer-title">
-              {live ? <span className="live-pill"><i />LIVE</span> : (
+              {live ? <span className="live-pill"><i />LIVE</span> : errored ? (
+                <span className="state-pill err">失败</span>
+              ) : (
                 <span className="state-pill wait">
                   <Spinner size="sm" color="current" className="state-pill-spinner" aria-label="正在连接" />
-                  连接中
+                  {slow ? '较慢…' : '连接中'}
                 </span>
               )}
               <b>{displayName}</b>

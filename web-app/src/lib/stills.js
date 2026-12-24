@@ -17,6 +17,26 @@ const MAX_PERSISTED = 12; // persisted frames kept in localStorage
 const PREFIX = 'imi.still:';
 const store = new Map();
 
+// 删除/清空后的一小段冷却期：清理调用时卡片还挂在页面上（cameras 要等下一次
+// /api/streams 才更新，最坏是 8s 轮询超时），这期间该卡的 4s 采样定时器仍可能
+// 触发 rememberStill 把刚删掉的封面写回。墓碑按名字带过期时间（覆盖轮询窗口），
+// 同名摄像头过一会儿重新添加仍能正常采样。
+const FORGET_GUARD_MS = 15000;
+const forgotten = new Map(); // name -> 解除时间戳
+
+function markForgotten(name) {
+  if (!name) return;
+  forgotten.set(name, Date.now() + FORGET_GUARD_MS);
+}
+
+function isForgotten(name) {
+  const until = forgotten.get(name);
+  if (!until) return false;
+  if (Date.now() < until) return true;
+  forgotten.delete(name);
+  return false;
+}
+
 /**
  * Resolve the backing storage.
  * @returns {Storage|null} localStorage, or null when unavailable/blocked
@@ -134,6 +154,7 @@ function remember(name, url) {
  */
 export function rememberStill(name, video) {
   if (!name || !video || !video.videoWidth) return;
+  if (isForgotten(name)) return; // 刚被删除/清空：忽略仍在途的过期采样写回
   const canvas = document.createElement('canvas');
   const scale = Math.min(1, 480 / video.videoWidth);
   canvas.width = Math.round(video.videoWidth * scale);
@@ -172,6 +193,14 @@ export function getStill(name) {
 
 /** Drop every cached and persisted frame. */
 export function clearStills() {
+  // Collect every known name (memory + persisted) before wiping so a timer that
+  // fires while the card is still unmounting cannot write a cover back.
+  const names = new Set(store.keys());
+  const storage = getStorage();
+  if (storage) {
+    for (const k of persistedKeys(storage)) names.add(k.slice(PREFIX.length));
+  }
+  for (const name of names) markForgotten(name);
   store.clear();
   dropAllPersisted();
 }
@@ -181,6 +210,7 @@ export function clearStills() {
  * @param {string} name
  */
 export function forgetStill(name) {
+  markForgotten(name);
   store.delete(name);
   dropPersisted(name);
 }
@@ -191,6 +221,7 @@ export function forgetStill(name) {
  */
 export function forgetStills(names) {
   for (const name of names || []) {
+    markForgotten(name);
     store.delete(name);
     dropPersisted(name);
   }
