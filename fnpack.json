@@ -215,10 +215,14 @@
           "changelog": "新增多设备共享摄像头排序：飞牛网关模式下，在手机/平板/电脑调整的摄像头顺序自动同步，其他设备打开即用同一顺序；新增「中国香港」账号区域（登录、设备与云端事件统一走新加坡小米云）；飞牛应用新增 ARM64 架构支持（x86 与 ARM64 双包）；优化排序同步稳定性与失败提示，兼容中文/自定义摄像头名称。",
           "packages": {
             "x86": {
-              "download_url": "https://github.com/{pigstrong9}/IMI-LAN/releases/download/v2.2.4/imi-lan_2.2.4_x86.fpk"
+              "download_url": "https://github.com/pigstrong9/IMI-LAN/releases/download/v2.2.4/imi-lan_2.2.4_x86.fpk",
+              "sha256": "aa5943a69d8f61b61e0bc6e08dec63952c6703082305c5329abb9318e9baf060",
+              "size": 75973998
             },
             "arm": {
-              "download_url": "https://github.com/{pigstrong9}/IMI-LAN/releases/download/v2.2.4/imi-lan_2.2.4_arm.fpk"
+              "download_url": "https://github.com/pigstrong9/IMI-LAN/releases/download/v2.2.4/imi-lan_2.2.4_arm.fpk",
+              "sha256": "e985f6006e467e481b218da7fdc99ea540294c2d316fec57428f3cfe3fb56279",
+              "size": 70675125
             }
           }
         }

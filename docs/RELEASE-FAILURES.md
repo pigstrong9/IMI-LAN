@@ -111,6 +111,37 @@ git tag -f v2.2.1 -m "IMI-LAN 2.2.1" && git push --force origin v2.2.1
 **预防**
 - 版本号改动清单必须包含「重建 web/ 并提交」；bump 后跑全量 `python scripts/preflight-local.py`（不要 `--quick`）。
 
+### F5 · 版本 bump 脚本写出 CRLF 后立刻构建，提交前又转回 LF 导致缓存戳不一致（2026-12-25，2.2.4）
+
+**现象**
+release.yml 的 `Web verify (gate)` 失败：已提交的 `web/` 与现场 `build:release` 不一致，差异仅 `web/index.html` 的 `?v=`（`48ca66863715` vs 现场重建值）。随后按 LF 工作区重建得到 `a8d11fed54b0`，PR 的 Web verify 通过。
+
+**根因**
+`?v=` 由源码内容哈希（含 `web-app/package.json` 字节）计算。在 Windows 上用 Python `json.dumps` 回写 `package.json` 时默认换行是 CRLF，紧接执行的 `build:release` 读到 CRLF 的 `package.json`，算出的戳与 Linux CI（LF checkout）不同；之后提交前才把行尾规范化为 LF。虽然与 F4 同属「web 与现场构建不一致」，但这次是**重建时机在行尾规范化之前**，不是漏重建。
+
+**为什么本地没发现**
+本地构建与本地比对都基于同一份 CRLF 的 `package.json`，自洽；日常 PR CI 不比对「已提交 web/ == 现场构建」，只有 release.yml 的 verify 门禁检查。
+
+**修法**
+```bash
+# 先把所有改动文本文件（尤其 package*.json）规范化为 LF，再构建
+python - <<'PY'
+import subprocess, pathlib
+for f in subprocess.check_output(["git","diff","--name-only"], text=True).split():
+    p = pathlib.Path(f)
+    if p.is_file() and b"\r\n" in p.read_bytes():
+        p.write_bytes(p.read_bytes().replace(b"\r\n", b"\n"))
+PY
+cd web-app && npm run build:release && cd ..
+git add web/ && git commit -m "fix(web): 重建 <版本> 的 web/index.html 资源指纹"
+```
+合入 main 后把 tag 移到最新 main（`gh release delete vX.Y.Z --yes --cleanup-tag` 再 `gh release create ... --target main`）重新触发 release.yml。
+
+**预防**
+- 任何写 JSON/文本的版本 bump 脚本都用 `newline="\n"` 或在 bump 之后、build 之前统一做 LF 规范化。
+- 预检 `preflight-local.py` 目前只对固定 8 个文件做 F1 行尾检查，`web-app/package.json` 在列而 `desktop/package.json` 不在；执行全量预检（F2 两次构建 + git status 比对）可在本地暴露，但当前脚本未覆盖所有参与哈希的文件。
+- 经验：先在提交后的干净工作树（CI 等价）下 `npm run build:release` 再核对 `git status -- web/`，不要边改版本脚本边构建。
+
 ---
 
 ## 高发风险点（尚未造成失败，但容易踩）
