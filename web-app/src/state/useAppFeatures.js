@@ -4,7 +4,7 @@ import { checkUpdate } from '../lib/update.js';
 import { HAS_NATIVE_UPDATE, nativeCheck } from '../lib/nativeUpdate.js';
 import { detectGatewayMode, gatewayCapability } from '../lib/api.js';
 import { fetchServerCameraOrder, putServerCameraOrder, resolveCameraOrder } from '../lib/preferences.js';
-import { IS_PHONE, HAS_SHELL, holdLandscape } from '../lib/platform.js';
+import { IS_PHONE, HAS_SHELL, FORCE_WALL, holdLandscape } from '../lib/platform.js';
 
 const BACKGROUND_IDLE_MS = 2 * 60 * 1000;
 const HIDDEN_GRACE_MS = 4000;
@@ -125,10 +125,18 @@ export function useSwipeSwitch({ enabled, onStep, containerRef }) {
 
 /** Wall mode (full-grid fullscreen) with Esc-to-exit and native fullscreen sync. */
 export function useWallMode() {
-  const [wall, setWall] = useState(false);
+  // `?wall=1` starts already open. Fullscreen is NOT requested here: browsers
+  // reject requestFullscreen() without a user gesture, and the wall layout
+  // already fills the viewport; kiosk / --start-fullscreen hides the chrome.
+  const [wall, setWall] = useState(FORCE_WALL);
+  // Unattended `?wall=1` boot (start page / kiosk) hides the exit × and cursor
+  // until the pointer or a key wakes them; phones keep the × visible because a
+  // browser tab has no Esc and no system back button.
+  const [idle, setIdle] = useState(FORCE_WALL && !IS_PHONE);
   const enteredFsRef = useRef(false);
   const enter = useCallback(() => {
     setWall(true);
+    setIdle(false);
     try { window.IMIShell?.setFullscreen?.(true); } catch {}
     // In the APK the shell owns fullscreen; the DOM request only fought with
     // WebChromeClient.onShowCustomView and left the status bar hidden on exit.
@@ -140,9 +148,24 @@ export function useWallMode() {
   const exit = useCallback(() => {
     enteredFsRef.current = false;
     setWall(false);
+    setIdle(false);
     try { window.IMIShell?.setFullscreen?.(false); } catch {}
     if (!HAS_SHELL && document.fullscreenElement) document.exitFullscreen().catch(() => {});
   }, []);
+  useEffect(() => {
+    if (!wall || !idle) return undefined;
+    const wake = () => setIdle(false);
+    window.addEventListener('mousemove', wake, { passive: true });
+    window.addEventListener('pointerdown', wake, { passive: true });
+    window.addEventListener('touchstart', wake, { passive: true });
+    window.addEventListener('keydown', wake);
+    return () => {
+      window.removeEventListener('mousemove', wake);
+      window.removeEventListener('pointerdown', wake);
+      window.removeEventListener('touchstart', wake);
+      window.removeEventListener('keydown', wake);
+    };
+  }, [wall, idle]);
   useEffect(() => {
     const onKey = (e) => { if (wall && e.key === 'Escape') { e.preventDefault(); exit(); } };
     const onFsChange = () => {
@@ -163,7 +186,7 @@ export function useWallMode() {
   // Wall mode is an immersive view: landscape on phones, portrait on exit.
   useEffect(() => (wall ? holdLandscape() : undefined), [wall]);
 
-  return { wall, enter, exit, toggle: () => (wall ? exit() : enter()) };
+  return { wall, idle, enter, exit, toggle: () => (wall ? exit() : enter()) };
 }
 
 /** Focus trap for modal dialogs (Tab cycles within, Esc closes). */
