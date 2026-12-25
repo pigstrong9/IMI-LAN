@@ -271,7 +271,7 @@
               <h3>多画面同屏 + 沉浸式墙模式</h3>
               <p>
                 支持 <code>1×1 / 2×2 / 3×2 / 3×3 / 全部</code> 布局，按房间一键筛选。开启左下角<strong>墙模式</strong>后无边框、无按钮满屏铺开——
-                放在电脑副屏，或让桌上的旧平板变成全天候监控墙。
+                放在电脑副屏，或让桌上的旧平板变成全天候监控墙；浏览器地址加 <code>?wall=1</code> 还能开机直达墙模式。
               </p>
               <ul class="tag-list">
                 <li>多窗口布局</li>
@@ -755,6 +755,14 @@
               <p>用<strong>同一个安卓 APK</strong>（arm64）侧载到 Android TV 或电视盒子即可，安装包里已声明 leanback 启动入口，电视桌面会显示应用图标。</p>
               <p>系统识别为电视且没有触摸屏时，界面自动切成 <strong>10-foot TV 模式</strong>：<kbd>方向键</kbd> 按屏幕位置就近移动焦点，<kbd>OK</kbd> 确认，<kbd>返回</kbd> 退出；单画面查看时方向键用于选按钮而不是切台，输入框里左右键照常编辑、上下键可以离开，不会被焦点锁死。</p>
               <p>触屏设备（部分平板会误报 leanback）不会被套上 TV 皮肤；想在这类设备或电脑浏览器上预览 TV 界面，可在地址后加 <code>?tv=1</code> 强制开启。</p>
+            </div>
+          </details>
+
+          <details class="qa reveal">
+            <summary>想让浏览器开机直接进墙模式？</summary>
+            <div class="qa-body">
+              <p>在地址后加 <code>?wall=1</code>（例：<code>http://&lt;飞牛 IP&gt;:1984/?wall=1</code>），页面加载后直接跳过首页进入墙模式，适合设为浏览器启动页 / 开机自启页。按 <kbd>Esc</kbd> 或点击右上角 × 可临时退出，刷新后会再次进入。</p>
+              <p>注意：浏览器不允许网页在无用户点击时自动请求全屏，若要去掉地址栏请用 kiosk 方式启动浏览器（Chrome / Edge 快捷方式加 <code>--kiosk</code> 或 <code>--start-fullscreen</code>）；飞牛版需先登录过（登录状态保持 30 天）；墙模式显示哪些摄像头沿用当前「房间 / 窗口布局」设置，想一次看全部请把布局设为「全部」。</p>
             </div>
           </details>
 

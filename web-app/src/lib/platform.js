@@ -2,6 +2,7 @@
 // These flags decide player mode, QR helper origin, fullscreen API and window chrome.
 import { timeoutSignal } from './utils.js';
 import { resolveTvMode } from './tvMode.js';
+import { resolveWallMode } from './wallMode.js';
 
 const params = new URLSearchParams(location.search);
 
@@ -46,6 +47,11 @@ export const IS_TV = resolveTvMode({
   maxTouchPoints: navigator.maxTouchPoints || 0,
 });
 if (IS_TV) document.body.classList.add('is-tv');
+
+// `?wall=1` boots directly into wall mode (browser start page / kiosk). Wall
+// state is not persisted, so the parameter is the only way to skip the
+// dashboard; exiting with Esc / × only lasts until the next reload.
+export const FORCE_WALL = resolveWallMode(location.search);
 
 // The APK root view already pads for the status bar / nav bar, so the page must
 // not add safe-area insets on top of that (it double-counted on real devices).

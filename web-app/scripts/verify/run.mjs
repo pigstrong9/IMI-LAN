@@ -1258,6 +1258,61 @@ async function s_dead_controls() {
   await closeDialog();
 }
 
+async function s_wall() {
+  await seed({ layout: '2x2' });
+  await js(`location.href = location.pathname + '?wall=1'`);
+  await sleep(2500);
+  const wall = await session.waitFor(`document.querySelector('.app-shell')?.classList.contains('wall')`, 8000);
+  record('?wall=1 直接进入墙模式', wall);
+
+  const chrome = await js(`({
+    header: !!document.querySelector('.app-header'),
+    sidebar: !!document.querySelector('.sidebar'),
+    status: !!document.querySelector('.status-bar'),
+    cards: document.querySelectorAll('.camera-card').length,
+  })`);
+  record('墙模式隐藏工具栏', !chrome.header && !chrome.sidebar && !chrome.status && chrome.cards > 0, JSON.stringify(chrome));
+
+  // Wall grid fills the screen with no empty slots: cells used == cameras shown.
+  const grid = await js(`(() => {
+    const g = document.querySelector('.camera-grid');
+    if (!g) return null;
+    const cols = getComputedStyle(g).gridTemplateColumns.trim().split(/\\s+/).filter(Boolean).length;
+    const cards = g.querySelectorAll('.camera-card').length;
+    return { cols, rows: Math.ceil(cards / Math.max(1, cols)), cards };
+  })()`);
+  record('墙模式按画面数自适应拼格', !!grid && grid.cols > 0 && grid.cols * grid.rows === grid.cards, JSON.stringify(grid));
+
+  // Unattended boot hides the exit × and the cursor until the pointer wakes.
+  const idle = await js(`({
+    cls: document.querySelector('.app-shell')?.classList.contains('wall-idle'),
+    cursor: getComputedStyle(document.querySelector('.app-shell')).cursor,
+    exitHidden: getComputedStyle(document.querySelector('.wall-exit')).display === 'none',
+  })`);
+  record('开机墙模式隐藏退出按钮与光标', idle.cls && idle.cursor === 'none' && idle.exitHidden, JSON.stringify(idle));
+
+  await js(`window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }))`);
+  await sleep(200);
+  const awake = await js(`({
+    cls: document.querySelector('.app-shell')?.classList.contains('wall-idle'),
+    cursor: getComputedStyle(document.querySelector('.app-shell')).cursor,
+    exitShown: getComputedStyle(document.querySelector('.wall-exit')).display !== 'none',
+  })`);
+  record('鼠标移动后恢复退出按钮与光标', !awake.cls && awake.cursor !== 'none' && awake.exitShown, JSON.stringify(awake));
+
+  await click('.wall-exit');
+  await sleep(400);
+  const exited = await js(`!document.querySelector('.app-shell')?.classList.contains('wall') && !!document.querySelector('.app-header')`);
+  record('墙模式退出回首页', exited);
+
+  // Leave the page on the plain URL so later scenarios do not inherit ?wall=1.
+  await js(`location.href = location.pathname`);
+  await sleep(1800);
+  await session.waitFor(`!!document.querySelector('.app-header')`, 8000);
+  const normal = await js(`!document.querySelector('.app-shell')?.classList.contains('wall')`);
+  record('无参数回到普通首页', normal);
+}
+
 async function s_tv() {
   await seed({ layout: '2x2' });
   await js(`location.href = location.pathname + '?tv=1'`);
@@ -1536,6 +1591,7 @@ const scenarios = [
   ['native update', s_native_update],
   ['cloud events', s_events],
   ['dead controls', s_dead_controls],
+  ['wall boot', s_wall],
   ['tv navigator', s_tv],
 ].filter(([name]) => !ONLY.length || ONLY.includes(name));
 

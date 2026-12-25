@@ -261,7 +261,7 @@ export default function Dashboard() {
     return () => window.removeEventListener('imi-native-update', pull);
   }, []);
 
-  const { wall, exit: exitWall, toggle: toggleWall } = useWallMode();
+  const { wall, idle: wallIdle, exit: exitWall, toggle: toggleWall } = useWallMode();
   const phone = usePhoneLayout();
   // Phones ignore the stored window layout entirely: every camera is listed and
   // wall mode derives its grid from the camera count (no empty slots).
@@ -922,7 +922,7 @@ export default function Dashboard() {
     // 真机反馈过「进了墙模式还是横屏桌面界面」——那份安装包里的 app.js 比
     // style.css 新（有 wall-exit 按钮但卡栏/侧栏还在），只靠样式表取胜就会被
     // 旧 CSS 拖回去。不渲染 + 内联 grid 列数，不依赖任何样式表版本。
-    <div className={`app-shell${wall ? ' wall' : ''}${state.settings.pinCardControls === false ? ' no-pin' : ''}${state.settings.sidebarCollapsed && !wall ? ' sidebar-collapsed' : ''}`}>
+    <div className={`app-shell${wall ? ' wall' : ''}${wallIdle ? ' wall-idle' : ''}${state.settings.pinCardControls === false ? ' no-pin' : ''}${state.settings.sidebarCollapsed && !wall ? ' sidebar-collapsed' : ''}`}>
       {!wall && (
         <AppHeader
           title={headerTitle}

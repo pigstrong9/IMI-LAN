@@ -623,6 +623,11 @@ body.is-electron .viewer { -webkit-app-region: no-drag; }
 }
 .wall-exit:active { background: rgba(40,40,46,.75); }
 
+/* `?wall=1` unattended boot: hide the exit × and the cursor until the pointer
+   or a key wakes them (phones keep the × visible — see useWallMode). */
+.app-shell.wall-idle { cursor: none; }
+.app-shell.wall-idle .wall-exit { display: none; }
+
 /* The header room trigger and its menu are navigation, not form controls:
    the browser focus ring reads as a stray blue box on touch. */
 .room-trigger:focus, .room-trigger:focus-visible, .room-trigger[data-focus-visible] {
