@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Switch } from '@heroui/react';
 import { useApp } from '../state/AppContext.jsx';
 import { formatBytes } from '../lib/storage.js';
+import { recordingPatch } from '../lib/recordingPatch.js';
 import {
   fetchRecordingSettings,
   fetchRecordingStatus,
@@ -39,22 +40,6 @@ function Seg({ value, options, onChange, label, disabled = false }) {
 
 function lastSeg(p) {
   return String(p || '').split(/[\\/]/).filter(Boolean).pop() || p || '';
-}
-
-// 把已知的米家设备名随设置一起上报；网关首次拿到 Label 后会固定成中文录像目录名。
-function camerasWithLabels(status, meta, override) {
-  const out = {};
-  for (const c of status?.cameras || []) {
-    const label = meta?.[c.name]?.name;
-    out[c.name] = { enabled: !!c.enabled, ...(label && label !== c.name ? { label } : {}) };
-  }
-  if (override && typeof override === 'object') {
-    for (const [name, v] of Object.entries(override)) {
-      const obj = typeof v === 'object' && v ? v : { enabled: !!v };
-      out[name] = { ...(out[name] || {}), ...obj };
-    }
-  }
-  return out;
 }
 
 export default function RecordingPanel({ support, onOpenFiles }) {
@@ -115,9 +100,7 @@ export default function RecordingPanel({ support, onOpenFiles }) {
     if (busy) return;
     setBusy(true);
     try {
-      // 每次保存都顺带上报摄像头中文名，网关首次拿到后固定为中文录像目录
-      const merged = camerasWithLabels(statusRef.current, metaRef.current, patch.cameras);
-      const body = Object.keys(merged).length ? { ...patch, cameras: merged } : { ...patch };
+      const body = recordingPatch(patch, metaRef.current, statusRef.current?.audio_supported === true);
       await saveRecordingSettings(supportRef.current, body);
       toast('已保存');
       await reload(true);
@@ -255,13 +238,22 @@ export default function RecordingPanel({ support, onOpenFiles }) {
         ) : (
           <div className="settings-list">
             {status.cameras.map((c) => (
-              <div className="settings-row rec-cam-row" key={c.name}>
+              <div key={c.name}>
+              <div className="settings-row rec-cam-row">
                 <div className="rec-cam-info">
                   <b title={c.name}>{displayName(c.name)}</b>
                   <span className="rec-meta">{c.state === 'recording' ? '录制中' : c.last_error || (c.enabled ? '等待中' : '未启用')}</span>
                 </div>
                 <Toggle label={`录制 ${displayName(c.name)}`} checked={c.enabled} disabled={busy}
                   onChange={(v) => apply({ cameras: { [c.name]: { enabled: !!v, label: displayName(c.name) } } })} />
+              </div>
+              {status.audio_supported && (
+                <div className="settings-row">
+                  <span>{c.audio_warning || ({ recording: '正常录音', video_only: '仅视频降级', pending: '音轨待确认', off: '录音关闭' }[c.audio_state] || '录制声音')}</span>
+                  <Toggle label="录制声音" checked={s.cameras?.[c.name]?.audio} disabled={busy}
+                    onChange={(v) => apply({ cameras: { [c.name]: { audio: !!v } } })} />
+                </div>
+              )}
               </div>
             ))}
           </div>

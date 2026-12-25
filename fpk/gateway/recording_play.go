@@ -35,7 +35,7 @@ type playJob struct {
 
 // buildPlayArgs 构造回放转码参数：摄像头原始流多为 HEVC（常见 hev1 封装），
 // 浏览器普遍不能解码，统一用随包的 LGPL ffmpeg（libopenh264）转成 H.264 MP4。
-// 只保留视频轨（录制时本来就没录音频），宽度限制 1280 并保持偶数高度。
+// 复制文件已有的 AAC，兼容旧无声分片，宽度限制 1280 并保持偶数高度。
 func buildPlayArgs(input, output string) []string {
 	return []string{
 		"-hide_banner",
@@ -43,7 +43,7 @@ func buildPlayArgs(input, output string) []string {
 		"-nostdin",
 		"-y",
 		"-i", input,
-		"-an",
+		"-map", "0:v:0", "-map", "0:a:0?", "-c:a", "copy",
 		"-c:v", "libopenh264",
 		"-b:v", "1200k",
 		"-vf", "scale='min(1280,iw)':-2",

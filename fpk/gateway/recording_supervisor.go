@@ -42,12 +42,13 @@ type recorderDeps struct {
 	ffmpegPath string
 	rtspBase   string
 
-	startProc   func(args []string) (managedProc, error)
-	listStreams func() (map[string]string, error)
-	now         func() time.Time
-	logf        func(format string, args ...any)
-	isolation   processIsolation
-	diskFree    func(path string) (free, total uint64, err error)
+	inspectAudio func(context.Context, string, string) (string, string)
+	startProc    func(args []string) (managedProc, error)
+	listStreams  func() (map[string]string, error)
+	now          func() time.Time
+	logf         func(format string, args ...any)
+	isolation    processIsolation
+	diskFree     func(path string) (free, total uint64, err error)
 
 	stopGrace     time.Duration
 	stableAfter   time.Duration
@@ -61,6 +62,9 @@ type recorderDeps struct {
 }
 
 func (d *recorderDeps) withDefaults() {
+	if d.inspectAudio == nil {
+		d.inspectAudio = inspectAudio
+	}
 	if d.now == nil {
 		d.now = time.Now
 	}
@@ -109,18 +113,21 @@ func (d *recorderDeps) withDefaults() {
 }
 
 type cameraStatus struct {
-	Name       string    `json:"name"`
-	Enabled    bool      `json:"enabled"`
-	Label      string    `json:"label,omitempty"`
-	Folder     string    `json:"folder,omitempty"`
-	State      string    `json:"state"`
-	Since      time.Time `json:"since"`
-	LastError  string    `json:"last_error"`
-	Restarts   int       `json:"restarts"`
-	ActiveFile string    `json:"active_file"`
+	AudioState   string    `json:"audio_state"`
+	AudioWarning string    `json:"audio_warning,omitempty"`
+	Name         string    `json:"name"`
+	Enabled      bool      `json:"enabled"`
+	Label        string    `json:"label,omitempty"`
+	Folder       string    `json:"folder,omitempty"`
+	State        string    `json:"state"`
+	Since        time.Time `json:"since"`
+	LastError    string    `json:"last_error"`
+	Restarts     int       `json:"restarts"`
+	ActiveFile   string    `json:"active_file"`
 }
 
 type cameraRuntime struct {
+	audio     audioRuntime
 	name      string
 	state     string
 	since     time.Time
@@ -469,6 +476,9 @@ func (m *recordingManager) requestStopLocked(rt *cameraRuntime) {
 	if rt.proc == nil || rt.stopRequested {
 		return
 	}
+	if rt.audio.cancel != nil {
+		rt.audio.reset()
+	}
 	rt.stopRequested = true
 	p := rt.proc
 	go func() { _ = p.Terminate(m.deps.stopGrace) }()
@@ -485,6 +495,7 @@ func (m *recordingManager) reconcileOneLocked(rt *cameraRuntime) {
 			return
 		}
 		needRestart := rt.restartWanted ||
+			rt.audio.requested != m.settings.Cameras[rt.name].Audio ||
 			rt.runningDir != m.effectiveDir ||
 			rt.runningFolder != m.settings.folderFor(rt.name) ||
 			rt.runningSegs != m.settings.SegmentSecs
@@ -496,10 +507,14 @@ func (m *recordingManager) reconcileOneLocked(rt *cameraRuntime) {
 			m.requestStopLocked(rt)
 			return
 		}
+		m.retryAudio(rt, now)
 		m.setStateLocked(rt, stateRecording)
 		return
 	}
 	// no running proc
+	if !desired || !m.settings.Cameras[rt.name].Audio {
+		rt.audio.reset()
+	}
 	if !desired {
 		m.cancelTimerLocked(rt)
 		rt.backoffIdx = 0
@@ -529,7 +544,9 @@ func (m *recordingManager) reconcileOneLocked(rt *cameraRuntime) {
 		m.setStateLocked(rt, stateBackoff)
 		return
 	}
-	m.startProcLocked(rt, now)
+	if m.audioReady(rt) {
+		m.startProcLocked(rt, now)
+	}
 }
 
 func (m *recordingManager) startProcLocked(rt *cameraRuntime, now time.Time) {
@@ -549,7 +566,8 @@ func (m *recordingManager) startProcLocked(rt *cameraRuntime, now time.Time) {
 		return
 	}
 	rtspURL := buildStreamRTSPURL(m.deps.rtspBase, rt.name)
-	args := buildSegmentArgs(m.deps.ffmpegPath, rtspURL, folder, m.effectiveDir, m.settings.SegmentSecs)
+	rt.audio.requested = m.settings.Cameras[rt.name].Audio
+	args := segmentArgs(rtspURL, folder, m.effectiveDir, m.settings.SegmentSecs, rt.audio.mode)
 	p, err := m.deps.startProc(args)
 	if err != nil {
 		rt.restarts++
@@ -606,11 +624,25 @@ func (m *recordingManager) onProcExitLocked(ev procExitEvent) {
 		return
 	}
 	if wasStopping {
+		if rt.audio.switching {
+			rt.audio.switching = false
+		} else {
+			rt.audio.reset()
+		}
 		m.deps.logf("[recording] %s 已停止（gen=%d）", rt.name, ev.gen)
 		m.reconcileOneLocked(rt)
 		return
 	}
 	rt.restarts++
+	failedAudio := rt.audio.mode != "" && audioFailure.MatchString(ev.tail+" "+fmt.Sprint(ev.err))
+	delay := rt.audio.delay
+	rt.audio.reset()
+	if failedAudio {
+		rt.audio.ready = true
+		rt.audio.warning = "录音异常，暂时仅录视频"
+		rt.audio.delay = delay
+		rt.audio.deferRetry(now)
+	}
 	msg := describeFFmpegExit(ev.err, ev.tail)
 	rt.lastError = truncateText(redactRecordingText(msg), 300)
 	m.deps.logf("[recording] %s ffmpeg 异常退出：%s", rt.name, rt.lastError)
@@ -835,7 +867,9 @@ func (m *recordingManager) snapshotLocked() ([]cameraStatus, int64, bool) {
 		if m.effectiveDir != "" && (rt.proc != nil || state == stateRecording) {
 			active = detectActiveSegmentFile(filepath.Join(m.effectiveDir, m.settings.folderFor(name)), now, m.settings.SegmentSecs)
 		}
+		audioState, warning := rt.audioStatus(cs.Audio, now)
 		out = append(out, cameraStatus{
+			AudioState: audioState, AudioWarning: warning,
 			Name:       name,
 			Enabled:    cs.Enabled,
 			Label:      cs.Label,
@@ -872,6 +906,9 @@ func (m *recordingManager) statusDetails() (dir, dirLabel, dirError string, dirW
 
 func (m *recordingManager) shutdownLocked() {
 	m.shuttingDown = true
+	for _, rt := range m.cams {
+		rt.audio.reset()
+	}
 	var wg sync.WaitGroup
 	procs := make([]managedProc, 0, len(m.cams))
 	for _, rt := range m.cams {
@@ -947,6 +984,7 @@ func detectActiveSegmentFile(camDir string, now time.Time, segmentSecs int) stri
 // ---------- default production helpers ----------
 
 type execManagedProc struct {
+	*audioMeter
 	cmd    *exec.Cmd
 	tail   *tailBuffer
 	exited chan struct{}
@@ -1011,8 +1049,8 @@ func defaultStartProc(ffmpegPath string, isolation processIsolation, logf func(s
 		cmd := exec.Command(ffmpegPath, args...)
 		configureChildProcess(cmd)
 		tail := &tailBuffer{max: 2048}
-		cmd.Stdout = tail
-		cmd.Stderr = tail
+		meter := &audioMeter{tail: tail}
+		cmd.Stderr = meter
 		if err := cmd.Start(); err != nil {
 			return nil, err
 		}
@@ -1021,7 +1059,7 @@ func defaultStartProc(ffmpegPath string, isolation processIsolation, logf func(s
 				logf("[recording] 将 ffmpeg(pid=%d) 加入进程隔离失败：%v", cmd.Process.Pid, err)
 			}
 		}
-		p := &execManagedProc{cmd: cmd, tail: tail, exited: make(chan struct{})}
+		p := &execManagedProc{audioMeter: meter, cmd: cmd, tail: tail, exited: make(chan struct{})}
 		go func() {
 			p.err = cmd.Wait()
 			close(p.exited)
