@@ -46,6 +46,7 @@ PATCH_ORDER=(
   miss-read-timeout
   api-concurrency
   webrtc-ipv4-default
+  xiaomi-hk-region
 )
 patch_marker() {
   case "$1" in
@@ -63,6 +64,7 @@ patch_marker() {
     miss-read-timeout)  echo 'IMI-LAN miss-read-timeout:' ;;
     api-concurrency)    echo 'info := make(map[string]any, len(app.Info))' ;;
     webrtc-ipv4-default) echo 'os.Getenv("IMI_ALLOW_IPV6")' ;;
+    xiaomi-hk-region)   echo 'IMI-LAN: 中国香港账号归属新加坡小米云' ;;
     *) echo '' ;;
   esac
 }

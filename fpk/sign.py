@@ -12,7 +12,7 @@
     --key C:/Users/pigstrong/.fnos-signing/developer.key \
     --cert C:/Users/pigstrong/.fnos-signing/developer.crt
 
-默认读取 fpk/dist/imi-lan_<manifest版本>_x86.fpk，
+默认读取 fpk/dist/imi-lan_<manifest版本>_<arch>.fpk（--arch 默认 x86），
 输出覆盖同名的 .fpk（原包备份为 .unsigned.bak）。
 """
 
@@ -76,6 +76,8 @@ def main() -> None:
     ap.add_argument("--key", required=True, help="Developer private key (developer.key)")
     ap.add_argument("--cert", required=True, help="Platform-issued certificate (developer.crt)")
     ap.add_argument("--version", default=None, help="Override package version")
+    ap.add_argument("--arch", choices=("x86", "arm"), default="x86",
+                    help="fnOS package architecture (default: x86)")
     ap.add_argument("--fnpack", default=None, help="Path to fnpack 1.3.4+ executable")
     args = ap.parse_args()
 
@@ -97,7 +99,7 @@ def main() -> None:
         die("cannot read version from manifest")
     version = args.version or m.group(1)
 
-    src = DIST / f"imi-lan_{version}_x86.fpk"
+    src = DIST / f"imi-lan_{version}_{args.arch}.fpk"
     if not src.is_file():
         die(f"unsigned package not found: {src}")
 

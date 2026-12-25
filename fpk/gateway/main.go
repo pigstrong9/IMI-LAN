@@ -670,6 +670,7 @@ func main() {
 		recordingConfig   = flag.String("recording-config", "", "recording settings JSON path; enables /recording API when non-empty")
 		recordingDir      = flag.String("recording-dir", "", "fallback recording dir (used when no share/authorized dir is provided)")
 		recordingAllowAny = flag.Bool("recording-allow-any-dir", false, "allow any writable recording dir (desktop mode)")
+		uiPreferencesPath = flag.String("ui-preferences-config", "", "shared UI preferences JSON path (defaults to ui-settings.json next to -config)")
 	)
 	var recordingCandidates stringListFlag
 	flag.Var(&recordingCandidates, "recording-candidate", "extra recording directory candidate (repeatable)")
@@ -720,6 +721,16 @@ func main() {
 		recSvc = svc
 	}
 
+	// 共享 UI 偏好（摄像头顺序）：有 -config 的网关自动启用，默认落在配置同目录。
+	uiPrefsPath := *uiPreferencesPath
+	if uiPrefsPath == "" && *configPath != "" {
+		uiPrefsPath = filepath.Join(filepath.Dir(*configPath), "ui-settings.json")
+	}
+	var uiPrefs *uiPreferencesService
+	if uiPrefsPath != "" {
+		uiPrefs = newUIPreferencesService(uiPrefsPath)
+	}
+
 	go2rtcProxy := newProxy(*go2rtcAddr, *go2rtcUser, *go2rtcPass, 0)
 	streamProxy := newProxy(*go2rtcAddr, *go2rtcUser, *go2rtcPass, -1)
 	// 流路径里有 /api/ws：直连的跨站握手在转发前就被挡掉（wsOriginGuard）。
@@ -751,6 +762,9 @@ func main() {
 	if recSvc != nil {
 		recSvc.register(mux)
 	}
+	if uiPrefs != nil {
+		uiPrefs.register(mux)
+	}
 	mux.HandleFunc("/__imi/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		_ = json.NewEncoder(w).Encode(map[string]any{
@@ -759,6 +773,8 @@ func main() {
 			"auth": !*noAuth,
 			// 前端据此判断是否显示录像入口
 			"recording": recSvc != nil,
+			// 前端据此判断是否启用服务端共享摄像头顺序
+			"preferences": uiPrefs != nil,
 			// 应用版本：fnOS / 浏览器没有 ?appVer 和安卓 UA，靠这里自报才能比对更新
 			"version": version,
 		})

@@ -11,7 +11,8 @@
       "display_name": "IMI-LAN",
       "desc": "IMI-LAN 是一款面向小米/米家摄像头的局域网监控应用，通过局域网直连摄像头，让你摆脱传统云端中转的限制，享受更低延迟、更流畅的实时画面。\n\n无需安装额外客户端，只需通过浏览器，即可在手机、平板、电脑和电视上随时查看家中的摄像头画面。\n\n支持多摄像头同时监控、实时音视频播放、画质切换、云台控制、截图与录像等功能，并提供灵活的多画面布局，轻松打造属于自己的家庭监控中心。\n\n让闲置的飞牛 NAS 成为家庭监控中心，让米家摄像头真正融入你的本地网络。",
       "platform": [
-        "x86"
+        "x86",
+        "arm"
       ],
       "categories": [
         "智能智控"
@@ -206,6 +207,18 @@
               "download_url": "https://github.com/pigstrong9/IMI-LAN/releases/download/v2.2.3/imi-lan_2.2.3_x86.fpk",
               "sha256": "25b7f7a2581a9f5492f2a1546f2de600188259db84adb4e8891c7c1c39f0bd05",
               "size": 75967030
+            }
+          }
+        },
+        "2.2.4": {
+          "updated_at": "2026-12-25T10:20:00+08:00",
+          "changelog": "新增多设备共享摄像头排序：飞牛网关模式下，在手机/平板/电脑调整的摄像头顺序自动同步，其他设备打开即用同一顺序；新增「中国香港」账号区域（登录、设备与云端事件统一走新加坡小米云）；飞牛应用新增 ARM64 架构支持（x86 与 ARM64 双包）；优化排序同步稳定性与失败提示，兼容中文/自定义摄像头名称。",
+          "packages": {
+            "x86": {
+              "download_url": "https://github.com/{pigstrong9}/IMI-LAN/releases/download/v2.2.4/imi-lan_2.2.4_x86.fpk"
+            },
+            "arm": {
+              "download_url": "https://github.com/{pigstrong9}/IMI-LAN/releases/download/v2.2.4/imi-lan_2.2.4_arm.fpk"
             }
           }
         }

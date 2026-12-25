@@ -19,6 +19,7 @@ import hashlib
 import io
 import json
 import os
+import platform
 import re
 import shutil
 import struct
@@ -35,12 +36,16 @@ GO2RTC_SHA256 = "b4b3dad1c46df3e470e12a73d02a0bfab1b7e90a6000081c17960faa4fdf8fb
 # ffmpeg 固定日期 autobuild 的 LGPL 静态构建（录像封装与可选转码兜底）。
 # 不得换成 GPL 构建；verify_ffmpeg() 会拒绝 --enable-gpl / --enable-nonfree。
 FFMPEG_VERSION = "N-130365-g34cdb7c1ee"
-FFMPEG_URL = (
-    "https://github.com/BtbN/FFmpeg-Builds/releases/download/"
-    "autobuild-2026-12-20-12-53/"
-    "ffmpeg-N-130365-g34cdb7c1ee-linux64-lgpl.tar.xz"
-)
-FFMPEG_SHA256 = "b4841a740445c833dcf8ed5238f4d878feff220601c5be820ed10d3052415f8d"
+FFMPEG_RELEASE = "autobuild-2026-12-20-12-53"
+FFMPEG_BASE_URL = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download"
+
+# fnOS 支持的两种架构：platform 值对齐 fnpack/fnDepot 的 x86 / arm。
+ARCHES = {
+    "x86": {"goarch": "amd64", "elf_machine": 62, "ffmpeg": "linux64-lgpl",
+            "ffmpeg_sha256": "b4841a740445c833dcf8ed5238f4d878feff220601c5be820ed10d3052415f8d"},
+    "arm": {"goarch": "arm64", "elf_machine": 183, "ffmpeg": "linuxarm64-lgpl",
+            "ffmpeg_sha256": "f705c01cf068043a9a624d700f9755878f62d2f7414390510a6b23412272651f"},
+}
 
 ROOT = Path(__file__).resolve().parent.parent
 FPK = ROOT / "fpk"
@@ -121,26 +126,29 @@ def extract_source(src_tar: Path) -> Path:
     return roots[0]
 
 
-def download_ffmpeg() -> Path:
+def download_ffmpeg(arch: str) -> Path:
+    spec = ARCHES[arch]
     cache = BUILD / "cache"
     cache.mkdir(parents=True, exist_ok=True)
-    target = cache / f"ffmpeg-{FFMPEG_VERSION}-linux64-lgpl.tar.xz"
-    if not target.exists() or sha256_file(target) != FFMPEG_SHA256:
-        info(f"downloading ffmpeg {FFMPEG_VERSION} (linux64-lgpl)")
+    name = f"ffmpeg-{FFMPEG_VERSION}-{spec['ffmpeg']}.tar.xz"
+    target = cache / name
+    if not target.exists() or sha256_file(target) != spec["ffmpeg_sha256"]:
+        url = f"{FFMPEG_BASE_URL}/{FFMPEG_RELEASE}/{name}"
+        info(f"downloading ffmpeg {FFMPEG_VERSION} ({spec['ffmpeg']})")
         tmp = target.with_suffix(".part")
-        with urllib.request.urlopen(FFMPEG_URL, timeout=300) as res, tmp.open("wb") as f:
+        with urllib.request.urlopen(url, timeout=300) as res, tmp.open("wb") as f:
             shutil.copyfileobj(res, f)
         got = sha256_file(tmp)
-        if got != FFMPEG_SHA256:
+        if got != spec["ffmpeg_sha256"]:
             tmp.unlink(missing_ok=True)
             die(f"ffmpeg archive sha256 mismatch: {got}")
         tmp.replace(target)
     return target
 
 
-def extract_ffmpeg(tar_path: Path) -> tuple[Path, Path]:
+def extract_ffmpeg(tar_path: Path, arch: str) -> tuple[Path, Path]:
     """从固定的 LGPL 归档中只取出 bin/ffmpeg 与 LICENSE.txt。"""
-    dest = BUILD / f"ffmpeg-{FFMPEG_VERSION}"
+    dest = BUILD / f"ffmpeg-{FFMPEG_VERSION}-{ARCHES[arch]['ffmpeg']}"
     binary = dest / "ffmpeg"
     license_file = dest / "LICENSE.txt"
     if not (binary.is_file() and license_file.is_file()):
@@ -169,21 +177,24 @@ def extract_ffmpeg(tar_path: Path) -> tuple[Path, Path]:
         if missing:
             die(f"ffmpeg archive missing: {missing}")
         binary.chmod(0o755)
-    verify_ffmpeg(binary)
+    verify_ffmpeg(binary, arch)
     return binary, license_file
 
 
-def verify_ffmpeg(path: Path) -> None:
-    """校验 x86_64 ELF、非 GPL 配置；Linux 宿主上实测所需格式/协议能力。"""
-    if elf_machine(path) != 62:
-        die(f"{path} is not x86_64")
+def verify_ffmpeg(path: Path, arch: str) -> None:
+    """校验目标架构 ELF、非 GPL 配置；宿主架构匹配时实测所需格式/协议能力。"""
+    want_machine = ARCHES[arch]["elf_machine"]
+    if elf_machine(path) != want_machine:
+        die(f"{path} is not {arch} ELF (machine={want_machine})")
     data = path.read_bytes()
     for banned in (b"--enable-gpl", b"--enable-nonfree"):
         if banned in data:
             die(f"refusing non-LGPL ffmpeg build ({banned.decode()}) in {path}")
-    if not sys.platform.startswith("linux"):
-        info(f"skip ffmpeg runtime verification on {sys.platform} "
-             f"(ELF + license config check only)")
+    host_machine = {"x86_64": 62, "amd64": 62, "aarch64": 183, "arm64": 183}.get(
+        platform.machine().lower())
+    if not sys.platform.startswith("linux") or host_machine != want_machine:
+        info(f"skip ffmpeg runtime verification for {arch} on "
+             f"{sys.platform}/{platform.machine()} (ELF + license config check only)")
         return
 
     def run(*args: str) -> str:
@@ -227,6 +238,8 @@ PATCH_ORDER = [
     "api-concurrency.patch",
     # WebRTC 默认仅监听 IPv4（公网 IPv6 默认关闭），环境变量 IMI_ALLOW_IPV6 可开启
     "webrtc-ipv4-default.patch",
+    # 中国香港账号归属新加坡小米云：引擎 GetBaseURL 与云端事件域名把 hk 归一到 sg
+    "xiaomi-hk-region.patch",
 ]
 
 
@@ -261,6 +274,7 @@ PATCH_MARKERS: dict[str, tuple[str, ...]] = {
     "miss-read-timeout.patch": ("IMI-LAN miss-read-timeout:", "timeout := 40 * time.Second"),
     "api-concurrency.patch": ("info := make(map[string]any, len(app.Info))",),
     "webrtc-ipv4-default.patch": ('os.Getenv("IMI_ALLOW_IPV6")',),
+    "xiaomi-hk-region.patch": ('IMI-LAN: 中国香港账号归属新加坡小米云',),
 }
 
 
@@ -469,9 +483,11 @@ def changelog_for_version(version: str) -> str:
     return value
 
 
-def manifest_text(version: str, checksum: str, changelog: str) -> bytes:
+def manifest_text(version: str, checksum: str, changelog: str, arch: str) -> bytes:
     text = (FPK / "manifest").read_text(encoding="utf-8")
     text = re.sub(r"^version\s*=.*$", f"version               = {version}",
+                  text, count=1, flags=re.M)
+    text = re.sub(r"^platform\s*=.*$", f"platform              = {arch}",
                   text, count=1, flags=re.M)
     if re.search(r"^checksum\s*=.*$", text, flags=re.M):
         text = re.sub(r"^checksum\s*=.*$", f"checksum              = {checksum}",
@@ -491,11 +507,11 @@ def manifest_text(version: str, checksum: str, changelog: str) -> bytes:
 
 
 def outer_entries(version: str, payload: bytes,
-                  changelog: str) -> list[tuple[str, Path, bytes | None, int]]:
+                  changelog: str, arch: str) -> list[tuple[str, Path, bytes | None, int]]:
     entries: list[tuple[str, Path, bytes | None, int]] = []
     checksum = hashlib.md5(payload).hexdigest()
     entries.append(("manifest", FPK,
-                    manifest_text(version, checksum, changelog), 0o644))
+                    manifest_text(version, checksum, changelog, arch), 0o644))
     entries.append(("app.tgz", FPK, payload, 0o644))
 
     for sub, mode in (("cmd", 0o755), ("config", 0o644), ("wizard", 0o644)):
@@ -523,8 +539,9 @@ def elf_machine(path: Path) -> int:
 
 
 def verify(fpk_path: Path, version: str, changelog: str,
-           expect_ffmpeg: bool = True) -> None:
+           expect_ffmpeg: bool = True, arch: str = "x86") -> None:
     info("verifying package")
+    want_machine = ARCHES[arch]["elf_machine"]
     with tarfile.open(fpk_path, "r:gz") as tf:
         names = set(tf.getnames())
         for need in ("manifest", "app.tgz", "cmd/main", "config/privilege",
@@ -535,6 +552,8 @@ def verify(fpk_path: Path, version: str, changelog: str,
         manifest = tf.extractfile("manifest").read().decode("utf-8")
         if f"version               = {version}" not in manifest:
             die("manifest version mismatch")
+        if f"platform              = {arch}" not in manifest:
+            die(f"manifest platform mismatch (want {arch})")
         m = re.search(r"^changelog\s*=\s*(.*?)\s*$", manifest, flags=re.M)
         if not m or m.group(1) != changelog:
             die("manifest changelog missing or mismatch "
@@ -555,8 +574,8 @@ def verify(fpk_path: Path, version: str, changelog: str,
                 die(f"missing {need} in app.tgz")
         for p in tf.getmembers():
             if p.name in ("server/go2rtc", "server/imi-gateway", "bin/ffmpeg"):
-                if elf_machine_from_member(tf, p) != 62:
-                    die(f"{p.name} is not x86_64")
+                if elf_machine_from_member(tf, p) != want_machine:
+                    die(f"{p.name} is not {arch} ELF (machine={want_machine})")
     info("verification ok")
 
 
@@ -573,6 +592,8 @@ def main() -> None:
     ap.add_argument("--go", default=os.environ.get("GO", "go"),
                     help="Go executable (default: $GO or go in PATH)")
     ap.add_argument("--version", default=None, help="override manifest version")
+    ap.add_argument("--arch", choices=sorted(ARCHES), default="x86",
+                    help="fnOS architecture: x86 (amd64, default) or arm (arm64)")
     ap.add_argument("--ffmpeg", default=None,
                     help="override Linux ffmpeg binary to bundle (default: pinned LGPL build)")
     ap.add_argument("--no-ffmpeg", action="store_true",
@@ -591,6 +612,8 @@ def main() -> None:
         die("Go not found; pass --go /path/to/go or set GO")
     info(f"using Go: {go}")
 
+    arch = args.arch
+    spec = ARCHES[arch]
     text = (FPK / "manifest").read_text(encoding="utf-8")
     version = args.version or re.search(r"^version\s*=\s*(\S+)", text, flags=re.M).group(1)
     BUILD.mkdir(parents=True, exist_ok=True)
@@ -611,17 +634,18 @@ def main() -> None:
         info(f"prepared {src}")
         return
 
-    bin_dir = BUILD / "bin"
-    bin_dir.mkdir(exist_ok=True)
+    # x86 保留旧的 fpk/.build/bin 路径（历史热部署脚本依赖），arm 放独立子目录
+    bin_dir = BUILD / "bin" if arch == "x86" else BUILD / "bin" / arch
+    bin_dir.mkdir(parents=True, exist_ok=True)
     engine = bin_dir / "go2rtc"
     gateway = bin_dir / "imi-gateway"
-    build_go(go, src, engine)
+    build_go(go, src, engine, goarch=spec["goarch"])
     # 网关自报版本：/__imi/health 的 version 字段，前端据此比对更新
-    build_go(go, FPK / "gateway", gateway,
+    build_go(go, FPK / "gateway", gateway, goarch=spec["goarch"],
              ldflags=f"-s -w -X main.version={version}")
 
-    if elf_machine(engine) != 62 or elf_machine(gateway) != 62:
-        die("compiled binary is not x86_64")
+    if elf_machine(engine) != spec["elf_machine"] or elf_machine(gateway) != spec["elf_machine"]:
+        die(f"compiled binary is not {arch} ELF (machine={spec['elf_machine']})")
 
     ffmpeg: Path | None = None
     ffmpeg_license: Path | None = None
@@ -630,9 +654,9 @@ def main() -> None:
             ffmpeg = Path(args.ffmpeg).resolve()
             if not ffmpeg.is_file():
                 die(f"ffmpeg not found: {ffmpeg}")
-            verify_ffmpeg(ffmpeg)
+            verify_ffmpeg(ffmpeg, arch)
         else:
-            ffmpeg, ffmpeg_license = extract_ffmpeg(download_ffmpeg())
+            ffmpeg, ffmpeg_license = extract_ffmpeg(download_ffmpeg(arch), arch)
     else:
         info("warning: --no-ffmpeg set; package will not include recording ffmpeg")
 
@@ -640,14 +664,14 @@ def main() -> None:
     info(f"changelog ({len(changelog)} chars): {changelog[:60]}...")
     app = stage_app(engine, gateway, ffmpeg, ffmpeg_license)
     payload = app_tgz(app)
-    entries = outer_entries(version, payload, changelog)
+    entries = outer_entries(version, payload, changelog, arch)
 
-    out = DIST / f"imi-lan_{version}_x86.fpk"
+    out = DIST / f"imi-lan_{version}_{arch}.fpk"
     write_tgz(out, entries)
     digest = sha256_file(out)
     (out.with_suffix(out.suffix + ".sha256")).write_text(
         f"{digest}  {out.name}\n", encoding="utf-8")
-    verify(out, version, changelog, expect_ffmpeg=not args.no_ffmpeg)
+    verify(out, version, changelog, expect_ffmpeg=not args.no_ffmpeg, arch=arch)
     info(f"built {out} ({out.stat().st_size / 1024 / 1024:.1f} MB)")
     info(f"sha256 {digest}")
 

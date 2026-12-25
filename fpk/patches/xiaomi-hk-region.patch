@@ -1,0 +1,26 @@
+--- a/internal/xiaomi/xiaomi.go
++++ b/internal/xiaomi/xiaomi.go
+@@ -657,6 +657,10 @@
+ const AppXiaomiHome = "xiaomiio"
+ 
+ func GetBaseURL(region string) string {
++	// IMI-LAN: 中国香港账号归属新加坡小米云（hk 仅作界面区域码）
++	if region == "hk" {
++		return "https://sg.api.io.mi.com/app"
++	}
+ 	switch region {
+ 	case "de", "i2", "in", "ru", "sg", "tw", "us":
+ 		return "https://" + region + ".api.io.mi.com/app"
+--- a/internal/xiaomi/events.go
++++ b/internal/xiaomi/events.go
+@@ -156,6 +156,10 @@
+ 	if r == "" || !smartCameraRegionRe.MatchString(r) {
+ 		return "cn"
+ 	}
++	// IMI-LAN: 中国香港账号归属新加坡小米云，云端事件域名同样走 sg
++	if r == "hk" {
++		return "sg"
++	}
+ 	return r
+ }
+ 

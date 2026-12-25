@@ -438,10 +438,14 @@ jobs:
         run: gh release upload "${GITHUB_REF_NAME}" android/dist/*.apk --clobber
 
   fpk:
-    name: fnOS fpk
+    name: fnOS fpk (${{ matrix.arch }})
     needs: [preflight, verify]
     runs-on: ubuntu-latest
     timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86, arm]
     permissions:
       contents: write
     # 签名私钥放在受保护 environment：job 启动前需要在 Actions 页面手动批准
@@ -465,7 +469,7 @@ jobs:
           chmod +x "$RUNNER_TEMP/fnpack"
 
       - name: Build fpk
-        run: python3 fpk/build.py
+        run: python3 fpk/build.py --arch ${{ matrix.arch }}
 
       - name: Sign fpk
         env:
@@ -488,6 +492,7 @@ jobs:
           openssl pkey -in "$RUNNER_TEMP/fnos/developer.key" -noout
           openssl x509 -in "$RUNNER_TEMP/fnos/developer.crt" -noout -subject -enddate
           python3 fpk/sign.py \
+            --arch "${{ matrix.arch }}" \
             --key "$RUNNER_TEMP/fnos/developer.key" \
             --cert "$RUNNER_TEMP/fnos/developer.crt" \
             --fnpack "$RUNNER_TEMP/fnpack"
@@ -496,7 +501,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          FPK=$(ls fpk/dist/imi-lan_*_x86.fpk)
+          FPK=$(ls fpk/dist/imi-lan_*_${{ matrix.arch }}.fpk)
           for entry in META-INF/signature.json META-INF/checksums.json META-INF/developer.crt; do
             tar -tzf "$FPK" | grep -qx "$entry" || {
               echo "::error::signed fpk missing $entry"
@@ -521,8 +526,8 @@ jobs:
       - name: Upload fpk artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: IMI-LAN-fnos-fpk
-          path: fpk/dist/*.fpk
+          name: IMI-LAN-fnos-fpk-${{ matrix.arch }}
+          path: fpk/dist/imi-lan_*_${{ matrix.arch }}.fpk
           if-no-files-found: error
 
       - name: Upload fpk to release
@@ -567,7 +572,7 @@ jobs:
       - name: Build Synology SPK
         # 固定 4 位构建号：同一 tag 无论重跑多少次，产物名/DSM 版本都一致，
         # gh release upload --clobber 覆盖旧资产，Release 里不会留下多份 SPK
-        # （否则 sha256sums 的 6 行断言会失败）。
+        # （否则 sha256sums 的 7 行断言会失败）。
         run: python3 synology/build.py --arch "${{ matrix.arch }}" --build-number 0001
 
       - name: Upload SPK artifact
@@ -631,7 +636,8 @@ jobs:
         run: |
           set -euo pipefail
           sha256sum IMI-LAN-*.dmg IMI-LAN-Setup-*.exe imi-lan_*.apk imi-lan_*.fpk imi-lan_*.spk > SHA256SUMS.txt
-          test "$(wc -l < SHA256SUMS.txt)" -eq 6
+          # 1 dmg + 1 exe + 1 apk + 2 fpk（x86 / arm）+ 2 spk（x86_64 / armv8）= 7
+          test "$(wc -l < SHA256SUMS.txt)" -eq 7
 
       - name: Upload SHA256SUMS.txt
         env:
