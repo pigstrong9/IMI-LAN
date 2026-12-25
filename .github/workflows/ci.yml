@@ -35,6 +35,11 @@ jobs:
         working-directory: web-app
         run: npm ci
 
+      # 单元测试在 PR 阶段就拦住回归（preferences / regions 等纯逻辑与静态接线断言）
+      - name: Unit tests
+        working-directory: web-app
+        run: npm test
+
       - name: Build release web assets
         working-directory: web-app
         run: npm run build:release

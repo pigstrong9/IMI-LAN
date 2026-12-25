@@ -465,6 +465,8 @@ function readCredentials() {
 
 const CLOUD_HOSTS = {
   cn: 'https://api.io.mi.com/app',
+  // 中国香港账号归属新加坡小米云；hk 仅作为界面区域码，端点与 sg 一致
+  hk: 'https://sg.api.io.mi.com/app',
   de: 'https://de.api.io.mi.com/app',
   i2: 'https://i2.api.io.mi.com/app',
   ru: 'https://ru.api.io.mi.com/app',

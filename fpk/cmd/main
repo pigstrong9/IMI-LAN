@@ -242,6 +242,7 @@ start_all() {
             -ffmpeg "${APP}/bin/ffmpeg" \
             -recording-config "${ETC}/recording.json" \
             -recording-dir "${VAR}/recordings" \
+            -ui-preferences-config "${ETC}/ui-settings.json" \
             >> "${VAR}/gateway.log" 2>&1 &
         echo $! > "${VAR}/gateway.pid"
         if ! wait_port "${WEB_PORT}" 20 || ! pid_alive "$(read_pid "${VAR}/gateway.pid")" "${GW_BIN}"; then

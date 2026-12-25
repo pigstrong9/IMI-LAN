@@ -118,6 +118,7 @@ def main() -> int:
     # ---- 资产归类 ---------------------------------------------------------
     assets = [
         ('imi-lan_9.9.9_x86.fpk', 1),
+        ('imi-lan_9.9.9_arm.fpk', 1),
         ('imi-lan_9.9.9-0001_x86_64.spk', 1),
         ('imi-lan_9.9.9-0001_armv8.spk', 1),
         ('IMI-LAN-Setup-9.9.9-win-x64.exe', 1),
@@ -127,8 +128,11 @@ def main() -> int:
     ]
     rows, sums, unknown = mod.classify(assets)
     keys = [r['key'] for r in rows]
-    check(keys == ['fnos', 'synology-x86_64', 'synology-armv8', 'win', 'mac', 'android'],
+    check(keys == ['fnos-x86', 'fnos-arm', 'synology-x86_64', 'synology-armv8', 'win', 'mac', 'android'],
           '各端归类顺序正确', f'got {keys}')
+    labels = [r['label'] for r in rows]
+    check('fnOS（飞牛 · x86）' in labels and 'fnOS（飞牛 · ARM64）' in labels,
+          'fnOS 双架构 fpk 分别标注 x86 / ARM64', f'got {labels}')
     check(sums is not None and sums['name'] == 'SHA256SUMS.txt', 'SHA256SUMS.txt 单独成行')
     check(not unknown, '各端齐全时无未归类产物', f'unknown={unknown}')
 

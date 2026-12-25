@@ -145,3 +145,12 @@ func TestCRLFCrlfPreserved(t *testing.T) {
 		t.Fatal("CRLF line endings were not preserved")
 	}
 }
+
+func TestHongKongRegionUsesSingaporeCloud(t *testing.T) {
+	if got := cloudHosts["hk"]; got != "https://sg.api.io.mi.com/app" {
+		t.Fatalf("cloudHosts[hk] = %q, want Singapore cloud", got)
+	}
+	if cloudHosts["hk"] != cloudHosts["sg"] {
+		t.Fatal("hk must share the sg endpoint")
+	}
+}

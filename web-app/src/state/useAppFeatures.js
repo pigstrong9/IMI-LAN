@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useApp } from './AppContext.jsx';
 import { checkUpdate } from '../lib/update.js';
 import { HAS_NATIVE_UPDATE, nativeCheck } from '../lib/nativeUpdate.js';
-import { detectGatewayMode } from '../lib/api.js';
+import { detectGatewayMode, gatewayCapability } from '../lib/api.js';
+import { fetchServerCameraOrder, putServerCameraOrder, resolveCameraOrder } from '../lib/preferences.js';
 import { IS_PHONE, HAS_SHELL, holdLandscape } from '../lib/platform.js';
 
 const BACKGROUND_IDLE_MS = 2 * 60 * 1000;
@@ -17,7 +18,7 @@ export function usePhoneLayout() {
 
 /** Background sleep + page visibility + silent update check. */
 export function useAppFeatures({ onBgSleep, onBgWake }) {
-  const { dispatch } = useApp();
+  const { stateRef, dispatch } = useApp();
   const idleTimer = useRef(0);
   const graceTimer = useRef(0);
   const sleptRef = useRef(false);
@@ -59,7 +60,28 @@ export function useAppFeatures({ onBgSleep, onBgWake }) {
     }
     let cancelled = false;
     detectGatewayMode()
-      .then((on) => { if (on && !cancelled) dispatch({ type: 'patch', patch: { gateway: true } }); })
+      .then(async (on) => {
+        if (!on || cancelled) return;
+        dispatch({ type: 'patch', patch: { gateway: true } });
+        if (!gatewayCapability('preferences')) return;
+        // 网关模式：摄像头顺序以服务端为准，所有设备共享一份；
+        // 服务端尚未配置时把本机已有顺序上报一次，避免升级后丢排序。
+        const server = await fetchServerCameraOrder();
+        if (cancelled) return;
+        const { cameraOrder, upload } = resolveCameraOrder({
+          server,
+          local: stateRef.current.settings.cameraOrder || [],
+        });
+        dispatch({ type: 'settings', patch: { cameraOrder } });
+        if (upload) {
+          // 首次上报带 only_if_unconfigured：多端并发首开时先到者生效，
+          // 后到者拿到服务端已有顺序并回填本端，避免互相覆盖/各端不一致。
+          const saved = await putServerCameraOrder(cameraOrder, { onlyIfUnconfigured: true }).catch(() => null);
+          if (!cancelled && saved && Array.isArray(saved.cameraOrder)) {
+            dispatch({ type: 'settings', patch: { cameraOrder: saved.cameraOrder } });
+          }
+        }
+      })
       .catch(() => {})
       .finally(() => {
         if (cancelled) return;
@@ -68,7 +90,7 @@ export function useAppFeatures({ onBgSleep, onBgWake }) {
         }).catch(() => {});
       });
     return () => { cancelled = true; };
-  }, [dispatch]);
+  }, [stateRef, dispatch]);
 }
 
 /** Single-window swipe-to-switch (1x1 only, touch devices). */

@@ -340,7 +340,7 @@ export default function SettingsDrawer({ onClose, onSort, onReimport, onClear, o
                 <button type="button" className="link-btn" onClick={() => copyText(state.user, toast)}>{maskUser(state.user)}</button>
               </div>
               <div className="settings-row"><span>账号区域</span>
-                <button type="button" className="link-btn" onClick={() => copyText(state.region, toast)}>{{ cn: '中国大陆', de: '欧洲', i2: '印度', ru: '俄罗斯', sg: '新加坡', us: '美国' }[state.region] || state.region}</button>
+                <button type="button" className="link-btn" onClick={() => copyText(state.region, toast)}>{{ cn: '中国大陆', hk: '中国香港', de: '欧洲', i2: '印度', ru: '俄罗斯', sg: '新加坡', us: '美国' }[state.region] || state.region}</button>
               </div>
               <div className="settings-row"><span>过滤门铃/电池设备</span>
                 <Toggle label="过滤门铃/电池设备" checked={s.hideBattery !== false}

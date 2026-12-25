@@ -14,7 +14,7 @@ import { explainAddError, explainDeviceError, copyDiagnostic, recordLoginMethod 
 import ErrorHelp from './ErrorHelp.jsx';
 
 const REGIONS = [
-  ['cn', '中国大陆'], ['de', '欧洲'], ['i2', '印度'],
+  ['cn', '中国大陆'], ['hk', '中国香港'], ['de', '欧洲'], ['i2', '印度'],
   ['ru', '俄罗斯'], ['sg', '新加坡'], ['us', '美国'],
 ];
 

@@ -28,6 +28,8 @@ import { hasAddableDevice, mergeDeviceMeta } from '../lib/devices.js';
 import { clearStills, forgetStills } from '../lib/stills.js';
 import { saveMeta } from '../lib/storage.js';
 import { isBatteryModel } from '../lib/utils.js';
+import { gatewayCapability } from '../lib/api.js';
+import { putServerCameraOrder } from '../lib/preferences.js';
 
 const SCENES = ['living', 'bed', 'door', 'yard'];
 
@@ -73,6 +75,14 @@ function transcodeFullFor(name, layout, viewerOpen, viewerCam) {
 
 export default function Dashboard() {
   const { toast, state, stateRef, dispatch } = useApp();
+  // 网关模式下把摄像头顺序同步到服务端；本地写入先完成，失败时只提示不回滚。
+  const syncCameraOrder = useCallback((names) => {
+    if (!gatewayCapability('preferences')) return;
+    putServerCameraOrder(names).catch((err) => {
+      const reason = err && err.message ? `：${err.message}` : '';
+      toast(`已存本机，但同步到服务端失败${reason}`, true);
+    });
+  }, [toast]);
   const [cameras, setCameras] = useState([]);
   const [liveStates, setLiveStates] = useState({});
   const [viewerIndex, setViewerIndex] = useState(null);
@@ -541,9 +551,10 @@ export default function Dashboard() {
     dispatch({ type: 'metaReplace', meta: {} });
     dispatch({ type: 'pausedReplace', names: [] });
     dispatch({ type: 'settings', patch: { cameraOrder: [] } });
+    syncCameraOrder([]);
     window.dispatchEvent(new Event('imi-refresh'));
     toast('已清空所有摄像头');
-  }, [cameras, dispatch, toast]);
+  }, [cameras, dispatch, syncCameraOrder, toast]);
 
   const doCheckUpdate = useCallback(async () => {
     toast('正在检查更新…');
@@ -990,7 +1001,7 @@ export default function Dashboard() {
       )}
       {showSort && (
         <SortModal cameras={cameras} order={state.settings.cameraOrder} meta={state.meta}
-          onSave={(names) => { dispatch({ type: 'settings', patch: { cameraOrder: names } }); setShowSort(false); toast('顺序已保存'); }}
+          onSave={(names) => { dispatch({ type: 'settings', patch: { cameraOrder: names } }); syncCameraOrder(names); setShowSort(false); toast('顺序已保存'); }}
           onClose={() => setShowSort(false)} />
       )}
       {addModal && <AddCameraModal
