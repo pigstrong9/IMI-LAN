@@ -295,6 +295,7 @@
       mac: /mac-arm64\.dmg$/i,
       android: /arm64_release\.apk$/i,
       linux: /_x86\.fpk$/i,
+      linux_arm: /_arm\.fpk$/i,
       synology_x86: /_x86_64\.spk$/i,
       synology_arm: /_armv8\.spk$/i
     };

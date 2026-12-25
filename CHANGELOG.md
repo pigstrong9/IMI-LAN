@@ -9,6 +9,13 @@
   后续提交 `329db0d` 已修正 manifest 并加入 tag 与版本一致性防线，但已发布 tag 未移动。此后的版本统一由 `scripts/check-versions.py` 在 `release.yml` 的 Preflight 里校验。
 - **v1.0.0 / v1.0.1**：同期的 `desktop/package.json` / `package-lock.json` 与 `fpk/manifest` 存在漏改（见版本历史审查记录）。
 
+## v2.2.4 — 2026-12-25
+
+- 新增飞牛网关多设备共享摄像头排序：在任意设备（手机 / 平板 / 电脑）调整摄像头顺序并保存后同步到网关，其他设备打开即采用同一顺序。服务端首次配置时以先到者为准（`only_if_unconfigured`），后到设备自动对齐先到者的顺序，不丢升级前的本机排序；并发保存串行化，写盘与内存更新同临界区，排序同步失败时提示服务端原因。
+- 新增「中国香港」账号区域：登录弹窗与设置页新增 `中国香港` 选项，网关扫码/密码登录，登录与设备列表请求、云端事件（拉流 / 事件列表 / 关键帧 / m3u8）以及缓存引擎全部把 `hk` 归一到新加坡小米云（`sg.api.io.mi.com`）。
+- 飞牛 fpk 新增 ARM64 架构：`fpk/build.py --arch x86|arm` 交叉编译（amd64 / arm64）、按架构校验 ELF 与配对 LGPL ffmpeg 校验和、manifest `platform` 自动写 `x86` / `arm`；`fpk/sign.py` 支持 `--arch`；`release.yml` 的 fpk job 改为 x86 + arm matrix，Release 同时产出 `imi-lan_<版本>_x86.fpk` 与 `imi-lan_<版本>_arm.fpk`。
+- 其他：共享摄像头排序允许中文/空格等自定义流名（仍拒绝控制字符、路径分隔符与 `.` 开头）；发版校验和改为 7 项断言；日常 CI 增加前端单元测试；发版说明脚本区分 fnOS x86 / ARM64 两个 fpk。
+
 ## v2.2.3 — 2026-12-24
 
 - 首屏启动体验优化：
