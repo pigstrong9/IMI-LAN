@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -69,9 +70,12 @@ func TestAudioTelemetry(t *testing.T) {
 	p := &execManagedProc{audioMeter: &audioMeter{}}
 	rt := cameraRuntime{proc: p, runStart: now, audio: audioRuntime{mode: "copy", requested: true, ready: true}}
 	check := func(enabled bool, at time.Time, want string) {
-		if got, _ := rt.audioStatus(enabled, at); got != want {
+		if got, _ := rt.audioStatus(enabled, true, at); got != want {
 			t.Fatalf("got %s want %s", got, want)
 		}
+	}
+	if got, _ := rt.audioStatus(true, false, now); got != "idle" {
+		t.Fatalf("desired=false got %s want idle", got)
 	}
 	check(true, now, "pending")
 	check(true, now.Add(30*time.Second), "video_only")
@@ -173,5 +177,144 @@ func TestCancelAudioRetry(t *testing.T) {
 		} else if c.startCount() != 1 {
 			t.Fatal(reason)
 		}
+	}
+}
+
+func TestAudioFailurePatterns(t *testing.T) {
+	for text, want := range map[string]bool{
+		"[aac @ 0x1] Error while decoding stream #0:1: Invalid data found":                               true,
+		"Malformed AAC bitstream detected: use the audio bitstream filter 'aac_adtstoasc'":               true,
+		"Could not find tag for codec pcm_alaw in stream #1, codec not currently supported in container": true,
+		"Could not write header for output file #0 (incorrect codec parameters ?): Invalid argument":     true,
+		"Unknown encoder 'aac'":               true,
+		"Unknown bitstream filter 'showinfo'": true,
+		"RTSP EOF":                            false,
+		"[rtsp @ 0x1] method DESCRIBE failed: 401 Unauthorized": false,
+		"Connection refused": false,
+	} {
+		if got := audioFailure.MatchString(text); got != want {
+			t.Errorf("audioFailure(%q)=%v want %v", text, got, want)
+		}
+	}
+}
+
+func TestAudioUnmatchedErrorFallsBackToVideoOnly(t *testing.T) {
+	c := newFakeController(map[string]string{"cam_a": "x"})
+	s := enabledSettings("cam_a")
+	s.Cameras["cam_a"] = cameraSetting{Enabled: true, Audio: true}
+	probes := 0
+	m := newRecordingManager(recorderDeps{ffmpegPath: "ffmpeg", startProc: c.start, listStreams: c.list, logf: t.Logf,
+		streamEvery: time.Hour, backoffDelays: []time.Duration{10 * time.Millisecond},
+		inspectAudio: func(context.Context, string, string) (string, string) { probes++; return "copy", "" }},
+		s, []dirCandidate{{Path: t.TempDir()}}, false, "")
+	defer m.close()
+	waitStartCount(t, c, 1)
+	if !strings.Contains(strings.Join(c.argAt(0), " "), "-c:a copy") {
+		t.Fatal(c.argAt(0))
+	}
+	// 错误文本未命中 audioFailure：第一次快速失败后允许重新探测再试音频
+	c.proc(0).finish(errors.New("unexpected output failure"))
+	waitStartCount(t, c, 2)
+	if !strings.Contains(strings.Join(c.argAt(1), " "), "-c:a copy") {
+		t.Fatal("first quick failure should still retry audio:", c.argAt(1))
+	}
+	// 连续第二次快速失败：熔断降级为仅视频
+	c.proc(1).finish(errors.New("unexpected output failure"))
+	waitStartCount(t, c, 3)
+	if !strings.Contains(strings.Join(c.argAt(2), " "), "-an") {
+		t.Fatal("second quick failure should fall back to video only:", c.argAt(2))
+	}
+	if probes != 2 {
+		t.Fatalf("probes=%d want 2", probes)
+	}
+	cs := waitCam(t, m, "cam_a", func(cs cameraStatus) bool {
+		return cs.State == stateRecording && cs.AudioState == "video_only"
+	})
+	if cs.AudioWarning == "" {
+		t.Fatal("missing audio warning after fallback")
+	}
+}
+
+func TestAudioStableRunDisconnectKeepsAudio(t *testing.T) {
+	c := newFakeController(map[string]string{"cam_a": "x"})
+	s := enabledSettings("cam_a")
+	s.Cameras["cam_a"] = cameraSetting{Enabled: true, Audio: true}
+	now := time.Now()
+	probes := 0
+	m := newRecordingManager(recorderDeps{ffmpegPath: "ffmpeg", startProc: c.start, listStreams: c.list, logf: t.Logf,
+		streamEvery: time.Hour, backoffDelays: []time.Duration{10 * time.Millisecond}, now: func() time.Time { return now },
+		inspectAudio: func(context.Context, string, string) (string, string) { probes++; return "copy", "" }},
+		s, []dirCandidate{{Path: t.TempDir()}}, false, "")
+	defer m.close()
+	waitStartCount(t, c, 1)
+	m.call(func() { now = now.Add(70 * time.Second) })
+	c.proc(0).finish(errors.New("RTSP EOF"))
+	waitStartCount(t, c, 2)
+	if !strings.Contains(strings.Join(c.argAt(1), " "), "-c:a copy") {
+		t.Fatal("stable disconnect should keep audio:", c.argAt(1))
+	}
+	if probes != 2 {
+		t.Fatalf("probes=%d want 2", probes)
+	}
+}
+
+func TestSettingsRestartKeepsAudioMode(t *testing.T) {
+	c := newFakeController(map[string]string{"cam_a": "x"})
+	s := enabledSettings("cam_a")
+	s.Cameras["cam_a"] = cameraSetting{Enabled: true, Audio: true}
+	probes := 0
+	m := newRecordingManager(recorderDeps{ffmpegPath: "ffmpeg", startProc: c.start, listStreams: c.list, logf: t.Logf,
+		streamEvery: time.Hour, backoffDelays: []time.Duration{10 * time.Millisecond},
+		inspectAudio: func(context.Context, string, string) (string, string) { probes++; return "copy", "" }},
+		s, []dirCandidate{{Path: t.TempDir()}}, false, "")
+	defer m.close()
+	waitStartCount(t, c, 1)
+	s.SegmentSecs = 600
+	m.apply(s)
+	waitStartCount(t, c, 2)
+	if !strings.Contains(strings.Join(c.argAt(1), " "), "-c:a copy") {
+		t.Fatal("segment change must keep audio mode:", c.argAt(1))
+	}
+	if probes != 1 {
+		t.Fatalf("segment change should not re-probe audio; probes=%d", probes)
+	}
+}
+
+func TestAudioProbeResetsRecordingState(t *testing.T) {
+	c := newFakeController(map[string]string{"cam_a": "x"})
+	s := enabledSettings("cam_a")
+	started := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	releaseProbe := func() { releaseOnce.Do(func() { close(release) }) }
+	m := newRecordingManager(recorderDeps{ffmpegPath: "ffmpeg", startProc: c.start, listStreams: c.list, logf: t.Logf,
+		streamEvery: time.Hour, backoffDelays: []time.Duration{10 * time.Millisecond},
+		inspectAudio: func(ctx context.Context, _, _ string) (string, string) {
+			close(started)
+			<-release
+			return "copy", ""
+		}},
+		s, []dirCandidate{{Path: t.TempDir()}}, false, "")
+	defer func() { releaseProbe(); m.close() }()
+	waitStartCount(t, c, 1)
+	if !strings.Contains(strings.Join(c.argAt(0), " "), "-an") {
+		t.Fatal(c.argAt(0))
+	}
+	s.Cameras["cam_a"] = cameraSetting{Enabled: true, Audio: true}
+	m.apply(s)
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("audio probe did not start")
+	}
+	// 探测期间不应继续报告 recording
+	cs := waitCam(t, m, "cam_a", func(cs cameraStatus) bool { return cs.State == stateIdle })
+	if cs.AudioState != "pending" {
+		t.Fatalf("audio_state=%q want pending during probe", cs.AudioState)
+	}
+	releaseProbe()
+	waitStartCount(t, c, 2)
+	if !strings.Contains(strings.Join(c.argAt(1), " "), "-c:a copy") {
+		t.Fatal("audio toggle on should start with audio:", c.argAt(1))
 	}
 }

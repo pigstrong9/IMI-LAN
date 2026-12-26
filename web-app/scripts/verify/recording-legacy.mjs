@@ -1,103 +1,116 @@
-// Run after build:release. The legacy requests go to the unchanged official mock.
-import { startMock } from './mock-server.mjs';
-import { createRequire } from 'node:module';
+// 旧网关（无 audio_supported、摄像头对象整体覆盖）与支持局部更新的网关双向兼容回归。
+// Run after build:release. 使用与 verify 相同的零依赖 CDP 驱动，不引入 playwright。
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
 import assert from 'node:assert/strict';
+import { startMock } from './mock-server.mjs';
+import { launch } from './edge.mjs';
 
-const { chromium } = createRequire(import.meta.url)('playwright-core');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const mock = await startMock();
-const url = 'http://127.0.0.1:' + mock.webPort;
-let browser;
-try {
-  browser = await chromium.launch({ channel: 'chrome', headless: true });
-  for (const partial of process.env.CHECK_AUDIO ? [false, true] : [false]) {
-    const page = await browser.newPage();
-    page.setDefaultTimeout(6000);
-    const puts = [];
-    for (const path of ['reset', 'gateway?enabled=1', 'recording?enabled=1']) {
-      assert((await fetch(url + '/__mock/' + path)).ok);
-    }
-    const get = async () => (await fetch(url + '/recording/settings')).json();
-    const flags = s => [s.cameras.cam_1001.enabled, s.cameras.cam_1002.enabled];
-    const before = await get();
+const base = `http://127.0.0.1:${mock.webPort}`;
+const api = (path) => fetch(base + path).then((r) => r.json());
+const settings = () => fetch(base + '/recording/settings').then((r) => r.json());
+const flags = (s) => [s.cameras.cam_1001.enabled, s.cameras.cam_1002.enabled];
+const putLog = async () => (await api('/__mock/log')).filter((e) => e.method === 'PUT' && e.path === '/recording/settings');
+
+async function waitUntil(fn, msg, timeout = 8000) {
+  const end = Date.now() + timeout;
+  for (;;) {
+    const v = await fn();
+    if (v) return v;
+    if (Date.now() > end) throw new Error('timeout: ' + msg);
+    await sleep(80);
+  }
+}
+
+async function runMode(partial) {
+  let session;
+  const puts = [];
+  try {
+    await fetch(base + '/__mock/reset');
+    await fetch(base + '/__mock/gateway?enabled=1');
+    await fetch(base + '/__mock/recording?enabled=1');
+    if (partial) await fetch(base + '/__mock/recording?audio=1');
+    const before = await settings();
     assert.deepEqual(flags(before), [true, false]);
     assert.equal(before.retention_days, 7);
-    const modern = structuredClone(before);
-    modern.cameras.cam_1002.audio = true;
-    const trace = [];
-    await page.route('**/*', async route => {
-      const req = route.request();
-      const u = new URL(req.url());
-      if (u.origin !== url) return route.abort();
-      if (partial && u.pathname === '/recording/status') {
-        const st = await (await route.fetch()).json();
-        st.audio_supported = true;
-        st.cameras.forEach(c => Object.assign(c, modern.cameras[c.name]));
-        return route.fulfill({ json: st });
-      }
-      if (u.pathname === '/recording/settings') {
-        if (req.method() === 'PUT') {
-          const patch = req.postDataJSON();
-          puts.push(patch);
-          if (partial) {
-            const { cameras, ...fields } = patch;
-            Object.assign(modern, fields);
-            for (const [k, v] of Object.entries(cameras || {})) Object.assign(modern.cameras[k], v);
-            return route.fulfill({ json: { ok: true } });
-          }
-        } else if (partial) return route.fulfill({ json: modern });
-      }
-      return route.continue();
+
+    session = await launch({
+      port: Number(process.env.VERIFY_LEGACY_PORT || 19557),
+      profileDir: mkdtempSync(resolve(tmpdir(), 'imi-legacy-')),
+      url: base + '/',
+      width: 1280,
+      height: 900,
     });
-    await page.addInitScript(() => {
-      localStorage.setItem('imi.settings', JSON.stringify({ theme: 'light', layout: '2x2', setTab: 'display' }));
+    await session.eval(`
+      localStorage.setItem('imi.settings', ${JSON.stringify(JSON.stringify({ theme: 'light', layout: '2x2', setTab: 'display' }))});
       localStorage.setItem('imi.defaultsV2', '1');
       localStorage.setItem('imi.memV1', '1');
-    });
-    await page.goto(url);
-    await page.locator('[aria-label="设置"]').first().evaluate(e => e.click());
-    await page.getByRole('tab', { name: '录像', exact: true }).click();
-    const panel = page.getByTestId('recording-panel');
-    await panel.waitFor();
-    const click = async (element, want) => {
-      const count = puts.length;
-      const read = page.waitForResponse(r => r.url() === url + '/recording/settings' &&
-        r.request().method() === 'GET' && puts.length > count);
-      await element.evaluate(e => e.click());
-      await (await read).finished();
-      await page.waitForFunction(() => !document.querySelector('.rec-panel .seg button:disabled'));
-      const result = partial ? structuredClone(modern) : await get();
-      assert.equal(puts.length, count + 1);
-      assert.deepEqual(flags(result), want);
-      trace.push({ put: puts.at(-1), get: { enabled: flags(result), retention_days: result.retention_days } });
-      return result;
+    `);
+    await session.reload();
+    assert.equal(await session.waitFor(`!!document.querySelector('[aria-label="设置"]')`, 8000), true, 'settings button');
+    await session.eval(`document.querySelector('[aria-label="设置"]')?.click()`);
+    assert.equal(await session.waitFor(`!!document.querySelector('[data-testid="settings-drawer"]')`, 6000), true, 'settings drawer');
+    const tabClicked = await waitUntil(() => session.eval(`(() => {
+      const t=[...document.querySelectorAll('[data-testid="settings-drawer"] [role="tab"]')].find(x=>x.textContent.trim()==='录像');
+      if(!t) return false; t.click(); return true;
+    })()`), 'recording tab');
+    assert.equal(tabClicked, true);
+    assert.equal(await session.waitFor(`!!document.querySelector('[data-testid="recording-panel"]')`, 8000), true, 'recording panel');
+    await waitUntil(() => session.eval(`(() => {
+      const p=document.querySelector('[data-testid="recording-panel"]');
+      return !!(p && p.querySelector('.seg button') && p.querySelector('[role="switch"]'));
+    })()`), 'recording panel loaded');
+
+    const panel = `document.querySelector('[data-testid="recording-panel"]')`;
+    const button = (text) => `[...${panel}.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(text)})`;
+    const cameraSwitch = (idx) => `[...${panel}.querySelectorAll('[role="switch"]')].filter(x=>/^录制 /.test(x.getAttribute('aria-label')||''))[${idx}]`;
+    const audioSwitch = (idx) => `[...${panel}.querySelectorAll('[role="switch"]')].filter(x=>x.getAttribute('aria-label')==='录制声音')[${idx}]`;
+
+    const clickAndWait = async (targetExpr, check) => {
+      const beforePuts = (await putLog()).length;
+      const clicked = await session.eval(`(() => { const el=${targetExpr}; if(!el) return false; el.click(); return true; })()`);
+      assert.equal(clicked, true, 'click target missing: ' + targetExpr);
+      await waitUntil(async () => (await putLog()).length > beforePuts, 'PUT /recording/settings after click');
+      const body = JSON.parse((await putLog()).at(-1).body);
+      puts.push(body);
+      await waitUntil(async () => check(await settings()), 'settings reflect click');
+      await session.waitFor(`!${panel}.querySelector('.seg button:disabled')`, 5000);
+      await sleep(120);
+      return body;
     };
+
     for (const [label, key, value] of [['14 天', 'retention_days', 14], ['10 GB', 'max_bytes', 10 * 1024 ** 3],
       ['10 分钟', 'segment_secs', 600]]) {
-      const result = await click(panel.getByRole('button', { name: label, exact: true }), [true, false]);
-      assert.equal(result[key], value);
-      if (!process.env.CONTROL) assert.deepEqual(puts.at(-1), { [key]: value });
+      const body = await clickAndWait(button(label), (s) => s[key] === value && JSON.stringify(flags(s)) === JSON.stringify([true, false]));
+      assert.deepEqual(body, { [key]: value });
     }
-    for (const summary of await panel.locator('details.rec-camera summary').all()) await summary.click();
-    const b = panel.getByRole('switch', { name: /^录制 / }).nth(1);
     for (const on of [true, false]) {
-      await click(b, [true, on]);
-      if (!process.env.CONTROL) assert.deepEqual(Object.keys(puts.at(-1).cameras), ['cam_1002']);
+      const body = await clickAndWait(cameraSwitch(1), (s) => s.cameras.cam_1002.enabled === on && s.cameras.cam_1001.enabled === true);
+      assert.deepEqual(Object.keys(body.cameras), ['cam_1002']);
+      assert.deepEqual(flags(await settings()), [true, on]);
     }
     if (partial) {
-      const audio = panel.getByRole('switch', { name: /录制声音/ }).first();
       for (const on of [true, false]) {
-        await click(audio, [true, false]);
-        const patch = puts.at(-1).cameras;
-        assert.deepEqual(Object.keys(patch), ['cam_1001']);
-        assert.equal(patch.cam_1001.audio, on);
-        assert(!('enabled' in patch.cam_1001));
-        assert.equal(modern.cameras.cam_1002.audio, true);
+        const body = await clickAndWait(audioSwitch(0), (s) => s.cameras.cam_1001.audio === on);
+        assert.deepEqual(Object.keys(body.cameras), ['cam_1001']);
+        assert.equal(body.cameras.cam_1001.audio, on);
+        assert(!('enabled' in body.cameras.cam_1001));
+        const after = await settings();
+        assert.equal(after.cameras.cam_1002.audio, true);
+        assert.equal(after.cameras.cam_1001.enabled, true);
       }
     }
-    console.log(JSON.stringify({ partial, before: flags(before), trace }));
-    await page.close();
+    console.log(JSON.stringify({ partial, before: flags(before), puts }));
+  } finally {
+    await session?.close();
   }
+}
+
+try {
+  for (const partial of process.env.CHECK_AUDIO ? [false, true] : [false]) await runMode(partial);
 } finally {
-  await browser?.close();
   await mock.close();
 }

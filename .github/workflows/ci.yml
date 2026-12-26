@@ -51,6 +51,13 @@ jobs:
           EDGE_PATH: /usr/bin/google-chrome
         run: npm run verify
 
+      # 旧网关（无 audio_supported）与支持局部更新的网关双向兼容
+      - name: Recording legacy gateway compatibility
+        working-directory: web-app
+        env:
+          CHECK_AUDIO: "1"
+        run: npm run verify:legacy
+
       - name: Upload verify report
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

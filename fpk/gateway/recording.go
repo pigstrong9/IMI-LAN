@@ -257,7 +257,7 @@ func (s *recordingService) handleStatus(w http.ResponseWriter, r *http.Request) 
 	set := s.currentSettings()
 	cams, usage, diskLow, dir, dirLabel, dirError, dirWritable, free, total := s.mgr.fullSnapshot()
 	resp := map[string]any{
-		"audio_supported": true,
+		"audio_supported": s.ffmpegAvailable,
 		"available":       s.ffmpegAvailable,
 		"ffmpeg_version":  s.ffmpegVersion,
 		"ffmpeg_error":    s.ffmpegError,

@@ -398,6 +398,7 @@ func (m *recordingManager) refreshStreamsLocked() {
 		if rt, ok := m.cams[name]; ok {
 			if rt.proc != nil && h != "" && rt.lastSourceHash != "" && h != rt.lastSourceHash {
 				rt.restartWanted = true
+				rt.audio.reset()
 				m.requestStopLocked(rt)
 			}
 		}
@@ -494,15 +495,20 @@ func (m *recordingManager) reconcileOneLocked(rt *cameraRuntime) {
 			m.requestStopLocked(rt)
 			return
 		}
-		needRestart := rt.restartWanted ||
-			rt.audio.requested != m.settings.Cameras[rt.name].Audio ||
+		audioChanged := rt.audio.requested != m.settings.Cameras[rt.name].Audio
+		sourceChanged := false
+		if cur := m.streamsHash[rt.name]; cur != "" && rt.lastSourceHash != "" && cur != rt.lastSourceHash {
+			sourceChanged = true
+		}
+		needRestart := rt.restartWanted || audioChanged || sourceChanged ||
 			rt.runningDir != m.effectiveDir ||
 			rt.runningFolder != m.settings.folderFor(rt.name) ||
 			rt.runningSegs != m.settings.SegmentSecs
-		if cur := m.streamsHash[rt.name]; cur != "" && rt.lastSourceHash != "" && cur != rt.lastSourceHash {
-			needRestart = true
-		}
 		if needRestart {
+			// 只有音频开关或源变化才需要重新探测音轨；分片/目录变更等重启保留已确认的音频模式。
+			if audioChanged || sourceChanged {
+				rt.audio.reset()
+			}
 			rt.restartWanted = true
 			m.requestStopLocked(rt)
 			return
@@ -546,6 +552,9 @@ func (m *recordingManager) reconcileOneLocked(rt *cameraRuntime) {
 	}
 	if m.audioReady(rt) {
 		m.startProcLocked(rt, now)
+	} else {
+		// 音轨探测期间不再沿用旧的 recording 状态，避免 /recording/status 短暂失真。
+		m.setStateLocked(rt, stateIdle)
 	}
 }
 
@@ -626,22 +635,34 @@ func (m *recordingManager) onProcExitLocked(ev procExitEvent) {
 	if wasStopping {
 		if rt.audio.switching {
 			rt.audio.switching = false
-		} else {
-			rt.audio.reset()
 		}
+		// 非音频原因停止（分片/目录/文件夹变更）保留已确认的音频状态，避免重复探测；
+		// 音频开关与源变化已在 reconcile/refreshStreams 里 reset。
 		m.deps.logf("[recording] %s 已停止（gen=%d）", rt.name, ev.gen)
 		m.reconcileOneLocked(rt)
 		return
 	}
 	rt.restarts++
-	failedAudio := rt.audio.mode != "" && audioFailure.MatchString(ev.tail+" "+fmt.Sprint(ev.err))
+	audioOn := rt.audio.mode != ""
+	audioErr := audioOn && audioFailure.MatchString(ev.tail+" "+fmt.Sprint(ev.err))
+	quick := now.Sub(rt.runStart) < m.deps.stableAfter
 	delay := rt.audio.delay
+	badRuns := rt.audio.badRuns
+	if !audioOn || !quick {
+		badRuns = 0
+	} else if !audioErr {
+		// 错误文本未命中 audioFailure 时按“带音频启动后很快失败”计数，
+		// 连续两次即熔断降级，避免无法识别的音频错误导致无限带音频重启。
+		badRuns++
+	}
 	rt.audio.reset()
-	if failedAudio {
+	if audioErr || badRuns >= 2 {
 		rt.audio.ready = true
 		rt.audio.warning = "录音异常，暂时仅录视频"
 		rt.audio.delay = delay
 		rt.audio.deferRetry(now)
+	} else if audioOn {
+		rt.audio.badRuns = badRuns
 	}
 	msg := describeFFmpegExit(ev.err, ev.tail)
 	rt.lastError = truncateText(redactRecordingText(msg), 300)
@@ -867,7 +888,7 @@ func (m *recordingManager) snapshotLocked() ([]cameraStatus, int64, bool) {
 		if m.effectiveDir != "" && (rt.proc != nil || state == stateRecording) {
 			active = detectActiveSegmentFile(filepath.Join(m.effectiveDir, m.settings.folderFor(name)), now, m.settings.SegmentSecs)
 		}
-		audioState, warning := rt.audioStatus(cs.Audio, now)
+		audioState, warning := rt.audioStatus(cs.Audio, m.desiredRunLocked(name), now)
 		out = append(out, cameraStatus{
 			AudioState: audioState, AudioWarning: warning,
 			Name:       name,

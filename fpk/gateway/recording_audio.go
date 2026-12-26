@@ -20,6 +20,7 @@ type audioRuntime struct {
 	retryAt    time.Time
 	delay      time.Duration
 	switching  bool
+	badRuns    int // 连续短命音频进程计数，用于无法识别错误文本时的熔断降级
 }
 
 func (a *audioRuntime) reset() {
@@ -99,10 +100,13 @@ func (p *audioMeter) lastAudio() time.Time {
 	return time.Time{}
 }
 
-func (rt *cameraRuntime) audioStatus(enabled bool, now time.Time) (string, string) {
+func (rt *cameraRuntime) audioStatus(enabled, desired bool, now time.Time) (string, string) {
 	a := &rt.audio
 	if !enabled {
 		return "off", ""
+	}
+	if !desired {
+		return "idle", ""
 	}
 	if rt.proc == nil || rt.stopRequested {
 		return "pending", a.warning
@@ -126,7 +130,13 @@ func (rt *cameraRuntime) audioStatus(enabled bool, now time.Time) (string, strin
 }
 
 // Ordinary EOF, RTSP disconnects and short runs never imply an audio error.
-var audioFailure = regexp.MustCompile(`(?im)audio (?:encoder|decoder|error|encoding failed)|(?:aost#|aist#|aac @|audio:|audio stream|audio codec).*(?:failed|error|invalid|unsupported)|(?:error|failed).*audio (?:stream|codec|encoder)|(?:unrecognized option|not found|error).*showinfo|showinfo.*(?:not found|error)`)
+var audioFailure = regexp.MustCompile(`(?im)` +
+	`audio (?:encoder|decoder|error|encoding failed)|` +
+	`(?:aost#|aist#|aac @|audio:|audio stream|audio codec).*(?:failed|error|invalid|unsupported)|` +
+	`(?:error|failed).*audio (?:stream|codec|encoder)|` +
+	`malformed aac|aac_adtstoasc|could not write header|could not find tag for codec|` +
+	`codec .* not currently supported in container|unknown encoder|` +
+	`(?:unrecognized option|not found|error|unknown bitstream filter).*showinfo|showinfo.*(?:not found|error)`)
 
 func (a *audioRuntime) deferRetry(now time.Time) {
 	if a.delay == 0 {
@@ -144,11 +154,12 @@ func (m *recordingManager) retryAudio(rt *cameraRuntime, now time.Time) {
 	if !a.requested || a.cancel != nil || rt.stopRequested {
 		return
 	}
-	state, _ := rt.audioStatus(true, now)
+	state, _ := rt.audioStatus(true, m.desiredRunLocked(rt.name), now)
 	if state == "recording" {
 		a.retryAt = time.Time{}
 		if now.Sub(rt.runStart) >= m.deps.stableAfter {
 			a.delay = 0
+			a.badRuns = 0
 		}
 		return
 	}
@@ -192,7 +203,7 @@ func (m *recordingManager) probeAudio(rt *cameraRuntime, retry bool) {
 			}
 			if retry {
 				now := m.deps.now()
-				if state, _ := rt.audioStatus(true, now); state != "video_only" {
+				if state, _ := rt.audioStatus(true, m.desiredRunLocked(rt.name), now); state != "video_only" {
 					return
 				}
 				if ctx.Err() != nil || warning != "" || mode == "" {

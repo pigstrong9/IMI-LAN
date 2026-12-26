@@ -249,7 +249,7 @@ export default function RecordingPanel({ support, onOpenFiles }) {
               </div>
               {status.audio_supported && (
                 <div className="settings-row">
-                  <span>{c.audio_warning || ({ recording: '正常录音', video_only: '仅视频降级', pending: '音轨待确认', off: '录音关闭' }[c.audio_state] || '录制声音')}</span>
+                  <span>{c.audio_warning || ({ recording: '正常录音', video_only: '仅视频降级', pending: '音轨待确认', off: '录音关闭', idle: '未录制' }[c.audio_state] || '录制声音')}</span>
                   <Toggle label="录制声音" checked={s.cameras?.[c.name]?.audio} disabled={busy}
                     onChange={(v) => apply({ cameras: { [c.name]: { audio: !!v } } })} />
                 </div>
