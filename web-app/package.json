@@ -11,6 +11,7 @@
     "build:check": "node scripts/check-output.mjs",
     "build:release": "vite build --mode release && node scripts/publish-web.mjs && node scripts/check-output.mjs release",
     "verify": "node scripts/verify/run.mjs",
+    "verify:legacy": "node scripts/verify/recording-legacy.mjs",
     "verify:auth": "node scripts/verify/auth-expiry.mjs",
     "verify:audit": "node scripts/verify/feature-audit.mjs"
   },

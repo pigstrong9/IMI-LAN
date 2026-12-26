@@ -65,6 +65,7 @@ const state = {
   roomMode: 'default',
   gateway: false,
   recording: false,
+  recordingAudio: false, // new gateway: audio_supported + partial camera updates
   recordingSettings: initialRecordingSettings(),
   recordingFiles: initialRecordingFiles(),
   dual: false, // append the dual-lens fixture to /api/xiaomi sources
@@ -80,6 +81,7 @@ function reset() {
   state.roomMode = 'default';
   state.gateway = false;
   state.recording = false;
+  state.recordingAudio = false;
   state.recordingSettings = initialRecordingSettings();
   state.recordingNoDir = false;
   state.recordingFiles = initialRecordingFiles();
@@ -189,7 +191,13 @@ function startWeb() {
             state.recordingSettings.enabled = state.recording;
           }
           if (url.searchParams.has('nodir')) state.recordingNoDir = url.searchParams.get('nodir') !== '0';
-          return send(res, 200, 'application/json', JSON.stringify({ recording: state.recording, noDir: !!state.recordingNoDir }));
+          if (url.searchParams.has('audio')) {
+            state.recordingAudio = url.searchParams.get('audio') === '1';
+            if (state.recordingAudio && state.recordingSettings.cameras?.cam_1002) {
+              state.recordingSettings.cameras.cam_1002.audio = true;
+            }
+          }
+          return send(res, 200, 'application/json', JSON.stringify({ recording: state.recording, noDir: !!state.recordingNoDir, audio: state.recordingAudio }));
         }
         if (p === '/__mock/user') { state.user = url.searchParams.get('enabled') !== '0'; return send(res, 200, 'application/json', JSON.stringify({ enabled: state.user })); }
         if (p === '/__mock/dual') {
@@ -215,9 +223,14 @@ function startWeb() {
               name, enabled, state: on ? 'recording' : (enabled ? 'idle' : 'disabled'),
               since: '2026-12-20T23:00:00+08:00', last_error: '', restarts: 0,
               active_file: on ? '20261220-231500.mp4' : '',
+              ...(state.recordingAudio ? {
+                audio_state: st.cameras?.[name]?.audio ? (state.recording ? 'pending' : 'idle') : 'off',
+                audio_warning: '',
+              } : {}),
             };
           });
           return send(res, 200, 'application/json', JSON.stringify({
+            audio_supported: state.recordingAudio,
             available: true, ffmpeg_version: 'ffmpeg version verify', ffmpeg_error: '',
             enabled: state.recording,
             dir: state.recordingNoDir ? '' : '/vol1/1000/IMI-LAN',
@@ -256,11 +269,17 @@ function startWeb() {
             if (patch.cameras && typeof patch.cameras === 'object') {
               for (const [name, v] of Object.entries(patch.cameras)) {
                 const prev = state.recordingSettings.cameras?.[name] || {};
-                const enabled = typeof v === 'boolean' ? v : !!v?.enabled;
-                const label = (typeof v === 'object' && v?.label) ? v.label : prev.label;
+                const obj = typeof v === 'object' && v ? v : null;
+                const enabled = typeof v === 'boolean'
+                  ? v
+                  : state.recordingAudio
+                    ? (obj && 'enabled' in obj ? !!obj.enabled : !!prev.enabled)
+                    : !!obj?.enabled;
+                const label = obj?.label ? obj.label : prev.label;
+                const audio = state.recordingAudio && obj && 'audio' in obj ? !!obj.audio : prev.audio;
                 state.recordingSettings.cameras = {
                   ...state.recordingSettings.cameras,
-                  [name]: { ...prev, enabled, ...(label ? { label } : {}) },
+                  [name]: { ...prev, enabled, ...(audio !== undefined ? { audio } : {}), ...(label ? { label } : {}) },
                 };
               }
             }

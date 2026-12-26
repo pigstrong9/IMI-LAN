@@ -132,6 +132,62 @@ func TestRecordingSettingsPutValidatesAndPersists(t *testing.T) {
 	}
 }
 
+func TestRecordingSettingsPutPartialCameraUpdate(t *testing.T) {
+	c := newFakeController(map[string]string{"cam_1": "xiaomi://u:p@192.0.2.1"})
+	settings := enabledSettings("cam_1")
+	settings.Cameras["cam_1"] = cameraSetting{Enabled: true, Label: "入口", Folder: "入口"}
+	svc, _, cfg, _, mux := newTestRecordingService(t, c, settings)
+	rec := doReq(mux, http.MethodPut, "/recording/settings", `{"cameras":{"cam_1":{"audio":true}}}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("audio-only PUT code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	saved, err := loadRecordingSettings(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cs := saved.Cameras["cam_1"]
+	if !cs.Enabled || !cs.Audio || cs.Label != "入口" || cs.Folder != "入口" {
+		t.Fatalf("audio-only update clobbered camera settings: %+v", cs)
+	}
+	// 省略 enabled 的对象形式不得把摄像头关掉
+	rec = doReq(mux, http.MethodPut, "/recording/settings", `{"cameras":{"cam_1":{"label":"入口","audio":false}}}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("partial object PUT code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	saved, _ = loadRecordingSettings(cfg)
+	cs = saved.Cameras["cam_1"]
+	if !cs.Enabled || cs.Audio || cs.Label != "入口" || cs.Folder != "入口" {
+		t.Fatalf("omitted enabled must keep camera on: %+v", cs)
+	}
+	// 旧布尔写法继续兼容
+	rec = doReq(mux, http.MethodPut, "/recording/settings", `{"cameras":{"cam_1":true}}`, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bool PUT code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	saved, _ = loadRecordingSettings(cfg)
+	if !saved.Cameras["cam_1"].Enabled || saved.Cameras["cam_1"].Audio {
+		t.Fatalf("bool update mismatch: %+v", saved.Cameras["cam_1"])
+	}
+	// 状态接口的音频能力位跟随 ffmpeg 可用性
+	rec = doReq(mux, http.MethodGet, "/recording/status", "", nil)
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["audio_supported"] != true {
+		t.Fatalf("audio_supported=%v want true", body["audio_supported"])
+	}
+	svc.ffmpegAvailable = false
+	rec = doReq(mux, http.MethodGet, "/recording/status", "", nil)
+	body = nil
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["audio_supported"] != false {
+		t.Fatalf("audio_supported=%v want false when ffmpeg unavailable", body["audio_supported"])
+	}
+}
+
 func TestRecordingSettingsPutRejectsCrossOrigin(t *testing.T) {
 	c := newFakeController(map[string]string{"cam_1": "xiaomi://u:p@192.0.2.1"})
 	_, _, _, _, mux := newTestRecordingService(t, c, enabledSettings("cam_1"))
