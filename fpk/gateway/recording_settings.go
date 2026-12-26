@@ -165,6 +165,7 @@ func (s *recordingSettings) assignFolders() bool {
 }
 
 type cameraSetting struct {
+	Audio   bool   `json:"audio,omitempty"`
 	Enabled bool   `json:"enabled"`
 	Label   string `json:"label,omitempty"`  // 米家设备显示名（用于生成中文目录）
 	Folder  string `json:"folder,omitempty"` // 录像子目录名（首次拿到 Label 时固定，改名不迁移）

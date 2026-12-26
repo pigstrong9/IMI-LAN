@@ -257,21 +257,22 @@ func (s *recordingService) handleStatus(w http.ResponseWriter, r *http.Request) 
 	set := s.currentSettings()
 	cams, usage, diskLow, dir, dirLabel, dirError, dirWritable, free, total := s.mgr.fullSnapshot()
 	resp := map[string]any{
-		"available":      s.ffmpegAvailable,
-		"ffmpeg_version": s.ffmpegVersion,
-		"ffmpeg_error":   s.ffmpegError,
-		"enabled":        set.Enabled,
-		"dir":            dir,
-		"dir_label":      dirLabel,
-		"dirs":           s.candidates,
-		"dir_writable":   dirWritable,
-		"dir_error":      dirError,
-		"free_bytes":     free,
-		"total_bytes":    total,
-		"usage_bytes":    usage,
-		"disk_low":       diskLow,
-		"cameras":        cams,
-		"allow_any_dir":  s.allowAny,
+		"audio_supported": true,
+		"available":       s.ffmpegAvailable,
+		"ffmpeg_version":  s.ffmpegVersion,
+		"ffmpeg_error":    s.ffmpegError,
+		"enabled":         set.Enabled,
+		"dir":             dir,
+		"dir_label":       dirLabel,
+		"dirs":            s.candidates,
+		"dir_writable":    dirWritable,
+		"dir_error":       dirError,
+		"free_bytes":      free,
+		"total_bytes":     total,
+		"usage_bytes":     usage,
+		"disk_low":        diskLow,
+		"cameras":         cams,
+		"allow_any_dir":   s.allowAny,
 	}
 	writeRecordingJSON(w, http.StatusOK, resp)
 }
@@ -357,12 +358,21 @@ func (s *recordingService) handleSettingsPut(w http.ResponseWriter, r *http.Requ
 		case "false":
 			cur.Enabled = false
 		default:
-			var obj cameraSetting
+			var obj struct {
+				Enabled *bool  `json:"enabled"`
+				Audio   *bool  `json:"audio"`
+				Label   string `json:"label"`
+			}
 			if err := json.Unmarshal(raw, &obj); err != nil {
 				writeRecordingError(w, http.StatusBadRequest, fmt.Sprintf("摄像头 %q 的设置格式错误", name))
 				return
 			}
-			cur.Enabled = obj.Enabled
+			if obj.Enabled != nil {
+				cur.Enabled = *obj.Enabled
+			}
+			if obj.Audio != nil {
+				cur.Audio = *obj.Audio
+			}
 			if label := strings.TrimSpace(obj.Label); label != "" {
 				cur.Label = label
 			}

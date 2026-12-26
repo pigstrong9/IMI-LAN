@@ -23,7 +23,7 @@ func ageFile(t *testing.T, p string) {
 func TestBuildPlayArgsForcesH264(t *testing.T) {
 	args := buildPlayArgs("/in/cam_1/20200101-000000.mp4", "/out/play.mp4")
 	joined := strings.Join(args, " ")
-	for _, want := range []string{"-c:v libopenh264", "-an", "-i /in/cam_1/20200101-000000.mp4", "-movflags +faststart", "/out/play.mp4"} {
+	for _, want := range []string{"-c:v libopenh264", "-map 0:a:0?", "-c:a copy", "-i /in/cam_1/20200101-000000.mp4", "-movflags +faststart", "/out/play.mp4"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("args missing %q: %s", want, joined)
 		}

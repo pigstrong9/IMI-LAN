@@ -78,9 +78,11 @@ func detectFFmpeg(explicitPath string) (ffmpegProbe, error) {
 }
 
 // buildSegmentArgs 构造 ffmpeg 参数（不含可执行文件本身）。
-// 仅做封装（-c:v copy），不录音频，按关键帧切成 mp4 分片。
+// 视频直接复制，音轨默认关闭，按关键帧切成 mp4 分片。
 func buildSegmentArgs(ffmpegPath, rtspURL, camera, outDir string, segmentSecs int) []string {
-	_ = ffmpegPath
+	return segmentArgs(rtspURL, camera, outDir, segmentSecs, "")
+}
+func segmentArgs(rtspURL, camera, outDir string, segmentSecs int, audio string) []string {
 	if segmentSecs < 1 {
 		segmentSecs = 300
 	}
@@ -88,7 +90,7 @@ func buildSegmentArgs(ffmpegPath, rtspURL, camera, outDir string, segmentSecs in
 	// 指令会被错误展开。对非时间部分做 %% 转义，只保留结尾时间格式为单个 % 指令。
 	escapeStrftime := func(s string) string { return strings.ReplaceAll(s, "%", "%%") }
 	pattern := filepath.Join(escapeStrftime(outDir), escapeStrftime(camera), segmentOutputPattern)
-	return []string{
+	args := []string{
 		"-hide_banner",
 		"-loglevel", "warning",
 		"-nostdin",
@@ -96,7 +98,21 @@ func buildSegmentArgs(ffmpegPath, rtspURL, camera, outDir string, segmentSecs in
 		"-timeout", rtspReadTimeoutMicros,
 		"-i", rtspURL,
 		"-map", "0:v:0",
-		"-an",
+	}
+	switch audio {
+	case "copy":
+		args = append(args, "-map", "0:a:0?", "-c:a", "copy")
+	case "aac":
+		args = append(args, "-map", "0:a:0?", "-c:a", "aac", "-ar", "16000", "-ac", "1", "-b:a", "32k")
+	default:
+		args = append(args, "-an")
+	}
+	if audio != "" {
+		// The bundled FFmpeg skips stats_mux_pre on stream copy. showinfo
+		// observes packets without modifying them, including copied AAC.
+		args = append(args, "-nostats", "-loglevel", "level+info", "-bsf:a:0", "showinfo")
+	}
+	return append(args,
 		"-c:v", "copy",
 		"-f", "segment",
 		"-segment_time", strconv.Itoa(segmentSecs),
@@ -104,7 +120,7 @@ func buildSegmentArgs(ffmpegPath, rtspURL, camera, outDir string, segmentSecs in
 		"-reset_timestamps", "1",
 		"-strftime", "1",
 		pattern,
-	}
+	)
 }
 
 func buildStreamRTSPURL(rtspBase, name string) string {
